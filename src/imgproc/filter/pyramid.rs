@@ -4,7 +4,7 @@
 //! sums five shifted copies of that row, and the result is divided by 256 once. Pixels outside the picture
 //! repeat the nearest edge pixel.
 
-use crate::imgproc::rows::{accumulate, clamp_row, pad_row};
+use crate::imgproc::rows::{accumulate, clamp_row, for_each_band, pad_row};
 use image::{ImageBuffer, Pixel};
 
 /// The binomial kernel `[1, 4, 6, 4, 1] / 16`, as integers.
@@ -23,32 +23,36 @@ where
     let channels = usize::from(P::CHANNEL_COUNT);
     let (row_len, height) = (w as usize * channels, h as usize);
     let (out_w, out_h) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
-    let mut out = Vec::with_capacity(out_w * out_h * channels);
-    let (mut down, mut across) = (vec![0u16; row_len], vec![0u16; row_len]);
-    let mut padded = Vec::new();
-    for oy in 0..out_h {
-        down.fill(0);
-        for (t, weight) in KERNEL.iter().enumerate() {
-            let row = clamp_row(2 * oy, t as isize - 2, height);
-            accumulate(
-                &mut down,
-                &image.as_raw()[row * row_len..][..row_len],
-                *weight,
-            );
+    let out_row = out_w * channels;
+    let raw = image.as_raw();
+    let mut out = vec![0u8; out_row * out_h];
+    for_each_band(&mut out, out_row, |first, band| {
+        // Derived from the type inside the closure, so it is a constant however the closure is compiled.
+        let channels = usize::from(P::CHANNEL_COUNT);
+        let mut local = Vec::with_capacity(band.len());
+        let (mut down, mut across) = (vec![0u16; row_len], vec![0u16; row_len]);
+        let mut padded = Vec::new();
+        for oy in first..first + band.len() / out_row {
+            down.fill(0);
+            for (t, weight) in KERNEL.iter().enumerate() {
+                let row = clamp_row(2 * oy, t as isize - 2, height);
+                accumulate(&mut down, &raw[row * row_len..][..row_len], *weight);
+            }
+            pad_row(&down, channels, 2, &mut padded);
+            across.fill(0);
+            for (t, weight) in KERNEL.iter().enumerate() {
+                accumulate(&mut across, &padded[t * channels..], *weight);
+            }
+            for ox in 0..out_w {
+                local.extend(
+                    across[2 * ox * channels..][..channels]
+                        .iter()
+                        .map(|v| ((v + 128) >> 8) as u8),
+                );
+            }
         }
-        pad_row(&down, channels, 2, &mut padded);
-        across.fill(0);
-        for (t, weight) in KERNEL.iter().enumerate() {
-            accumulate(&mut across, &padded[t * channels..], *weight);
-        }
-        for ox in 0..out_w {
-            out.extend(
-                across[2 * ox * channels..][..channels]
-                    .iter()
-                    .map(|v| ((v + 128) >> 8) as u8),
-            );
-        }
-    }
+        band.copy_from_slice(&local);
+    });
     ImageBuffer::from_raw(out_w as u32, out_h as u32, out).expect("out_w * out_h * channels bytes")
 }
 
