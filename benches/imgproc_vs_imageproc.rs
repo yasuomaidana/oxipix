@@ -8,9 +8,10 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use image::{GrayImage, Luma, Rgb, RgbImage};
 use imageproc::edges::canny as ip_canny;
 use imageproc::filter::{
-    Kernel, gaussian_blur_f32, laplacian_filter, median_filter, separable_filter_equal,
+    filter as ip_filter, gaussian_blur_f32, laplacian_filter, median_filter, separable_filter_equal,
 };
 use imageproc::gradients::horizontal_sobel;
+use imageproc::kernel::Kernel;
 use imageproc::morphology::{
     Mask, grayscale_close, grayscale_dilate, grayscale_erode, grayscale_open,
 };
@@ -158,7 +159,7 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     });
     group.bench_function("imageproc_filter2d_5x5", |b| {
         b.iter(|| {
-            box5.filter::<image::Luma<u8>, _, image::Luma<u8>>(black_box(grey), |c, v| *c = v as u8)
+            ip_filter::<image::Luma<u8>, _, _, image::Luma<u8>>(black_box(grey), box5, |v| v as u8)
         })
     });
     group.finish();
