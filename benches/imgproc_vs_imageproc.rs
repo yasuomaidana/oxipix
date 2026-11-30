@@ -170,9 +170,13 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     });
 }
 
-/// CLAHE at 1080p and A4@300dpi with OpenCV's default 8x8 grid; `equalize_hist` is the global baseline.
+/// CLAHE at 256x256, 1080p and A4@300dpi with OpenCV's default 8x8 grid; `equalize_hist` is the global baseline.
 fn clahe_bench(c: &mut Criterion) {
-    for (name, w, h) in [("1080p", 1920, 1080), ("a4_300dpi", 2480, 3508)] {
+    for (name, w, h) in [
+        ("256", 256, 256),
+        ("1080p", 1920, 1080),
+        ("a4_300dpi", 2480, 3508),
+    ] {
         let img = noise(w, h, 4);
         let mut group = c.benchmark_group(format!("clahe_{name}"));
         group.bench_function("oxipix_clahe_8x8_clip2", |b| {
