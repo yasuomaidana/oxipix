@@ -1,7 +1,7 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
 use super::rows::with_min_elements;
-use super::{bilateral, blur, filter2d, median, pyramid, warp};
+use super::{bilateral, blur, filter2d, median, pyramid, sharpen, warp};
 use crate::imgproc::testing::noise;
 use image::{GrayImage, Rgb, RgbImage};
 use rstest::rstest;
@@ -58,6 +58,15 @@ fn convolution(image: &RgbImage) -> Vec<u8> {
     filter2d::filter2d(image, &[1.0 / 9.0; 9], 3).into_raw()
 }
 
+fn unsharp(image: &RgbImage) -> Vec<u8> {
+    sharpen::unsharp_mask(image, 1.3, 1.5, 2).into_raw()
+}
+
+fn laplacian(image: &RgbImage) -> Vec<u8> {
+    let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
+    sharpen::laplacian_sharpen(&grey, 1.0).into_raw()
+}
+
 #[rstest]
 #[case(gaussian)]
 #[case(boxed)]
@@ -68,6 +77,8 @@ fn convolution(image: &RgbImage) -> Vec<u8> {
 #[case(affine)]
 #[case(perspective)]
 #[case(convolution)]
+#[case(unsharp)]
+#[case(laplacian)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
     let image = picture();
     let sequential = with_min_elements(usize::MAX, || kernel(&image));
