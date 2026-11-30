@@ -16,7 +16,7 @@ use imageproc::morphology::{
 };
 use imageproc::template_matching::{MatchTemplateMethod, match_template};
 use oxipix::imgproc::{
-    bilateral, blur, canny, filter2d, gradient, median, morph, pyramid, template,
+    bilateral, blur, canny, contours, filter2d, gradient, median, morph, pyramid, template,
 };
 use std::hint::black_box;
 
@@ -170,5 +170,33 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     });
 }
 
-criterion_group!(benches, bench);
+/// A page-like binary picture: a grid of filled blobs, some with holes, so borders are long and nested.
+fn blobs(w: u32, h: u32) -> GrayImage {
+    GrayImage::from_fn(w, h, |x, y| {
+        let (cx, cy) = (x % 40, y % 40);
+        let inside = (3..33).contains(&cx) && (3..33).contains(&cy);
+        let hole = (14..22).contains(&cx) && (14..22).contains(&cy) && (x / 40 + y / 40) % 2 == 0;
+        Luma([if inside && !hole { 255 } else { 0 }])
+    })
+}
+
+/// Contours at the two sizes docula cares about: 1080p and an A4 page at 300 dpi.
+fn contours_bench(c: &mut Criterion) {
+    for (name, w, h) in [("1080p", 1920, 1080), ("a4_300dpi", 2480, 3508)] {
+        let img = blobs(w, h);
+        let mut group = c.benchmark_group(format!("find_contours_{name}"));
+        group.bench_function("oxipix_tree", |b| {
+            b.iter(|| contours::find_contours(black_box(&img), contours::Retrieval::Tree))
+        });
+        group.bench_function("oxipix_external", |b| {
+            b.iter(|| contours::find_contours(black_box(&img), contours::Retrieval::External))
+        });
+        group.bench_function("imageproc", |b| {
+            b.iter(|| imageproc::contours::find_contours::<i32>(black_box(&img)))
+        });
+        group.finish();
+    }
+}
+
+criterion_group!(benches, bench, contours_bench);
 criterion_main!(benches);
