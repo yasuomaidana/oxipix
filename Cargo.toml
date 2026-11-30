@@ -52,7 +52,7 @@ parallel = ["imgproc", "dep:rayon"]
 rayon = "1.10"
 criterion = "0.8.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-imageproc = { version = "0.25", default-features = false }
+imageproc = { version = "0.27.0", default-features = false }
 rstest = "0.29.0"
 
 [[bench]]
