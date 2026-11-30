@@ -28,6 +28,15 @@ pub trait GpuImageExt {
         self.gpu_filter3x3(&GAUSSIAN_3X3)
     }
 
+    /// Laplacian sharpen, `src - strength * laplacian(src)` over RGB (alpha is preserved): the 3x3 kernel
+    /// `[[0 -s 0] [-s 1+4s -s] [0 -s 0]]`. `strength = 1` is the classic `[[0 -1 0] [-1 5 -1] [0 -1 0]]` kernel.
+    /// Like `imgproc::sharpen::laplacian_sharpen` on the CPU, with the same
+    /// clamp-to-edge border.
+    fn gpu_laplacian_sharpen(&self, strength: f32) -> RgbaImage {
+        let s = strength;
+        self.gpu_filter3x3(&[0.0, -s, 0.0, -s, 1.0 + 4.0 * s, -s, 0.0, -s, 0.0])
+    }
+
     /// Bilinear perspective warp into a `dst_w` x `dst_h` image. `inv_h` maps destination
     /// pixel coordinates to source coordinates (row-major 3x3); uncovered pixels are white.
     fn gpu_warp_perspective(&self, inv_h: &[f32; 9], dst_w: u32, dst_h: u32) -> RgbaImage;
@@ -98,6 +107,28 @@ mod tests {
             &cpu::convolve3x3(img.as_raw(), 61, 37, &k),
             1
         ));
+    }
+
+    #[test]
+    fn laplacian_sharpen_is_the_sharpening_kernel_and_zero_strength_is_the_identity() {
+        let img = gradient(45, 33);
+        let want = cpu::convolve3x3(
+            img.as_raw(),
+            45,
+            33,
+            &[0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0],
+        );
+        assert!(close(img.gpu_laplacian_sharpen(1.0).as_raw(), &want, 1));
+        assert!(close(
+            img.gpu_laplacian_sharpen(0.0).as_raw(),
+            img.as_raw(),
+            1
+        ));
+        let mut dot = RgbaImage::from_pixel(9, 9, Rgba([100, 100, 100, 255]));
+        dot.put_pixel(4, 4, Rgba([120, 120, 120, 255]));
+        let out = dot.gpu_laplacian_sharpen(1.0);
+        assert_eq!(out.get_pixel(4, 4)[0], 200);
+        assert_eq!(out.get_pixel(0, 0)[0], 100);
     }
 
     #[test]
