@@ -40,6 +40,15 @@ pub trait GpuImageExt {
     /// Bilinear perspective warp into a `dst_w` x `dst_h` image. `inv_h` maps destination
     /// pixel coordinates to source coordinates (row-major 3x3); uncovered pixels are white.
     fn gpu_warp_perspective(&self, inv_h: &[f32; 9], dst_w: u32, dst_h: u32) -> RgbaImage;
+
+    /// Lens distortion removal, the same as [`crate::imgproc::undistort::undistort`]; pixels that would come
+    /// from outside the picture are transparent black.
+    #[cfg(feature = "imgproc")]
+    fn gpu_undistort(
+        &self,
+        intrinsics: &crate::imgproc::undistort::Intrinsics,
+        distortion: &crate::imgproc::undistort::Distortion,
+    ) -> RgbaImage;
 }
 
 impl<C: Deref<Target = [u8]>> GpuImageExt for ImageBuffer<Rgba<u8>, C> {
@@ -66,6 +75,34 @@ impl<C: Deref<Target = [u8]>> GpuImageExt for ImageBuffer<Rgba<u8>, C> {
             .unwrap_or_else(|| cpu::warp_perspective(raw, sw, sh, dst_w, dst_h, inv_h));
         RgbaImage::from_raw(dst_w, dst_h, out).expect("output length matches dimensions")
     }
+
+    #[cfg(feature = "imgproc")]
+    fn gpu_undistort(
+        &self,
+        k: &crate::imgproc::undistort::Intrinsics,
+        d: &crate::imgproc::undistort::Distortion,
+    ) -> RgbaImage {
+        let (w, h) = self.dimensions();
+        if w == 0 || h == 0 {
+            return RgbaImage::new(w, h);
+        }
+        let raw: &[u8] = self.as_raw();
+        let on_gpu = GpuContext::global().and_then(|ctx| {
+            ctx.undistort(
+                raw,
+                w,
+                h,
+                &[k.fx, k.fy, k.cx, k.cy],
+                &[d.k1, d.k2, d.p1, d.p2, d.k3],
+            )
+            .ok()
+        });
+        let out = on_gpu.unwrap_or_else(|| {
+            let copy = RgbaImage::from_raw(w, h, raw.to_vec()).expect("buffer matches dimensions");
+            crate::imgproc::undistort::undistort(&copy, k, d).into_raw()
+        });
+        RgbaImage::from_raw(w, h, out).expect("output length matches dimensions")
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +125,33 @@ mod tests {
             && a.iter()
                 .zip(b)
                 .all(|(x, y)| (i16::from(*x) - i16::from(*y)).abs() <= tol)
+    }
+
+    #[cfg(feature = "imgproc")]
+    #[test]
+    fn undistort_matches_the_cpu_kernel() {
+        use crate::imgproc::undistort::{Distortion, Intrinsics, undistort};
+        let img = gradient(83, 61);
+        let k = Intrinsics::from_fov(83, 61, 1.1);
+        let d = Distortion {
+            k1: 0.15,
+            k2: -0.03,
+            p1: 0.002,
+            p2: -0.001,
+            k3: 0.0,
+        };
+        let got = img.gpu_undistort(&k, &d);
+        assert!(close(got.as_raw(), undistort(&img, &k, &d).as_raw(), 2));
+        assert_eq!(*got.get_pixel(0, 0), Rgba([0, 0, 0, 0]));
+    }
+
+    #[cfg(feature = "imgproc")]
+    #[test]
+    fn undistort_of_an_empty_image_is_empty() {
+        use crate::imgproc::undistort::{Distortion, Intrinsics};
+        let out = RgbaImage::new(0, 5)
+            .gpu_undistort(&Intrinsics::from_fov(0, 5, 1.0), &Distortion::default());
+        assert_eq!(out.dimensions(), (0, 5));
     }
 
     #[test]
