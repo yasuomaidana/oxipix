@@ -40,47 +40,64 @@ pub struct Contour {
     pub parent: Option<usize>,
 }
 
-/// Follows the border that starts at `start`, marks its pixels in `f` with `nbd` and appends the pixel indices
-/// to `path`. `from` is the direction of the background pixel the border was found next to.
+/// Length of the run of `value` at the start of `s`, checked a block of 16 at a time so it vectorises.
+fn run_of(s: &[i32], value: i32) -> usize {
+    let mut at = 0;
+    for block in s.as_chunks::<16>().0 {
+        if block.iter().fold(0, |any, &c| any | (c ^ value)) != 0 {
+            break;
+        }
+        at += 16;
+    }
+    at + s[at..].iter().take_while(|&&c| c == value).count()
+}
+
+/// Follows the border that starts at `start` (picture position `xy`), marks its pixels in `f` with `nbd` and
+/// appends their positions to `path`. `from` is the direction of the background pixel the border was found next
+/// to. The position is stepped along with the index, so no division is needed per border pixel.
 fn follow(
     f: &mut [i32],
     offsets: &[isize; 8],
-    start: usize,
+    (start, mut xy): (usize, (i32, i32)),
     from: usize,
     nbd: i32,
-    path: &mut Vec<usize>,
+    path: &mut Vec<(i32, i32)>,
 ) {
     let at = |i: usize, d: usize| i.wrapping_add_signed(offsets[d]);
     let Some(first) = (0..8)
-        .map(|k| (from + k) % 8)
+        .map(|k| (from + k) & 7)
         .find(|&d| f[at(start, d)] != 0)
     else {
         f[start] = -nbd;
-        path.push(start);
+        path.push(xy);
         return;
     };
     let second = at(start, first);
     let (mut cur, mut to_prev) = (start, first);
     loop {
+        // Look around `cur` counter-clockwise, beginning after the pixel we came from; that pixel is always
+        // foreground, so the search ends.
+        let mut d = (to_prev + 7) & 7;
         let mut east_is_background = false;
-        let (next, d) = (1..=8)
-            .map(|k| (to_prev + 8 - k) % 8)
-            .map(|d| (at(cur, d), d))
-            .find(|&(i, d)| {
-                east_is_background |= d == 0 && f[i] == 0;
-                f[i] != 0
-            })
-            .expect("the previous border pixel is always a neighbour");
+        let next = loop {
+            let n = at(cur, d);
+            if f[n] != 0 {
+                break n;
+            }
+            east_is_background |= d == 0;
+            d = (d + 7) & 7;
+        };
         if east_is_background {
             f[cur] = -nbd;
         } else if f[cur] == 1 {
             f[cur] = nbd;
         }
-        path.push(cur);
+        path.push(xy);
         if next == start && cur == second {
             return;
         }
-        (cur, to_prev) = (next, (d + 4) % 8);
+        xy = (xy.0 + DIRS[d].0 as i32, xy.1 + DIRS[d].1 as i32);
+        (cur, to_prev) = (next, (d + 4) & 7);
     }
 }
 
@@ -124,10 +141,13 @@ pub fn find_contours(image: &GrayImage, retrieval: Retrieval) -> Vec<Contour> {
     let mut path = Vec::new();
     for y in 1..=h {
         let mut lnbd = 1usize;
-        for x in 1..=w {
+        let mut x = 1;
+        while x <= w {
             let i = y * stride + x;
             let v = f[i];
             if v == 0 {
+                // Jump over the run of background to the next foreground pixel of the row.
+                x += run_of(&f[i..=y * stride + w], 0);
                 continue;
             }
             let start = if v == 1 && f[i - 1] == 0 {
@@ -149,27 +169,29 @@ pub fn find_contours(image: &GrayImage, retrieval: Retrieval) -> Vec<Contour> {
                 };
                 borders.push((is_hole, parent));
                 path.clear();
+                let at = (i, (x as i32 - 1, y as i32 - 1));
                 follow(
                     &mut f,
                     &offsets,
-                    i,
+                    at,
                     from,
                     borders.len() as i32 - 1,
                     &mut path,
                 );
                 if retrieval == Retrieval::Tree || (!is_hole && parent == 1) {
                     found.push(Contour {
-                        points: path
-                            .iter()
-                            .map(|&p| ((p % stride) as i32 - 1, (p / stride) as i32 - 1))
-                            .collect(),
+                        points: path.clone(),
                         is_hole,
                         parent: (retrieval == Retrieval::Tree && parent > 1).then(|| parent - 2),
                     });
                 }
             }
+            x += 1;
             if f[i] != 1 {
                 lnbd = f[i].unsigned_abs() as usize;
+            } else {
+                // Inside a run of unvisited foreground only the last pixel can start a border (a hole).
+                x += run_of(&f[i + 1..=y * stride + w], 1).saturating_sub(1);
             }
         }
     }
@@ -201,16 +223,33 @@ pub fn bounding_rect(points: &[(i32, i32)]) -> Option<(i32, i32, i32, i32)> {
     )
 }
 
-/// Distance from `p` to the line through `a` and `b` (to `a` itself when both coincide).
-fn line_distance(p: (i32, i32), a: (i32, i32), b: (i32, i32)) -> f64 {
-    let (dx, dy) = (f64::from(b.0 - a.0), f64::from(b.1 - a.1));
-    let (px, py) = (f64::from(p.0 - a.0), f64::from(p.1 - a.1));
-    let len = dx.hypot(dy);
-    if len == 0.0 {
-        px.hypot(py)
-    } else {
-        (dx * py - dy * px).abs() / len
+/// The point of the chain `a..b` (indices modulo the length, `a` and `b` excluded) farthest from the line through
+/// `points[a]` and `points[b]`, with its distance. The line's length is divided out once, not per point.
+fn farthest(points: &[(i32, i32)], (a, b): (usize, usize)) -> (usize, f64) {
+    let n = points.len();
+    let (pa, pb) = (points[a], points[b]);
+    let (dx, dy) = (i64::from(pb.0 - pa.0), i64::from(pb.1 - pa.1));
+    let len = ((dx * dx + dy * dy) as f64).sqrt();
+    let scale = if len == 0.0 { 1.0 } else { 1.0 / len };
+    let mut best = (a, -1.0);
+    let mut i = a + 1;
+    while i % n != b {
+        let at = i % n;
+        let (px, py) = (
+            i64::from(points[at].0 - pa.0),
+            i64::from(points[at].1 - pa.1),
+        );
+        let distance = if len == 0.0 {
+            ((px * px + py * py) as f64).sqrt()
+        } else {
+            (dx * py - dy * px).abs() as f64 * scale
+        };
+        if distance > best.1 {
+            best = (at, distance);
+        }
+        i += 1;
     }
+    best
 }
 
 /// Marks in `keep` the points of the chain `first..=last` (indices modulo the length) that Ramer-Douglas-Peucker
@@ -221,18 +260,13 @@ fn simplify_chain(
     (first, last): (usize, usize),
     epsilon: f64,
 ) {
-    let n = points.len();
     let mut stack = vec![(first, last)];
     while let Some((a, b)) = stack.pop() {
-        let span = if b >= a { b - a } else { b + n - a };
-        let farthest = (1..span)
-            .map(|k| (a + k) % n)
-            .map(|i| (i, line_distance(points[i], points[a], points[b])))
-            .fold((a, -1.0), |best, c| if c.1 > best.1 { c } else { best });
-        if farthest.1 > epsilon {
-            keep[farthest.0] = true;
-            stack.push((a, farthest.0));
-            stack.push((farthest.0, b));
+        let (at, distance) = farthest(points, (a, b));
+        if distance > epsilon {
+            keep[at] = true;
+            stack.push((a, at));
+            stack.push((at, b));
         }
     }
 }
@@ -254,10 +288,7 @@ pub fn approx_poly_dp(points: &[(i32, i32)], epsilon: f64, closed: bool) -> Vec<
     }
     let mut keep = vec![false; n];
     if closed {
-        let split = (1..n)
-            .map(|i| (i, line_distance(points[i], points[0], points[0])))
-            .fold((1, -1.0), |best, c| if c.1 > best.1 { c } else { best })
-            .0;
+        let split = farthest(points, (0, 0)).0;
         keep[0] = true;
         keep[split] = true;
         simplify_chain(points, &mut keep, (0, split), epsilon);
