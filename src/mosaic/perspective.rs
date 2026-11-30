@@ -141,9 +141,10 @@ pub fn auto_dewarp_dominant_quad(
         return Ok(());
     };
 
-    let w = f64::from((max_x - min_x).max(1));
-    let h = f64::from((max_y - min_y).max(1));
-    if w >= (f64::from(width) * 0.96) && h >= (f64::from(height) * 0.96) {
+    // The bounding box includes its last row and column.
+    let (page_w, page_h) = ((max_x - min_x + 1) as u32, (max_y - min_y + 1) as u32);
+    if f64::from(page_w) >= f64::from(width) * 0.96 && f64::from(page_h) >= f64::from(height) * 0.96
+    {
         return Ok(());
     }
 
@@ -153,8 +154,8 @@ pub fn auto_dewarp_dominant_quad(
         (f64::from(max_x), f64::from(max_y)),
         (f64::from(min_x), f64::from(max_y)),
     ];
-    // The quad is the bounding box, so it is axis-aligned and unwarping is a plain crop.
-    *img = crop_axis_aligned(img, &quad, width, height);
+    // The quad is the bounding box, so it is axis-aligned and unwarping is a plain crop of the page.
+    *img = crop_axis_aligned(img, &quad, page_w, page_h);
     Ok(())
 }
 
@@ -270,7 +271,7 @@ mod tests {
     fn the_page_is_the_minority_shape_whatever_its_polarity(#[case] colours: (u8, u8)) {
         let mut img = boxed(100, 80, 15, colours);
         auto_dewarp_dominant_quad(&mut img, 0.05).unwrap();
-        assert_eq!(img.dimensions(), (85, 65));
+        assert_eq!(img.dimensions(), (70, 50));
         assert_eq!(img.get_pixel(0, 0)[0], colours.0);
     }
 
@@ -285,7 +286,22 @@ mod tests {
             }
         }
         auto_dewarp_dominant_quad(&mut img, 0.05).unwrap();
-        assert_eq!(img.dimensions(), (90, 70));
+        assert_eq!(img.dimensions(), (50, 40));
+    }
+
+    /// Reported by docula: a 60x60 sheet on a 100x100 desk used to come back as an 80x80 window that began at the
+    /// sheet's corner and kept 20 pixels of desk to the right and below.
+    #[test]
+    fn the_crop_is_the_page_and_nothing_else() {
+        let mut img = RgbaImage::from_pixel(100, 100, Rgba([30, 30, 30, 255]));
+        for y in 20..80 {
+            for x in 20..80 {
+                img.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        auto_dewarp_dominant_quad(&mut img, 0.15).unwrap();
+        assert_eq!(img.dimensions(), (60, 60));
+        assert!(img.pixels().all(|p| p.0 == [240, 240, 240, 255]));
     }
 
     #[test]

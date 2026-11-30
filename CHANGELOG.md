@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
     at most 512 x 128 pixels). It used to return 0 for 1 to 3 px shifts (OXI-81). The result is the shift to add to the
     second picture's offset.
   - `auto_dewarp_dominant_quad` finds the largest outer contour of an Otsu mask, so filled pages and dark-on-light
-    pages work, and a one-pixel outline is no longer reported as nested rings (OXI-82).
+    pages work, and a one-pixel outline is no longer reported as nested rings (OXI-82). It now crops to the page's
+    bounding box; it used to keep a window of the whole picture's size that began at the page's corner.
   - `unwarp_quad_rgba` warps all four channels in one bilinear pass (2 to 3 times faster); a degenerate (for example
     collinear) quadrilateral is now an error, and pixels outside the source are transparent black on the CPU.
   - `stitch_frames_feathered` weights each pixel by its distance to the edge of its frame and returns an opaque canvas
