@@ -27,6 +27,12 @@ deny = [
     { crate = "oxillama" },
     { crate = "oxillama-runtime" },
     { crate = "oxibonsai" },
+    # The COOLJAPAN media stack was replaced by `oxipix::imgproc` kernels (OXI-100).
+    { crate = "oximedia" },
+    { crate = "oximedia-cv" },
+    { crate = "oximedia-core" },
+    { crate = "oxifft" },
+    { crate = "oxiarc" },
 ]
 
 [advisories]

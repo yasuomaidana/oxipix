@@ -15,7 +15,7 @@ IDs below are local (`RM-`); the Plane ticket for each is in the table.
 | Old ticket | Requirement | Status against today's code |
 |---|---|---|
 | OXI-1501 | Real JPEG and PNG decoding with EXIF orientation | **Dropped.** Decoding is `image`'s job; oxipix operates on `image::ImageBuffer`. |
-| OXI-1502 | Quad detection, homography, bilinear warp | **Partial.** Homography (`quad_to_rect`, via `oximedia-cv`) and a bilinear GPU/CPU warp exist. Quad *detection* does not: see RM-QUAD. |
+| OXI-1502 | Quad detection, homography, bilinear warp | **Partial.** Homography (`imgproc::warp::homography`) and a bilinear GPU/CPU warp exist. Quad *detection* does not: see RM-QUAD. |
 | OXI-1503 | Thermal-receipt enhancement | **Open.** See RM-ENHANCE. |
 | OXI-1504 | QR finder patterns under rotation and perspective | **Out of scope.** Barcode decoding belongs to `rxing`; improvements go upstream. |
 | OXI-1505 | `gpu` as a non-default feature | **Done.** `gpu` is opt-in. `cargo build --no-default-features` works. |
@@ -30,7 +30,7 @@ quality gates, 100% coverage, documentation and packaging described in [`02_QUAL
 
 | ID | Priority | Requirement | Notes |
 |---|---|---|---|
-| RM-ECC (OXI-81) | high | Make `estimate_orthogonal_drift_ecc` return the drift of a shifted strip | Observed to return 0 for shifts of 1 to 3 px; see [architecture §5](01_ARCHITECTURE.md). Either fix the use of `register_ecc` (initial warp, iteration count, tolerance) or replace it with phase correlation. Needs a regression test with a known shift. |
+| RM-ECC (OXI-81) | done (OXI-100) | Make `estimate_orthogonal_drift_ecc` return the drift of a shifted strip | Replaced by phase correlation (`imgproc::phase`); regression tests on 1, 2 and 3 px shifts along both axes. |
 | RM-QUAD (OXI-82) | high | Detect the largest document quadrilateral in a photograph | Canny, contours, polygon approximation, quad scoring; replaces the bounding-box crop in `auto_dewarp_dominant_quad`. Acceptance: corners within 2% of the image diagonal on a fixture set of receipts on tables. |
 | RM-ENHANCE (OXI-85) | medium | Thermal-receipt enhancement chain | CLAHE, background division for shadows, denoise, unsharp mask, and a `receipt_enhance()` preset that feeds a local threshold. Check what `imageproc` already provides before writing anything. Acceptance: measurable OCR improvement on faded fixtures. |
 | RM-WARP (OXI-86) | medium | One border policy for the CPU and GPU warps | The GPU warp fills with white and the CPU warp edge-clamps; make it a parameter. |

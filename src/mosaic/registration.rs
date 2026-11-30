@@ -1,8 +1,7 @@
-//! Axis-parameterized ZMAD strip overlap discovery and ECC drift estimation.
+//! Axis-parameterized ZMAD strip overlap discovery and drift estimation by phase correlation.
 
-use image::{Rgba, RgbaImage};
-use oximedia_cv::registration::TransformationType;
-use oximedia_cv::registration::ecc::register_ecc;
+use crate::imgproc::phase::phase_correlate;
+use image::{GrayImage, Luma, Rgba, RgbaImage};
 
 /// Orientation axis for 2D overlap registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,22 +122,28 @@ pub fn detect_strip_overlap_zmad(
     best
 }
 
-/// Row-major brightness of the `w` x `h` window of `img` whose top-left corner is `(x0, y0)`.
-fn luma_strip(img: &RgbaImage, (x0, y0): (u32, u32), (w, h): (u32, u32)) -> Vec<u8> {
-    (0..h)
-        .flat_map(|y| (0..w).map(move |x| (x, y)))
-        .map(|(x, y)| mean_luma(img.get_pixel(x0 + x, y0 + y)))
-        .collect()
+/// Brightness of the `w` x `h` window of `img` whose top-left corner is `(x0, y0)`.
+fn luma_strip(img: &RgbaImage, (x0, y0): (u32, u32), (w, h): (u32, u32)) -> GrayImage {
+    GrayImage::from_fn(w, h, |x, y| {
+        Luma([mean_luma(img.get_pixel(x0 + x, y0 + y))])
+    })
 }
 
-/// Window of both images that ECC compares, and where its answer is read from.
+/// Widest part of the overlap strips, across the stitching axis, that the drift estimate compares.
+const MAX_ACROSS: u32 = 512;
+/// Deepest part of the overlap strips, along the stitching axis, that the drift estimate compares.
+const MAX_ALONG: u32 = 128;
+
+/// Window of both images that the drift estimate compares, and the axis its answer is read along.
 struct EccStrip {
     width: u32,
     height: u32,
-    /// Top-left corner of the strip in the first image; the second image's strip starts at 0,0.
+    /// Top-left corner of the strip in the first image.
     start_a: (u32, u32),
-    /// Index of the translation along the axis in the row-major 3x3 result.
-    matrix_index: usize,
+    /// Top-left corner of the strip in the second image.
+    start_b: (u32, u32),
+    /// Axis the strips overlap along; the drift is measured across it.
+    axis: OverlapAxis,
     /// Largest drift treated as plausible (a quarter of the cross extent).
     max_drift: i64,
 }
@@ -154,7 +159,8 @@ impl EccStrip {
                     width,
                     height: overlap,
                     start_a: (0, img_a.height().saturating_sub(overlap)),
-                    matrix_index: 2,
+                    start_b: (0, 0),
+                    axis,
                     max_drift: i64::from(width) / 4,
                 }
             }
@@ -164,16 +170,38 @@ impl EccStrip {
                     width: overlap,
                     height,
                     start_a: (img_a.width().saturating_sub(overlap), 0),
-                    matrix_index: 5,
+                    start_b: (0, 0),
+                    axis,
                     max_drift: i64::from(height) / 4,
                 }
             }
         };
-        (strip.width > 0 && strip.height > 0).then_some(strip)
+        (strip.width > 0 && strip.height > 0).then(|| strip.trimmed())
+    }
+
+    /// The central part of the strip that is compared: at most `MAX_ACROSS` across the stitching axis and
+    /// `MAX_ALONG` along it. A window of that size holds plenty of texture and keeps the transforms small.
+    fn trimmed(mut self) -> Self {
+        let (cap_w, cap_h) = match self.axis {
+            OverlapAxis::Vertical => (MAX_ACROSS, MAX_ALONG),
+            OverlapAxis::Horizontal => (MAX_ALONG, MAX_ACROSS),
+        };
+        let (w, h) = (self.width.min(cap_w), self.height.min(cap_h));
+        let (dx, dy) = ((self.width - w) / 2, (self.height - h) / 2);
+        self.start_a = (self.start_a.0 + dx, self.start_a.1 + dy);
+        self.start_b = (dx, dy);
+        self.width = w;
+        self.height = h;
+        self
     }
 }
 
-/// Measures small orthogonal drift between overlapping slices via ECC translation refinement.
+/// Measures small orthogonal drift between overlapping slices by phase correlation of the overlap strips.
+///
+/// The result is the shift, across the stitching axis, to give `img_b` so that its overlap lines up with
+/// `img_a`'s: add it to the second picture's offset. A second picture whose content sits 2 px further right
+/// (vertical strips) has a drift of -2. Drifts of a quarter of the cross extent or more are not believed and
+/// count as no drift, and so do overlaps under 4 px.
 #[must_use]
 pub fn estimate_orthogonal_drift_ecc(
     img_a: &RgbaImage,
@@ -189,18 +217,14 @@ pub fn estimate_orthogonal_drift_ecc(
     };
 
     let size = (strip.width, strip.height);
-    let registered = register_ecc(
-        &luma_strip(img_a, strip.start_a, size),
-        &luma_strip(img_b, (0, 0), size),
-        strip.width,
-        strip.height,
-        TransformationType::Translation,
-        15,
-        1e-3,
-    );
-
-    registered.map_or(0, |(matrix, _quality)| {
-        trusted_drift(matrix.data[strip.matrix_index], strip.max_drift)
+    let strip_a = luma_strip(img_a, strip.start_a, size);
+    let strip_b = luma_strip(img_b, strip.start_b, size);
+    phase_correlate(&strip_a, &strip_b).map_or(0, |shift| {
+        let across = match strip.axis {
+            OverlapAxis::Vertical => shift.dx,
+            OverlapAxis::Horizontal => shift.dy,
+        };
+        trusted_drift(-across, strip.max_drift)
     })
 }
 
@@ -214,7 +238,75 @@ fn trusted_drift(translation: f64, max_drift: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::imgproc::testing::noise;
     use rstest::rstest;
+
+    /// Two pictures cut from one textured scene that overlap by `overlap` along `axis`; the second one's content
+    /// sits `shift` pixels further along the other axis than the first one's.
+    fn shifted_pair(axis: OverlapAxis, overlap: u32, shift: i32) -> (RgbaImage, RgbaImage) {
+        sized_pair((90, 60), axis, overlap, shift)
+    }
+
+    /// Like [`shifted_pair`] for pictures of `(w, h)` pixels.
+    fn sized_pair(
+        (w, h): (u32, u32),
+        axis: OverlapAxis,
+        overlap: u32,
+        shift: i32,
+    ) -> (RgbaImage, RgbaImage) {
+        let scene = noise(w * 2 + 80, h * 2 + 80, 9);
+        let cut = |x: i32, y: i32| {
+            let part = image::imageops::crop_imm(&scene, x as u32, y as u32, w, h).to_image();
+            RgbaImage::from_fn(w, h, |px, py| {
+                let v = part.get_pixel(px, py).0[0];
+                Rgba([v, v, v, 255])
+            })
+        };
+        match axis {
+            OverlapAxis::Vertical => (cut(60, 60), cut(60 - shift, 60 + (h - overlap) as i32)),
+            OverlapAxis::Horizontal => (cut(60, 60), cut(60 + (w - overlap) as i32, 60 - shift)),
+        }
+    }
+
+    #[rstest]
+    #[case(OverlapAxis::Vertical, 3, (700, 300), 220)]
+    #[case(OverlapAxis::Vertical, -2, (700, 300), 220)]
+    #[case(OverlapAxis::Horizontal, 3, (300, 700), 220)]
+    #[case(OverlapAxis::Horizontal, -2, (300, 700), 220)]
+    fn strips_larger_than_the_window_are_compared_in_their_middle(
+        #[case] axis: OverlapAxis,
+        #[case] shift: i32,
+        #[case] size: (u32, u32),
+        #[case] overlap: u32,
+    ) {
+        let (a, b) = sized_pair(size, axis, overlap, shift);
+        assert_eq!(
+            estimate_orthogonal_drift_ecc(&a, &b, axis, overlap),
+            -i64::from(shift)
+        );
+    }
+
+    #[rstest]
+    #[case(OverlapAxis::Vertical, 1)]
+    #[case(OverlapAxis::Vertical, 2)]
+    #[case(OverlapAxis::Vertical, 3)]
+    #[case(OverlapAxis::Vertical, -3)]
+    #[case(OverlapAxis::Vertical, 0)]
+    #[case(OverlapAxis::Horizontal, 1)]
+    #[case(OverlapAxis::Horizontal, 2)]
+    #[case(OverlapAxis::Horizontal, 3)]
+    #[case(OverlapAxis::Horizontal, -2)]
+    fn a_shifted_strip_reports_the_shift_that_realigns_it(
+        #[case] axis: OverlapAxis,
+        #[case] shift: i32,
+    ) {
+        let overlap = 40;
+        let (a, b) = shifted_pair(axis, overlap, shift);
+        assert_eq!(
+            estimate_orthogonal_drift_ecc(&a, &b, axis, overlap),
+            -i64::from(shift)
+        );
+    }
 
     #[rstest]
     #[case::sub_pixel_is_none(0.4, 10, 0)]
