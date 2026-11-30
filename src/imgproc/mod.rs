@@ -21,8 +21,8 @@ pub mod detect;
 pub mod filter;
 pub mod geometry;
 
-pub use color::{arith, clahe, equalize, quality, threshold};
-pub use detect::{canny, contours, features, hough, template};
+pub use color::{arith, clahe, equalize, hash, quality, threshold};
+pub use detect::{canny, components, contours, features, hough, template};
 pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid, sharpen};
 pub use geometry::{distance, warp};
 
