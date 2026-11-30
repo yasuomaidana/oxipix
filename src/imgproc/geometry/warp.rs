@@ -63,22 +63,17 @@ fn fill_row<const C: usize>(
     }
 }
 
-/// Warps with `row_map(y)` giving the source position of the pixels of destination row `y`.
-fn warp<P>(
-    image: &ImageBuffer<P, Vec<u8>>,
-    (ow, oh): (u32, u32),
+/// Warps `channels`-channel `raw` (of `size`) into `out_size` pixels with `row_map(y)` giving the source position
+/// of the pixels of destination row `y`. Not generic, so the channel dispatch is compiled once.
+fn warp_raw(
+    (raw, size, channels): (&[u8], (usize, usize), usize),
+    out_size: (usize, usize),
     projective: bool,
-    row_map: impl Fn(f32) -> RowMap + Sync,
-) -> ImageBuffer<P, Vec<u8>>
-where
-    P: Pixel<Subpixel = u8>,
-{
-    let channels = usize::from(P::CHANNEL_COUNT);
-    let size = (image.width() as usize, image.height() as usize);
-    let mut out = vec![0u8; ow as usize * oh as usize * channels];
-    let row_len = (ow as usize * channels).max(1);
+    row_map: &(dyn Fn(f32) -> RowMap + Sync),
+) -> Vec<u8> {
+    let mut out = vec![0u8; out_size.0 * out_size.1 * channels];
+    let row_len = (out_size.0 * channels).max(1);
     if size.0 > 0 && size.1 > 0 {
-        let raw = image.as_raw();
         for_each_band(&mut out, row_len, |first, band| {
             for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
                 let map = row_map((first + k) as f32);
@@ -91,6 +86,25 @@ where
             }
         });
     }
+    out
+}
+
+/// Warps with `row_map(y)` giving the source position of the pixels of destination row `y`.
+fn warp<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    (ow, oh): (u32, u32),
+    projective: bool,
+    row_map: impl Fn(f32) -> RowMap + Sync,
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let source = (
+        image.as_raw().as_slice(),
+        (image.width() as usize, image.height() as usize),
+        usize::from(P::CHANNEL_COUNT),
+    );
+    let out = warp_raw(source, (ow as usize, oh as usize), projective, &row_map);
     ImageBuffer::from_raw(ow, oh, out).expect("one value per channel and pixel")
 }
 
