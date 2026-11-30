@@ -99,6 +99,10 @@ fn warp<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
+    assert!(
+        P::CHANNEL_COUNT <= 4,
+        "the warps take pixels of 1 to 4 channels"
+    );
     let source = (
         image.as_raw().as_slice(),
         (image.width() as usize, image.height() as usize),
@@ -109,6 +113,10 @@ where
 }
 
 /// Affine warp; `m = [a, b, c, d, e, f]` maps destination `(x, y)` to source `(a x + b y + c, d x + e y + f)`.
+///
+/// # Panics
+///
+/// If the pixel type has more than 4 channels (every pixel type of the `image` crate has 1 to 4).
 #[must_use]
 pub fn warp_affine<P>(
     image: &ImageBuffer<P, Vec<u8>>,
@@ -130,6 +138,10 @@ where
 
 /// Perspective warp; `m` is the row-major 3x3 matrix taking destination `(x, y)` to the source position
 /// `((m0 x + m1 y + m2) / w, (m3 x + m4 y + m5) / w)` with `w = m6 x + m7 y + m8`.
+///
+/// # Panics
+///
+/// If the pixel type has more than 4 channels (every pixel type of the `image` crate has 1 to 4).
 #[must_use]
 pub fn warp_perspective<P>(
     image: &ImageBuffer<P, Vec<u8>>,

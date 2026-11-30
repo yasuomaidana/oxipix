@@ -41,7 +41,10 @@ fn destination_to_source(
     dst_w: u32,
     dst_h: u32,
 ) -> Result<[f32; 9], MosaicError> {
-    let (right, bottom) = ((dst_w - 1).max(1) as f32, (dst_h - 1).max(1) as f32);
+    let (right, bottom) = (
+        dst_w.saturating_sub(1).max(1) as f32,
+        dst_h.saturating_sub(1).max(1) as f32,
+    );
     let rect = [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)];
     let corners = quad.map(|(x, y)| (x as f32, y as f32));
     homography(&rect, &corners).ok_or_else(|| {
@@ -190,6 +193,15 @@ mod tests {
             }
         }
         assert!(worst <= 2, "worst interior channel difference {worst}");
+    }
+
+    #[test]
+    fn a_zero_target_maps_like_a_one_pixel_target() {
+        let quad = [(10.0, 8.0), (110.0, 14.0), (104.0, 80.0), (6.0, 72.0)];
+        assert_eq!(
+            destination_to_source(&quad, 0, 0).unwrap(),
+            destination_to_source(&quad, 1, 2).unwrap()
+        );
     }
 
     #[test]

@@ -134,8 +134,9 @@ const MAX_ACROSS: u32 = 512;
 /// Deepest part of the overlap strips, along the stitching axis, that the drift estimate compares.
 const MAX_ALONG: u32 = 128;
 
-/// Window of both images that the drift estimate compares, and the axis its answer is read along.
-struct EccStrip {
+/// Window of both images that the phase-correlation drift estimate compares, and the axis its answer is read
+/// along.
+struct DriftStrip {
     width: u32,
     height: u32,
     /// Top-left corner of the strip in the first image.
@@ -148,7 +149,7 @@ struct EccStrip {
     max_drift: i64,
 }
 
-impl EccStrip {
+impl DriftStrip {
     /// The strip covers the overlap along `axis` and the common extent across it. `None` when
     /// that window is empty.
     fn new(img_a: &RgbaImage, img_b: &RgbaImage, axis: OverlapAxis, overlap: u32) -> Option<Self> {
@@ -212,7 +213,7 @@ pub fn estimate_orthogonal_drift_ecc(
     if overlap_px < 4 {
         return 0;
     }
-    let Some(strip) = EccStrip::new(img_a, img_b, axis, overlap_px) else {
+    let Some(strip) = DriftStrip::new(img_a, img_b, axis, overlap_px) else {
         return 0;
     };
 
