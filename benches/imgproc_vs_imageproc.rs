@@ -170,9 +170,13 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     });
 }
 
-/// Sharpening at 1080p and A4@300dpi, as `GaussianBlur + addWeighted` and `filter2D` do it in OpenCV.
+/// Sharpening at 256x256, 1080p and A4@300dpi, as `GaussianBlur + addWeighted` and `filter2D` do it in OpenCV.
 fn sharpen_bench(c: &mut Criterion) {
-    for (name, w, h) in [("1080p", 1920, 1080), ("a4_300dpi", 2480, 3508)] {
+    for (name, w, h) in [
+        ("256", 256, 256),
+        ("1080p", 1920, 1080),
+        ("a4_300dpi", 2480, 3508),
+    ] {
         let img = noise(w, h, 5);
         let mut group = c.benchmark_group(format!("sharpen_{name}"));
         group.bench_function("oxipix_unsharp_sigma1.5_amount1", |b| {
