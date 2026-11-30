@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use wgpu::util::DeviceExt;
 
-use super::shaders::{CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL};
+use super::shaders::{CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, UNDISTORT_WGSL};
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
 /// they trigger the CPU fallback.
@@ -38,6 +38,7 @@ pub struct GpuContext {
     adapter_name: String,
     convolve: wgpu::ComputePipeline,
     warp: wgpu::ComputePipeline,
+    undistort: wgpu::ComputePipeline,
 }
 
 static GLOBAL: OnceLock<Option<GpuContext>> = OnceLock::new();
@@ -79,6 +80,7 @@ impl GpuContext {
         };
         let convolve = pipeline("oxipix convolution 3x3", CONVOLUTION_2D_WGSL);
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
+        let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
 
         Ok(Self {
             device,
@@ -86,6 +88,7 @@ impl GpuContext {
             adapter_name,
             convolve,
             warp,
+            undistort,
         })
     }
 
@@ -150,6 +153,31 @@ impl GpuContext {
             &[bytemuck::cast_slice(&u)],
             out_len,
             (dst_w, dst_h),
+        )
+    }
+
+    /// Removes lens distortion from an RGBA8 buffer. `camera` is `[fx, fy, cx, cy]` and `coeffs` is
+    /// `[k1, k2, p1, p2, k3]`; samples outside the source are transparent black.
+    pub fn undistort(
+        &self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        camera: &[f32; 4],
+        coeffs: &[f32; 5],
+    ) -> Result<Vec<u8>, GpuError> {
+        check(rgba, width, height)?;
+        let (c, d) = (camera.map(f32::to_bits), coeffs.map(f32::to_bits));
+        let u: [u32; 16] = [
+            width, height, 0, 0, c[0], c[1], c[2], c[3], d[0], d[1], d[2], d[3], d[4], 0, 0, 0,
+        ];
+        let out_len = u64::from(width) * u64::from(height) * 4;
+        self.run(
+            &self.undistort,
+            rgba,
+            &[bytemuck::cast_slice(&u)],
+            out_len,
+            (width, height),
         )
     }
 

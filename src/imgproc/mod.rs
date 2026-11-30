@@ -24,7 +24,7 @@ pub mod geometry;
 pub use color::{arith, clahe, equalize, quality, threshold};
 pub use detect::{canny, contours, features, hough, template};
 pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid};
-pub use geometry::{distance, warp};
+pub use geometry::{distance, undistort, warp};
 
 /// Deterministic pictures for the tests of every kernel.
 #[cfg(test)]
