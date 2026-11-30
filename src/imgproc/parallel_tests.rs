@@ -1,7 +1,8 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
 use super::rows::with_min_elements;
-use super::{bilateral, blur, filter2d, median, pyramid, warp};
+use super::undistort::{Distortion, Intrinsics};
+use super::{bilateral, blur, filter2d, median, pyramid, undistort, warp};
 use crate::imgproc::testing::noise;
 use image::{GrayImage, Rgb, RgbImage};
 use rstest::rstest;
@@ -58,6 +59,18 @@ fn convolution(image: &RgbImage) -> Vec<u8> {
     filter2d::filter2d(image, &[1.0 / 9.0; 9], 3).into_raw()
 }
 
+fn lens(image: &RgbImage) -> Vec<u8> {
+    let camera = Intrinsics::from_fov(97, 61, 1.1);
+    let distortion = Distortion {
+        k1: 0.15,
+        k2: -0.03,
+        p1: 0.002,
+        p2: -0.001,
+        k3: 0.0,
+    };
+    undistort::undistort(image, &camera, &distortion).into_raw()
+}
+
 #[rstest]
 #[case(gaussian)]
 #[case(boxed)]
@@ -68,6 +81,7 @@ fn convolution(image: &RgbImage) -> Vec<u8> {
 #[case(affine)]
 #[case(perspective)]
 #[case(convolution)]
+#[case(lens)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
     let image = picture();
     let sequential = with_min_elements(usize::MAX, || kernel(&image));
