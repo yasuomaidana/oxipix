@@ -3,5 +3,6 @@
 pub mod arith;
 pub mod clahe;
 pub mod equalize;
+pub mod hash;
 pub mod quality;
 pub mod threshold;

@@ -223,5 +223,23 @@ fn contours_bench(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench, clahe_bench, contours_bench);
+criterion_group!(benches, bench, clahe_bench, contours_bench, hash_bench);
 criterion_main!(benches);
+
+use oxipix::imgproc::hash::{dhash, phash};
+
+/// `phash` and `dhash` at a small, a medium and a large picture (256x256, 1080p, A4 at 300 dpi). `imageproc`
+/// has no perceptual hash; the OpenCV and `oximedia-cv` timings come from the pull request.
+fn hash_bench(c: &mut Criterion) {
+    for (size, w, h) in [
+        ("small", 256, 256),
+        ("medium_1080p", 1920, 1080),
+        ("large_a4_300dpi", 2480, 3508),
+    ] {
+        let img = noise(w, h, 3);
+        let mut group = c.benchmark_group(format!("hash_{size}"));
+        group.bench_function("phash", |b| b.iter(|| phash(black_box(&img))));
+        group.bench_function("dhash", |b| b.iter(|| dhash(black_box(&img))));
+        group.finish();
+    }
+}
