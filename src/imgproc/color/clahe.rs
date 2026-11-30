@@ -176,6 +176,27 @@ mod tests {
     use image::Luma;
     use rstest::rstest;
 
+    /// The clipped, redistributed and accumulated lookup table of one tile of `area` pixels with `counts`.
+    fn reference_table(mut counts: Vec<i64>, clip: f64, area: usize) -> [f64; BINS] {
+        let cap = ((clip * area as f64 / 256.0) as i64).max(1);
+        let excess: i64 = counts.iter().map(|c| (c - cap).max(0)).sum();
+        counts
+            .iter_mut()
+            .for_each(|c| *c = (*c).min(cap) + excess / 256);
+        let extra = (excess % 256) as usize;
+        if let Some(step) = 256usize.checked_div(extra) {
+            let step = step.max(1);
+            (0..extra).for_each(|n| counts[n * step] += 1);
+        }
+        let mut table = [0f64; BINS];
+        let mut run = 0;
+        for (slot, c) in table.iter_mut().zip(&counts) {
+            run += c;
+            *slot = (run as f64 * 255.0 / area as f64).round();
+        }
+        table
+    }
+
     /// Straightforward per-pixel CLAHE in f64 with its own bookkeeping, as the reference.
     fn reference(image: &GrayImage, clip: f64, (tx, ty): (usize, usize)) -> GrayImage {
         let (w, h) = (image.width() as usize, image.height() as usize);
@@ -196,21 +217,7 @@ mod tests {
                         counts[grey(x, y)] += 1;
                     }
                 }
-                let cap = ((clip * (tw * th) as f64 / 256.0) as i64).max(1);
-                let excess: i64 = counts.iter().map(|c| (c - cap).max(0)).sum();
-                counts
-                    .iter_mut()
-                    .for_each(|c| *c = (*c).min(cap) + excess / 256);
-                let extra = (excess % 256) as usize;
-                if let Some(step) = 256usize.checked_div(extra) {
-                    let step = step.max(1);
-                    (0..extra).for_each(|n| counts[n * step] += 1);
-                }
-                let mut run = 0;
-                for (slot, c) in table.iter_mut().zip(&counts) {
-                    run += c;
-                    *slot = (run as f64 * 255.0 / (tw * th) as f64).round();
-                }
+                *table = reference_table(counts, clip, tw * th);
             }
         }
         GrayImage::from_fn(w as u32, h as u32, |x, y| {
