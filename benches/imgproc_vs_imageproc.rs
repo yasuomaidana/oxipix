@@ -180,9 +180,13 @@ fn blobs(w: u32, h: u32) -> GrayImage {
     })
 }
 
-/// Contours at the two sizes docula cares about: 1080p and an A4 page at 300 dpi.
+/// Contours at a small (256x256), a medium (1080p) and a large (A4 page at 300 dpi) picture.
 fn contours_bench(c: &mut Criterion) {
-    for (name, w, h) in [("1080p", 1920, 1080), ("a4_300dpi", 2480, 3508)] {
+    for (name, w, h) in [
+        ("256", 256, 256),
+        ("1080p", 1920, 1080),
+        ("a4_300dpi", 2480, 3508),
+    ] {
         let img = blobs(w, h);
         let mut group = c.benchmark_group(format!("find_contours_{name}"));
         group.bench_function("oxipix_tree", |b| {
