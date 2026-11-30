@@ -248,9 +248,72 @@ criterion_group!(
     clahe_bench,
     contours_bench,
     sharpen_bench,
+    components_bench,
+    hash_bench,
     undistort_bench
 );
 criterion_main!(benches);
+
+use imageproc::region_labelling::{Connectivity as RefConnectivity, connected_components};
+use oxipix::imgproc::components::{Connectivity, connected_components_with_stats};
+
+/// Small, medium and large pictures: 256x256, 1080p and an A4 page at 300 dpi.
+const SIZES: [(&str, u32, u32); 3] = [
+    ("small", 256, 256),
+    ("medium_1080p", 1920, 1080),
+    ("large_a4_300dpi", 2480, 3508),
+];
+
+/// Random speckle at about 45 % density: the worst case, with a run every few pixels.
+fn component_speckle(w: u32, h: u32) -> GrayImage {
+    GrayImage::from_fn(w, h, |x, y| {
+        let hash = (x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ 7)
+            .wrapping_mul(0xC2B2_AE3D);
+        Luma([if (hash >> 24) as u8 > 140 { 255 } else { 0 }])
+    })
+}
+
+/// `connected_components_with_stats` against `imageproc` (labels only) at three sizes; the OpenCV timings of
+/// the same pictures come from `cv::connectedComponentsWithStats`, see the pull request.
+fn components_bench(c: &mut Criterion) {
+    for (picture, make) in [
+        ("blobs", blobs as fn(u32, u32) -> GrayImage),
+        ("speckle", component_speckle),
+    ] {
+        for (size, w, h) in SIZES {
+            let img = make(w, h);
+            let mut group = c.benchmark_group(format!("components_{picture}_{size}"));
+            group.bench_function("oxipix_eight", |b| {
+                b.iter(|| connected_components_with_stats(black_box(&img), Connectivity::Eight))
+            });
+            group.bench_function("oxipix_four", |b| {
+                b.iter(|| connected_components_with_stats(black_box(&img), Connectivity::Four))
+            });
+            group.bench_function("imageproc_eight", |b| {
+                b.iter(|| connected_components(black_box(&img), RefConnectivity::Eight, Luma([0])))
+            });
+            group.finish();
+        }
+    }
+}
+
+use oxipix::imgproc::hash::{dhash, phash};
+
+/// `phash` and `dhash` at a small, a medium and a large picture (256x256, 1080p, A4 at 300 dpi). `imageproc`
+/// has no perceptual hash; the OpenCV and `oximedia-cv` timings come from the pull request.
+fn hash_bench(c: &mut Criterion) {
+    for (size, w, h) in [
+        ("small", 256, 256),
+        ("medium_1080p", 1920, 1080),
+        ("large_a4_300dpi", 2480, 3508),
+    ] {
+        let img = noise(w, h, 3);
+        let mut group = c.benchmark_group(format!("hash_{size}"));
+        group.bench_function("phash", |b| b.iter(|| phash(black_box(&img))));
+        group.bench_function("dhash", |b| b.iter(|| dhash(black_box(&img))));
+        group.finish();
+    }
+}
 
 use oxipix::imgproc::undistort::{Distortion, Intrinsics, undistort};
 
