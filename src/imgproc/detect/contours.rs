@@ -123,79 +123,117 @@ fn follow(
 /// ```
 #[must_use]
 pub fn find_contours(image: &GrayImage, retrieval: Retrieval) -> Vec<Contour> {
-    let (w, h) = (image.width() as usize, image.height() as usize);
-    let stride = w + 2;
-    let mut f = vec![0i32; stride * (h + 2)];
-    if w > 0 {
-        for (row, src) in image.as_raw().chunks_exact(w).enumerate() {
-            let dst = &mut f[(row + 1) * stride + 1..][..w];
-            dst.iter_mut()
-                .zip(src)
-                .for_each(|(d, s)| *d = i32::from(*s != 0));
+    let mut scan = Scan::new(image, retrieval);
+    for y in 1..=scan.h {
+        scan.row(y);
+    }
+    scan.found
+}
+
+/// State of the Suzuki-Abe raster scan: the padded label image and the borders met so far.
+struct Scan {
+    f: Vec<i32>,
+    w: usize,
+    h: usize,
+    stride: usize,
+    offsets: [isize; 8],
+    retrieval: Retrieval,
+    /// `(is_hole, parent)` per border id. Border 1 is the picture frame, a hole with no parent; border ids from
+    /// 2 are the contours in order.
+    borders: Vec<(bool, usize)>,
+    found: Vec<Contour>,
+    path: Vec<(i32, i32)>,
+}
+
+impl Scan {
+    fn new(image: &GrayImage, retrieval: Retrieval) -> Self {
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let stride = w + 2;
+        let mut f = vec![0i32; stride * (h + 2)];
+        if w > 0 {
+            for (row, src) in image.as_raw().chunks_exact(w).enumerate() {
+                let dst = &mut f[(row + 1) * stride + 1..][..w];
+                dst.iter_mut()
+                    .zip(src)
+                    .for_each(|(d, s)| *d = i32::from(*s != 0));
+            }
+        }
+        Self {
+            f,
+            w,
+            h,
+            stride,
+            offsets: DIRS.map(|(dx, dy)| dy * stride as isize + dx),
+            retrieval,
+            borders: vec![(false, 0), (true, 0)],
+            found: Vec::new(),
+            path: Vec::new(),
         }
     }
-    let offsets = DIRS.map(|(dx, dy)| dy * stride as isize + dx);
-    // Border 1 is the picture frame, a hole with no parent; border ids from 2 are the contours in order.
-    let mut borders: Vec<(bool, usize)> = vec![(false, 0), (true, 0)];
-    let mut found: Vec<Contour> = Vec::new();
-    let mut path = Vec::new();
-    for y in 1..=h {
+
+    /// Scans row `y` (1-based in the padded image), tracing every border that starts on it.
+    fn row(&mut self, y: usize) {
+        let row_end = y * self.stride + self.w;
         let mut lnbd = 1usize;
         let mut x = 1;
-        while x <= w {
-            let i = y * stride + x;
-            let v = f[i];
+        while x <= self.w {
+            let i = y * self.stride + x;
+            let v = self.f[i];
             if v == 0 {
                 // Jump over the run of background to the next foreground pixel of the row.
-                x += run_of(&f[i..=y * stride + w], 0);
+                x += run_of(&self.f[i..=row_end], 0);
                 continue;
             }
-            let start = if v == 1 && f[i - 1] == 0 {
-                Some((false, 4))
-            } else if v >= 1 && f[i + 1] == 0 {
-                Some((true, 0))
-            } else {
-                None
-            };
-            if let Some((is_hole, from)) = start {
+            if let Some((is_hole, from)) = self.border_start(i, v) {
                 if is_hole && v > 1 {
                     lnbd = v as usize;
                 }
-                let (lnbd_hole, lnbd_parent) = borders[lnbd];
-                let parent = if lnbd_hole == is_hole {
-                    lnbd_parent
-                } else {
-                    lnbd
-                };
-                borders.push((is_hole, parent));
-                path.clear();
-                let at = (i, (x as i32 - 1, y as i32 - 1));
-                follow(
-                    &mut f,
-                    &offsets,
-                    at,
-                    from,
-                    borders.len() as i32 - 1,
-                    &mut path,
-                );
-                if retrieval == Retrieval::Tree || (!is_hole && parent == 1) {
-                    found.push(Contour {
-                        points: path.clone(),
-                        is_hole,
-                        parent: (retrieval == Retrieval::Tree && parent > 1).then(|| parent - 2),
-                    });
-                }
+                self.trace(lnbd, (i, (x as i32 - 1, y as i32 - 1)), is_hole, from);
             }
             x += 1;
-            if f[i] != 1 {
-                lnbd = f[i].unsigned_abs() as usize;
+            if self.f[i] != 1 {
+                lnbd = self.f[i].unsigned_abs() as usize;
             } else {
                 // Inside a run of unvisited foreground only the last pixel can start a border (a hole).
-                x += run_of(&f[i + 1..=y * stride + w], 1).saturating_sub(1);
+                x += run_of(&self.f[i + 1..=row_end], 1).saturating_sub(1);
             }
         }
     }
-    found
+
+    /// Whether the foreground pixel `i` (label `v`) starts an outer border or a hole, with the direction the
+    /// trace begins from.
+    #[inline(always)]
+    fn border_start(&self, i: usize, v: i32) -> Option<(bool, usize)> {
+        if v == 1 && self.f[i - 1] == 0 {
+            Some((false, 4))
+        } else if v >= 1 && self.f[i + 1] == 0 {
+            Some((true, 0))
+        } else {
+            None
+        }
+    }
+
+    /// Follows the new border starting `at`, records its parent from `lnbd`, and keeps it if `retrieval` asks.
+    fn trace(&mut self, lnbd: usize, at: (usize, (i32, i32)), is_hole: bool, from: usize) {
+        let (lnbd_hole, lnbd_parent) = self.borders[lnbd];
+        let parent = if lnbd_hole == is_hole {
+            lnbd_parent
+        } else {
+            lnbd
+        };
+        self.borders.push((is_hole, parent));
+        self.path.clear();
+        let nbd = self.borders.len() as i32 - 1;
+        follow(&mut self.f, &self.offsets, at, from, nbd, &mut self.path);
+        let tree = self.retrieval == Retrieval::Tree;
+        if tree || (!is_hole && parent == 1) {
+            self.found.push(Contour {
+                points: self.path.clone(),
+                is_hole,
+                parent: (tree && parent > 1).then(|| parent - 2),
+            });
+        }
+    }
 }
 
 /// Area enclosed by the polygon through `points` (shoelace formula, like `contourArea`). Points are pixel
