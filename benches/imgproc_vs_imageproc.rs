@@ -8,15 +8,17 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use image::{GrayImage, Luma, Rgb, RgbImage};
 use imageproc::edges::canny as ip_canny;
 use imageproc::filter::{
-    Kernel, gaussian_blur_f32, laplacian_filter, median_filter, separable_filter_equal,
+    filter as ip_filter, gaussian_blur_f32, laplacian_filter, median_filter, separable_filter_equal,
 };
 use imageproc::gradients::horizontal_sobel;
+use imageproc::kernel::Kernel;
 use imageproc::morphology::{
     Mask, grayscale_close, grayscale_dilate, grayscale_erode, grayscale_open,
 };
 use imageproc::template_matching::{MatchTemplateMethod, match_template};
 use oxipix::imgproc::{
-    bilateral, blur, canny, filter2d, gradient, median, morph, pyramid, sharpen, template,
+    bilateral, blur, canny, clahe, contours, equalize, filter2d, gradient, median, morph, pyramid,
+    sharpen, template,
 };
 use std::hint::black_box;
 
@@ -158,7 +160,7 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     });
     group.bench_function("imageproc_filter2d_5x5", |b| {
         b.iter(|| {
-            box5.filter::<image::Luma<u8>, _, image::Luma<u8>>(black_box(grey), |c, v| *c = v as u8)
+            ip_filter::<image::Luma<u8>, _, _, image::Luma<u8>>(black_box(grey), box5, |v| v as u8)
         })
     });
     group.finish();
@@ -168,6 +170,57 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     c.bench_function("bilateral_rgb_451x300_oxipix", |b| {
         b.iter(|| bilateral::bilateral_filter(black_box(rgb), 2, 30.0, 2.0))
     });
+}
+
+/// CLAHE at 256x256, 1080p and A4@300dpi with OpenCV's default 8x8 grid; `equalize_hist` is the global baseline.
+fn clahe_bench(c: &mut Criterion) {
+    for (name, w, h) in [
+        ("256", 256, 256),
+        ("1080p", 1920, 1080),
+        ("a4_300dpi", 2480, 3508),
+    ] {
+        let img = noise(w, h, 4);
+        let mut group = c.benchmark_group(format!("clahe_{name}"));
+        group.bench_function("oxipix_clahe_8x8_clip2", |b| {
+            b.iter(|| clahe::clahe(black_box(&img), 2.0, (8, 8)))
+        });
+        group.bench_function("oxipix_equalize_hist", |b| {
+            b.iter(|| equalize::equalize_hist(black_box(&img)))
+        });
+        group.finish();
+    }
+}
+
+/// A page-like binary picture: a grid of filled blobs, some with holes, so borders are long and nested.
+fn blobs(w: u32, h: u32) -> GrayImage {
+    GrayImage::from_fn(w, h, |x, y| {
+        let (cx, cy) = (x % 40, y % 40);
+        let inside = (3..33).contains(&cx) && (3..33).contains(&cy);
+        let hole = (14..22).contains(&cx) && (14..22).contains(&cy) && (x / 40 + y / 40) % 2 == 0;
+        Luma([if inside && !hole { 255 } else { 0 }])
+    })
+}
+
+/// Contours at a small (256x256), a medium (1080p) and a large (A4 page at 300 dpi) picture.
+fn contours_bench(c: &mut Criterion) {
+    for (name, w, h) in [
+        ("256", 256, 256),
+        ("1080p", 1920, 1080),
+        ("a4_300dpi", 2480, 3508),
+    ] {
+        let img = blobs(w, h);
+        let mut group = c.benchmark_group(format!("find_contours_{name}"));
+        group.bench_function("oxipix_tree", |b| {
+            b.iter(|| contours::find_contours(black_box(&img), contours::Retrieval::Tree))
+        });
+        group.bench_function("oxipix_external", |b| {
+            b.iter(|| contours::find_contours(black_box(&img), contours::Retrieval::External))
+        });
+        group.bench_function("imageproc", |b| {
+            b.iter(|| imageproc::contours::find_contours::<i32>(black_box(&img)))
+        });
+        group.finish();
+    }
 }
 
 /// Sharpening at 256x256, 1080p and A4@300dpi, as `GaussianBlur + addWeighted` and `filter2D` do it in OpenCV.
@@ -189,5 +242,5 @@ fn sharpen_bench(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench, sharpen_bench);
+criterion_group!(benches, bench, clahe_bench, contours_bench, sharpen_bench);
 criterion_main!(benches);

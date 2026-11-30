@@ -16,7 +16,8 @@ fn bench(c: &mut Criterion) {
     });
     c.bench_function("imageproc_filter3x3_2MP_baseline", |b| {
         let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-        b.iter(|| imageproc::filter::filter3x3::<_, _, u8>(&rgb, &[1.0f32 / 9.0; 9]))
+        let k3 = imageproc::kernel::Kernel::new(&[1.0f32 / 9.0; 9], 3, 3);
+        b.iter(|| imageproc::filter::filter_clamped::<_, _, u8>(&rgb, k3))
     });
     c.bench_function("oxipix_gpu_warp_2MP", |b| {
         b.iter(|| img.gpu_warp_perspective(&h, 1600, 1200))
