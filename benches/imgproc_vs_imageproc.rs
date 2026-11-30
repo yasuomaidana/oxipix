@@ -249,7 +249,8 @@ criterion_group!(
     contours_bench,
     sharpen_bench,
     components_bench,
-    hash_bench
+    hash_bench,
+    undistort_bench
 );
 criterion_main!(benches);
 
@@ -310,6 +311,39 @@ fn hash_bench(c: &mut Criterion) {
         let mut group = c.benchmark_group(format!("hash_{size}"));
         group.bench_function("phash", |b| b.iter(|| phash(black_box(&img))));
         group.bench_function("dhash", |b| b.iter(|| dhash(black_box(&img))));
+        group.finish();
+    }
+}
+
+use oxipix::imgproc::undistort::{Distortion, Intrinsics, undistort};
+
+/// `undistort` on grey and RGBA pictures at a small, a medium and a large size (256x256, 1080p, A4 at 300
+/// dpi) with docula's camera: 65 degrees of field of view and `k1 = 0.15`. `imageproc` has no lens
+/// correction; the OpenCV timings (`cv::undistort`) come from the pull request.
+fn undistort_bench(c: &mut Criterion) {
+    for (size, w, h) in [
+        ("small", 256, 256),
+        ("medium_1080p", 1920, 1080),
+        ("large_a4_300dpi", 2480, 3508),
+    ] {
+        let grey = GrayImage::from_fn(w, h, |x, y| Luma([(40 + x * 150 / w + y * 60 / h) as u8]));
+        let rgba = image::RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([
+                grey.get_pixel(x, y).0[0],
+                (x * 255 / w) as u8,
+                (y * 255 / h) as u8,
+                255,
+            ])
+        });
+        let k = Intrinsics::from_fov(w, h, 65.0_f32.to_radians());
+        let d = Distortion::barrel(0.15);
+        let mut group = c.benchmark_group(format!("undistort_{size}"));
+        group.bench_function("oxipix_gray", |b| {
+            b.iter(|| undistort(black_box(&grey), &k, &d))
+        });
+        group.bench_function("oxipix_rgba", |b| {
+            b.iter(|| undistort(black_box(&rgba), &k, &d))
+        });
         group.finish();
     }
 }
