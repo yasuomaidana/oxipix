@@ -16,7 +16,7 @@ use imageproc::morphology::{
 };
 use imageproc::template_matching::{MatchTemplateMethod, match_template};
 use oxipix::imgproc::{
-    bilateral, blur, canny, filter2d, gradient, median, morph, pyramid, template,
+    bilateral, blur, canny, clahe, equalize, filter2d, gradient, median, morph, pyramid, template,
 };
 use std::hint::black_box;
 
@@ -170,5 +170,20 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
     });
 }
 
-criterion_group!(benches, bench);
+/// CLAHE at 1080p and A4@300dpi with OpenCV's default 8x8 grid; `equalize_hist` is the global baseline.
+fn clahe_bench(c: &mut Criterion) {
+    for (name, w, h) in [("1080p", 1920, 1080), ("a4_300dpi", 2480, 3508)] {
+        let img = noise(w, h, 4);
+        let mut group = c.benchmark_group(format!("clahe_{name}"));
+        group.bench_function("oxipix_clahe_8x8_clip2", |b| {
+            b.iter(|| clahe::clahe(black_box(&img), 2.0, (8, 8)))
+        });
+        group.bench_function("oxipix_equalize_hist", |b| {
+            b.iter(|| equalize::equalize_hist(black_box(&img)))
+        });
+        group.finish();
+    }
+}
+
+criterion_group!(benches, bench, clahe_bench);
 criterion_main!(benches);
