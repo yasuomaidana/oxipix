@@ -18,7 +18,7 @@ use imageproc::morphology::{
 use imageproc::template_matching::{MatchTemplateMethod, match_template};
 use oxipix::imgproc::{
     bilateral, blur, canny, clahe, contours, equalize, filter2d, gradient, median, morph, pyramid,
-    template,
+    sharpen, template,
 };
 use std::hint::black_box;
 
@@ -223,5 +223,24 @@ fn contours_bench(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench, clahe_bench, contours_bench);
+/// Sharpening at 256x256, 1080p and A4@300dpi, as `GaussianBlur + addWeighted` and `filter2D` do it in OpenCV.
+fn sharpen_bench(c: &mut Criterion) {
+    for (name, w, h) in [
+        ("256", 256, 256),
+        ("1080p", 1920, 1080),
+        ("a4_300dpi", 2480, 3508),
+    ] {
+        let img = noise(w, h, 5);
+        let mut group = c.benchmark_group(format!("sharpen_{name}"));
+        group.bench_function("oxipix_unsharp_sigma1.5_amount1", |b| {
+            b.iter(|| sharpen::unsharp_mask(black_box(&img), 1.5, 1.0, 0))
+        });
+        group.bench_function("oxipix_laplacian_sharpen", |b| {
+            b.iter(|| sharpen::laplacian_sharpen(black_box(&img), 1.0))
+        });
+        group.finish();
+    }
+}
+
+criterion_group!(benches, bench, clahe_bench, contours_bench, sharpen_bench);
 criterion_main!(benches);

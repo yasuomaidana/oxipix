@@ -7,3 +7,4 @@ pub mod gradient;
 pub mod median;
 pub mod morph;
 pub mod pyramid;
+pub mod sharpen;
