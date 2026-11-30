@@ -73,6 +73,10 @@ name = "gpu_blur"
 required-features = ["gpu"]
 
 [[example]]
+name = "gpu_chain"
+required-features = ["gpu", "parallel"]
+
+[[example]]
 name = "gpu_vs_threads"
 required-features = ["gpu", "parallel"]
 

@@ -31,6 +31,16 @@ pub enum GpuError {
     Execution(String),
 }
 
+/// One step of [`GpuContext::chain`] (experimental).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum ChainOp {
+    /// 3x3 convolution with the given row-major kernel.
+    Convolve([f32; 9]),
+    /// Perspective warp with the given destination-to-source matrix, into a picture of the same size.
+    Warp([f32; 9]),
+}
+
 /// A wgpu device, queue and the compiled compute pipelines.
 pub struct GpuContext {
     device: wgpu::Device,
@@ -190,12 +200,6 @@ impl GpuContext {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("oxipix staging"),
-            size: out_len,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
@@ -229,7 +233,23 @@ impl GpuContext {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.dispatch_workgroups(grid.0.div_ceil(16), grid.1.div_ceil(16), 1);
         }
-        encoder.copy_buffer_to_buffer(&output_buf, 0, &staging, 0, out_len);
+        self.finish(encoder, &output_buf, out_len)
+    }
+
+    /// Copies `source` into a staging buffer at the end of `encoder`, submits it and reads the bytes back.
+    fn finish(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        source: &wgpu::Buffer,
+        len: u64,
+    ) -> Result<Vec<u8>, GpuError> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("oxipix staging"),
+            size: len,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(source, 0, &staging, 0, len);
         self.queue.submit(Some(encoder.finish()));
 
         let slice = staging.slice(..);
@@ -248,6 +268,115 @@ impl GpuContext {
         drop(data);
         staging.unmap();
         Ok(out)
+    }
+
+    /// Experimental: runs `ops` one after the other on the GPU with one upload, one submission and one readback,
+    /// ping-ponging between two buffers. Used by the `gpu_chain` example to measure resident chains; the chain
+    /// builder of OXI-114 replaces it.
+    #[doc(hidden)]
+    pub fn chain(
+        &self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        ops: &[ChainOp],
+    ) -> Result<Vec<u8>, GpuError> {
+        check(rgba, width, height)?;
+        let len = u64::from(width) * u64::from(height) * 4;
+        if len > self.device.limits().max_storage_buffer_binding_size {
+            return Err(GpuError::TooLarge(len));
+        }
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        let first = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("oxipix chain a"),
+                contents: rgba,
+                usage,
+            });
+        let second = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("oxipix chain b"),
+            size: len,
+            usage,
+            mapped_at_creation: false,
+        });
+        let buffers = [first, second];
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        for (i, op) in ops.iter().enumerate() {
+            let (src, dst) = (&buffers[i % 2], &buffers[(i + 1) % 2]);
+            self.record_op(&mut encoder, op, (src, dst), (width, height));
+        }
+        let result = &buffers[ops.len() % 2];
+        self.finish(encoder, result, len)
+    }
+
+    /// Records one chain step as its own compute pass (a storage buffer cannot be read and written in one pass).
+    fn record_op(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        op: &ChainOp,
+        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
+        (width, height): (u32, u32),
+    ) {
+        let uniform = |bytes: &[u8]| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("oxipix uniform"),
+                    contents: bytes,
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+        };
+        let (pipeline, uniforms): (&wgpu::ComputePipeline, Vec<wgpu::Buffer>) = match op {
+            ChainOp::Convolve(k) => {
+                let k: [f32; 12] = [
+                    k[0], k[1], k[2], 0.0, k[3], k[4], k[5], 0.0, k[6], k[7], k[8], 0.0,
+                ];
+                let dims = [width, height, 0u32, 0u32];
+                (
+                    &self.convolve,
+                    vec![
+                        uniform(bytemuck::cast_slice(&k)),
+                        uniform(bytemuck::cast_slice(&dims)),
+                    ],
+                )
+            }
+            ChainOp::Warp(h) => {
+                let m = h.map(f32::to_bits);
+                let u: [u32; 16] = [
+                    width, height, width, height, m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6],
+                    m[7], m[8], 0,
+                ];
+                (&self.warp, vec![uniform(bytemuck::cast_slice(&u))])
+            }
+        };
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: src.as_entire_binding(),
+        }];
+        for (i, b) in uniforms.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1 + i as u32,
+                resource: b.as_entire_binding(),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 1 + uniforms.len() as u32,
+            resource: dst.as_entire_binding(),
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("oxipix chain bind group"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
     }
 }
 
