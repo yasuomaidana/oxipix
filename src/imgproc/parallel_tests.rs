@@ -2,7 +2,7 @@
 
 use super::rows::with_min_elements;
 use super::undistort::{Distortion, Intrinsics};
-use super::{bilateral, blur, filter2d, median, pyramid, undistort, warp};
+use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
 use crate::imgproc::testing::noise;
 use image::{GrayImage, Rgb, RgbImage};
 use rstest::rstest;
@@ -71,6 +71,15 @@ fn lens(image: &RgbImage) -> Vec<u8> {
     undistort::undistort(image, &camera, &distortion).into_raw()
 }
 
+fn unsharp(image: &RgbImage) -> Vec<u8> {
+    sharpen::unsharp_mask(image, 1.3, 1.5, 2).into_raw()
+}
+
+fn laplacian(image: &RgbImage) -> Vec<u8> {
+    let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
+    sharpen::laplacian_sharpen(&grey, 1.0).into_raw()
+}
+
 #[rstest]
 #[case(gaussian)]
 #[case(boxed)]
@@ -82,6 +91,8 @@ fn lens(image: &RgbImage) -> Vec<u8> {
 #[case(perspective)]
 #[case(convolution)]
 #[case(lens)]
+#[case(unsharp)]
+#[case(laplacian)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
     let image = picture();
     let sequential = with_min_elements(usize::MAX, || kernel(&image));
