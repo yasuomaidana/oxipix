@@ -25,6 +25,10 @@ jobs:
           uname -m; nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
           grep -m1 -owE 'avx2|fma|avx512f|asimd' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
           echo "OpenCV $(pkg-config --modversion opencv4)"; rustc -V
+      - name: OpenCV wheel (IPP on x86_64)
+        run: |
+          python3 -m pip install -q --break-system-packages opencv-python-headless numpy
+          python3 -c "import cv2; print('wheel OpenCV', cv2.__version__); print([l for l in cv2.getBuildInformation().splitlines() if 'IPP' in l or 'Parallel framework' in l])"
       - name: Build
         run: |
           g++ -O3 -std=c++17 bench/bench2.cpp $(pkg-config --cflags --libs opencv4) -o bench2
@@ -34,5 +38,6 @@ jobs:
           for i in 1 2 3; do
             echo "round $i $(uptime | sed 's/.*load/load/')"
             ./bench2
+            python3 bench/bench_cv.py
             target/release/examples/prof_phase
           done
