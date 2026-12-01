@@ -25,4 +25,26 @@ the true 2 px drift of the `ecc_smooth_*` fixtures (OpenCV's window gives -0.72,
 Known, deliberate differences: no half-pixel offset on odd padded sizes; a black picture returns no shift (OpenCV returns
 the centre).
 Rerun: `scripts/bench-queue.sh --max-load 10 -- <rounds script>` (see OXI-118; the queue script is not in the repo yet).
-Not measured: x86_64; the 512x128 mosaic strip after this change.
+Not measured: the 512x128 mosaic strip after this change. x86_64 and Linux arm64: indicative runs below, not a gate verdict.
+
+## Linux x86_64 and Linux arm64 (indicative: GitHub runner, shared VM)
+
+Not a gate verdict: ADR-0006 needs an idle machine, and these are shared 4-vCPU cloud VMs. A dedicated x86_64 run is
+still open. Same pictures, window, timing method (lower quartile of 25 runs; 1 thread: CPU time; 4 threads: wall
+time) and three paired rounds as above, from a throwaway branch (`bench/oxi-120-linux-indicative`, never merged).
+OpenCV is the official `opencv-python-headless` 5.1.0 wheel, timed with `cv2.phaseCorrelate` (the C++ harness ported
+to Python; the call costs microseconds). Milliseconds, OpenCV / oxipix, ranges over the three rounds.
+
+| runner | 256 1t | 256 4t | 1080p 1t | 1080p 4t | A4 1t | A4 4t |
+|---|---|---|---|---|---|---|
+| x86_64, AMD EPYC 9V74 (AVX2+FMA), load 1.4-1.6 | 4.47-4.49 / 0.60 | 1.60 / 0.59-0.60 | 46.2-50.2 / 27.9-29.7 | 44.2-44.8 / 18.2-18.8 | 276.9-279.1 / 196.4-199.2 | 277.3-279.7 / 114.5-116.9 |
+| arm64, Neoverse-N2 (NEON), load 0.8-1.6 | 4.59-4.61 / 0.62-0.63 | 1.58-1.60 / 0.61-0.62 | 60.1-63.5 / 41.9-43.0 | 37.8-38.2 / 17.1-18.0 | 372.3-374.6 / 224.1-232.5 | 208.1-210.3 / 97.8-101.7 |
+
+Worst ratio per cell, oxipix / OpenCV: x86_64 0.13, 0.38, 0.61, 0.42, 0.72, 0.42; arm64 0.14, 0.39, 0.70, 0.47, 0.62,
+0.48. Every cell is under 1.05 in every round. The wheel's 256 single-thread CPU time (about 4.5 ms against 1.6 ms
+wall with 4 threads) probably includes process-wide CPU from the Python side, so that cell flatters oxipix; the
+others are large enough that the binding does not matter.
+Ubuntu's own `libopencv-dev` (4.10 on x86_64, 4.6 on arm64) was also timed with the C++ harness and is much slower
+(1080p 1t: 85-107 ms on x86_64, 86-96 ms on arm64; its 4-thread time equals its 1-thread time), so it is not used as
+the reference.
+
