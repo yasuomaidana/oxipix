@@ -152,7 +152,7 @@ jobs:
             sysctl -n machdep.cpu.brand_string hw.optional.neon hw.optional.arm.FEAT_FCMA 2>/dev/null || true
           else
             grep -m1 'model name' /proc/cpuinfo || true
-            grep -m1 -owE 'avx2|fma|asimd' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
+            grep -owE 'avx2|fma|asimd|fcma' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
           fi
         if: steps.scope.outputs.code == 'true'
       - uses: dtolnay/rust-toolchain@stable
