@@ -46,19 +46,25 @@ fn fast_len(n: usize) -> usize {
 
 /// Forward 2-D transform of a real `height` x `width` plane: one real transform per row, then one complex
 /// transform per column of the half spectrum. Returns `height x (width / 2 + 1)` values.
-fn forward(plane: &mut [f32], width: usize, height: usize) -> Vec<Complex<f32>> {
+pub(crate) fn forward(plane: &mut [f32], width: usize, height: usize) -> Vec<Complex<f32>> {
     let cols = width / 2 + 1;
     let row_fft = RealFftPlanner::<f32>::new().plan_fft_forward(width);
+    let mut scratch = row_fft.make_scratch_vec();
     let mut spectrum = vec![Complex::new(0.0, 0.0); height * cols];
     for (row, out) in plane
         .chunks_exact_mut(width)
         .zip(spectrum.chunks_exact_mut(cols))
     {
-        row_fft.process(row, out).expect("lengths match the plan");
+        row_fft
+            .process_with_scratch(row, out, &mut scratch)
+            .expect("lengths match the plan");
     }
     columns(&mut spectrum, cols, height, false);
     spectrum
 }
+
+/// Columns transformed together, so each cache line of the array is read and written once per block.
+const COLUMN_BLOCK: usize = 8;
 
 /// In-place complex transform of every column of a `height x cols` array.
 fn columns(spectrum: &mut [Complex<f32>], cols: usize, height: usize, inverse: bool) {
@@ -68,23 +74,32 @@ fn columns(spectrum: &mut [Complex<f32>], cols: usize, height: usize, inverse: b
     } else {
         planner.plan_fft_forward(height)
     };
-    let mut column = vec![Complex::new(0.0, 0.0); height];
-    for c in 0..cols {
-        for (y, slot) in column.iter_mut().enumerate() {
-            *slot = spectrum[y * cols + c];
+    let mut scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
+    let mut block = vec![Complex::new(0.0, 0.0); height * COLUMN_BLOCK];
+    for first in (0..cols).step_by(COLUMN_BLOCK) {
+        let n = COLUMN_BLOCK.min(cols - first);
+        for (y, row) in spectrum.chunks_exact(cols).enumerate() {
+            for (k, value) in row[first..first + n].iter().enumerate() {
+                block[k * height + y] = *value;
+            }
         }
-        fft.process(&mut column);
-        for (y, value) in column.iter().enumerate() {
-            spectrum[y * cols + c] = *value;
+        for column in block.chunks_exact_mut(height).take(n) {
+            fft.process_with_scratch(column, &mut scratch);
+        }
+        for (y, row) in spectrum.chunks_exact_mut(cols).enumerate() {
+            for (k, slot) in row[first..first + n].iter_mut().enumerate() {
+                *slot = block[k * height + y];
+            }
         }
     }
 }
 
 /// Inverse of [`forward`], scaled so that `inverse(forward(x)) == x`.
-fn inverse(mut spectrum: Vec<Complex<f32>>, width: usize, height: usize) -> Vec<f32> {
+pub(crate) fn inverse(mut spectrum: Vec<Complex<f32>>, width: usize, height: usize) -> Vec<f32> {
     let cols = width / 2 + 1;
     columns(&mut spectrum, cols, height, true);
     let row_ifft = RealFftPlanner::<f32>::new().plan_fft_inverse(width);
+    let mut scratch = row_ifft.make_scratch_vec();
     let mut plane = vec![0.0f32; width * height];
     for (row, out) in spectrum
         .chunks_exact_mut(cols)
@@ -95,7 +110,9 @@ fn inverse(mut spectrum: Vec<Complex<f32>>, width: usize, height: usize) -> Vec<
         if width.is_multiple_of(2) {
             row[cols - 1].im = 0.0;
         }
-        row_ifft.process(row, out).expect("lengths match the plan");
+        row_ifft
+            .process_with_scratch(row, out, &mut scratch)
+            .expect("lengths match the plan");
     }
     let scale = 1.0 / (width * height) as f32;
     plane.iter_mut().for_each(|v| *v *= scale);

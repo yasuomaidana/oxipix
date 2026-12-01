@@ -11,7 +11,7 @@
 #[path = "generated/median_networks.rs"]
 mod median_networks;
 
-mod rows;
+pub(crate) mod rows;
 
 #[cfg(test)]
 mod parallel_tests;
@@ -24,7 +24,7 @@ pub mod geometry;
 pub use color::{arith, clahe, equalize, hash, quality, threshold};
 pub use detect::{canny, components, contours, features, hough, template};
 pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid, sharpen};
-pub use geometry::{distance, undistort, warp};
+pub use geometry::{distance, phase, undistort, warp};
 
 /// Deterministic pictures for the tests of every kernel.
 #[cfg(test)]
