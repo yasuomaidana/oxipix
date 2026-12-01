@@ -29,7 +29,10 @@ All notable changes to this project are documented here. The format follows
 - `mosaic::stitch_panorama`: FAST/BRIEF features, mutual matching, RANSAC homographies and a feathered blend of
   overlapping frames.
 - `imgproc::phase::phase_correlate`: translation between two pictures by phase correlation (Hann window, zero-padding
-  to 2/3/5-smooth sizes, sub-pixel peak).
+  to 2/3/5-smooth sizes), with `cv::phaseCorrelate`'s estimator: the 5 x 5 weighted centroid around the peak, and
+  `Shift::response` is the sum of those 5 x 5 normalised correlation values (OXI-120). Given the same window it agrees
+  with OpenCV to 1e-6 px, except that whole-pixel shifts stay whole on odd padded sizes. Its FFTs (and those of
+  `match_template`) use `zaft` instead of `realfft`/`rustfft` and run on the rayon pool with `parallel`.
 
 - `imgproc` (default feature): OpenCV-style kernels on 8-bit images that the compiler can vectorise.
   Wave 1: `imgproc::template::match_template` (FFT cross-correlation with integral-image window energies; the four
