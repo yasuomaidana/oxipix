@@ -9,9 +9,8 @@
 //! is evaluated in `O(1)` per position. Both inputs are shifted by the picture mean before the transforms,
 //! which cancels in the correlation and keeps the `f32` transforms precise.
 
+use crate::imgproc::fft;
 use image::{GrayImage, ImageBuffer, Luma};
-use realfft::{RealFftPlanner, num_complex::Complex};
-use rustfft::FftPlanner;
 
 /// Scores for every position where the template fits inside the picture.
 pub type Scores = ImageBuffer<Luma<f32>, Vec<f32>>;
@@ -44,109 +43,47 @@ fn fast_len(n: usize) -> usize {
         .expect("the search is unbounded")
 }
 
-/// Forward 2-D transform of a real `height` x `width` plane: one real transform per row, then one complex
-/// transform per column of the half spectrum. Returns `height x (width / 2 + 1)` values.
-pub(crate) fn forward(plane: &mut [f32], width: usize, height: usize) -> Vec<Complex<f32>> {
-    let cols = width / 2 + 1;
-    let row_fft = RealFftPlanner::<f32>::new().plan_fft_forward(width);
-    let mut scratch = row_fft.make_scratch_vec();
-    let mut spectrum = vec![Complex::new(0.0, 0.0); height * cols];
-    for (row, out) in plane
-        .chunks_exact_mut(width)
-        .zip(spectrum.chunks_exact_mut(cols))
-    {
-        row_fft
-            .process_with_scratch(row, out, &mut scratch)
-            .expect("lengths match the plan");
-    }
-    columns(&mut spectrum, cols, height, false);
-    spectrum
-}
-
-/// Columns transformed together, so each cache line of the array is read and written once per block.
-const COLUMN_BLOCK: usize = 8;
-
-/// In-place complex transform of every column of a `height x cols` array.
-fn columns(spectrum: &mut [Complex<f32>], cols: usize, height: usize, inverse: bool) {
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = if inverse {
-        planner.plan_fft_inverse(height)
-    } else {
-        planner.plan_fft_forward(height)
-    };
-    let mut scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
-    let mut block = vec![Complex::new(0.0, 0.0); height * COLUMN_BLOCK];
-    for first in (0..cols).step_by(COLUMN_BLOCK) {
-        let n = COLUMN_BLOCK.min(cols - first);
-        for (y, row) in spectrum.chunks_exact(cols).enumerate() {
-            for (k, value) in row[first..first + n].iter().enumerate() {
-                block[k * height + y] = *value;
-            }
-        }
-        for column in block.chunks_exact_mut(height).take(n) {
-            fft.process_with_scratch(column, &mut scratch);
-        }
-        for (y, row) in spectrum.chunks_exact_mut(cols).enumerate() {
-            for (k, slot) in row[first..first + n].iter_mut().enumerate() {
-                *slot = block[k * height + y];
-            }
-        }
-    }
-}
-
-/// Inverse of [`forward`], scaled so that `inverse(forward(x)) == x`.
-pub(crate) fn inverse(mut spectrum: Vec<Complex<f32>>, width: usize, height: usize) -> Vec<f32> {
-    let cols = width / 2 + 1;
-    columns(&mut spectrum, cols, height, true);
-    let row_ifft = RealFftPlanner::<f32>::new().plan_fft_inverse(width);
-    let mut scratch = row_ifft.make_scratch_vec();
-    let mut plane = vec![0.0f32; width * height];
-    for (row, out) in spectrum
-        .chunks_exact_mut(cols)
-        .zip(plane.chunks_exact_mut(width))
-    {
-        // The imaginary parts of the first and (even width) last bins are rounding noise.
-        row[0].im = 0.0;
-        if width.is_multiple_of(2) {
-            row[cols - 1].im = 0.0;
-        }
-        row_ifft
-            .process_with_scratch(row, out, &mut scratch)
-            .expect("lengths match the plan");
-    }
-    let scale = 1.0 / (width * height) as f32;
-    plane.iter_mut().for_each(|v| *v *= scale);
-    plane
-}
-
-/// `image - shift` copied into the top-left corner of a zeroed `height x width` plane.
-fn shifted_plane(image: &GrayImage, shift: f32, width: usize, height: usize) -> Vec<f32> {
-    let mut plane = vec![0.0f32; width * height];
+/// `fill(y, row)` for [`fft::forward`]: row `y` of `image - shift`, zero beyond the picture's width.
+fn shifted_rows(image: &GrayImage, shift: f32) -> impl Fn(usize, &mut [f32]) + Sync + '_ {
     let w = image.width() as usize;
-    for (src, dst) in image
-        .as_raw()
-        .chunks_exact(w)
-        .zip(plane.chunks_exact_mut(width))
-    {
-        for (d, s) in dst.iter_mut().zip(src) {
+    move |y, row| {
+        let src = &image.as_raw()[y * w..(y + 1) * w];
+        for (d, s) in row.iter_mut().zip(src) {
             *d = f32::from(*s) - shift;
         }
+        row[w..].fill(0.0);
     }
-    plane
 }
 
 /// `sum of (image - shift)(template - shift)` for every position, by one product in the frequency domain.
 fn correlate(image: &GrayImage, template: &GrayImage, shift: f32) -> (Vec<f32>, usize) {
     let width = fast_len(image.width() as usize);
     let height = fast_len(image.height() as usize);
-    let mut a = shifted_plane(image, shift, width, height);
-    let mut b = shifted_plane(template, shift, width, height);
-    let (fa, fb) = (
-        forward(&mut a, width, height),
-        forward(&mut b, width, height),
+    let fa = fft::forward(
+        width,
+        height,
+        image.height() as usize,
+        shifted_rows(image, shift),
     );
-    let product = fa.iter().zip(&fb).map(|(x, y)| x * y.conj()).collect();
-    (inverse(product, width, height), width)
+    let fb = fft::forward(
+        width,
+        height,
+        template.height() as usize,
+        shifted_rows(template, shift),
+    );
+    let scale = 1.0 / (width * height) as f32;
+    let product = fft::inverse(
+        fa,
+        (width, height),
+        scale,
+        |first, band| {
+            for (x, y) in band.iter_mut().zip(&fb[first * height..]) {
+                *x *= y.conj();
+            }
+        },
+        |_, _| {},
+    );
+    (product, width)
 }
 
 /// Summed-area tables of the pixel values and of their squares, `(width + 1) x (height + 1)` each.

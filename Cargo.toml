@@ -30,8 +30,8 @@ thiserror = { version = "2.0.21", optional = true }
 bytemuck = { version = "1.25.2", optional = true }
 wgpu = { version = "30.0.1", optional = true }
 pollster = { version = "1.0.1", optional = true }
-realfft = { version = "3.5", optional = true }
-rustfft = { version = "6.4", optional = true }
+zaft = { version = "0.3.17", optional = true }
+num-complex = { version = "0.4", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [features]
@@ -43,7 +43,7 @@ mosaic = ["imgproc", "dep:thiserror"]
 # Otsu + Moore-neighbour contour tracing + RDP simplification + SVG synthesis
 vectorize = []
 # OpenCV-style image processing kernels on u8 images: morphology, median, template matching (FFT)
-imgproc = ["dep:realfft", "dep:rustfft"]
+imgproc = ["dep:zaft", "dep:num-complex"]
 # Run the imgproc kernels on the rayon pool when the picture is large enough (off by default)
 parallel = ["imgproc", "dep:rayon"]
 
