@@ -1,0 +1,38 @@
+# THROWAWAY (OXI-120): indicative phase_correlate vs cv::phaseCorrelate timings on GitHub Linux runners.
+# Lives only on the bench/oxi-120-linux-indicative branch; never merge it.
+name: bench-indicative
+permissions:
+  contents: read
+on:
+  push:
+    branches: ["bench/oxi-120-linux-indicative"]
+jobs:
+  bench:
+    name: phase_correlate on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: OpenCV
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libopencv-dev pkg-config >/dev/null
+      - name: Machine
+        run: |
+          uname -m; nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
+          grep -m1 -owE 'avx2|fma|avx512f|asimd' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
+          echo "OpenCV $(pkg-config --modversion opencv4)"; rustc -V
+      - name: Build
+        run: |
+          g++ -O3 -std=c++17 bench/bench2.cpp $(pkg-config --cflags --libs opencv4) -o bench2
+          cargo build --release --example prof_phase --features parallel --locked
+      - name: Three paired rounds (OpenCV, then oxipix)
+        run: |
+          for i in 1 2 3; do
+            echo "round $i $(uptime | sed 's/.*load/load/')"
+            ./bench2
+            target/release/examples/prof_phase
+          done
