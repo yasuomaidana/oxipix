@@ -9,5 +9,7 @@ pub mod cpu;
 mod ext;
 pub mod shaders;
 
+#[doc(hidden)]
+pub use context::ChainOp;
 pub use context::{GpuContext, GpuError};
 pub use ext::GpuImageExt;
