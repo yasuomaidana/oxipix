@@ -107,3 +107,24 @@ fn grey_pictures_agree_too() {
     let run = |min| with_min_elements(min, || blur::gaussian_blur(&grey, 1.1).into_raw());
     assert_eq!(run(usize::MAX), run(0));
 }
+
+/// The FFT kernels band rows, columns and the peak search; every band must give the sequential answer exactly.
+#[rstest]
+#[case(97, 61)]
+#[case(64, 48)]
+#[case(45, 31)]
+fn fft_kernels_agree_exactly(#[case] w: u32, #[case] h: u32) {
+    use super::{phase, template};
+    let (a, b) = (noise(w, h, 3), noise(w, h, 4));
+    let shift = |min| with_min_elements(min, || phase::phase_correlate(&a, &b).unwrap());
+    assert_eq!(shift(usize::MAX), shift(0));
+    let patch = image::imageops::crop_imm(&a, 5, 7, w / 3, h / 4).to_image();
+    for method in [template::Method::Sse, template::Method::CcorrNormalized] {
+        let scores = |min| {
+            with_min_elements(min, || {
+                template::match_template(&a, &patch, method).unwrap()
+            })
+        };
+        assert_eq!(scores(usize::MAX).into_raw(), scores(0).into_raw());
+    }
+}
