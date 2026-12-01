@@ -6,7 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`mosaic` no longer depends on `oximedia-cv`** (OXI-100). Its homography, warp, contour finder, ECC registration and
+  panorama stitcher are replaced by `imgproc` kernels, and `deny.toml` bans `oximedia*`, `oxifft` and `oxiarc`. No public
+  type exposed an `oximedia` type, but results change:
+  - `estimate_orthogonal_drift_ecc` now returns the drift of a shifted strip (phase correlation of a centred window of
+    at most 512 x 128 pixels). It used to return 0 for 1 to 3 px shifts (OXI-81). The result is the shift to add to the
+    second picture's offset.
+  - `auto_dewarp_dominant_quad` finds the largest outer contour of an Otsu mask, so filled pages and dark-on-light
+    pages work, and a one-pixel outline is no longer reported as nested rings (OXI-82). It now crops to the page's
+    bounding box; it used to keep a window of the whole picture's size that began at the page's corner.
+  - `unwarp_quad_rgba` warps all four channels in one bilinear pass (2 to 3 times faster); a degenerate (for example
+    collinear) quadrilateral is now an error, and pixels outside the source are transparent black on the CPU.
+  - `stitch_frames_feathered` weights each pixel by its distance to the edge of its frame and returns an opaque canvas
+    that is white where no frame reaches; offsets that overflow or give a canvas of over 2^29 pixels are errors.
+- `imgproc::warp::warp_affine` and `warp_perspective` compute the source position row-incrementally with one
+  reciprocal per pixel and a constant channel count, which can change a pixel by one level against the old division.
+
 ### Added
+
+- `mosaic::stitch_panorama`: FAST/BRIEF features, mutual matching, RANSAC homographies and a feathered blend of
+  overlapping frames.
+- `imgproc::phase::phase_correlate`: translation between two pictures by phase correlation (Hann window, zero-padding
+  to 2/3/5-smooth sizes, sub-pixel peak).
 
 - `imgproc` (default feature): OpenCV-style kernels on 8-bit images that the compiler can vectorise.
   Wave 1: `imgproc::template::match_template` (FFT cross-correlation with integral-image window energies; the four

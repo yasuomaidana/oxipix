@@ -31,12 +31,12 @@ flowchart LR
     M -. "gpu feature: single RGBA warp" .-> G
     G --> W[wgpu: Metal / Vulkan / DX12]
     G --> C[CPU reference]
-    M --> OC[oximedia-cv: ECC, homography, panorama]
+    M --> I[imgproc: homography, warp, contours, phase correlation, features]
 ```
 
 | Feature | Default | Module | Extra dependencies |
 |---|---|---|---|
-| `mosaic` | yes | `oxipix::mosaic` | `oximedia-cv`, `thiserror` |
+| `mosaic` | yes | `oxipix::mosaic` | `imgproc`, `thiserror` |
 | `vectorize` | yes | `oxipix::vectorize` | none |
 | `gpu` | no | `oxipix::gpu` | `wgpu`, `pollster`, `bytemuck`, `thiserror` |
 
@@ -63,9 +63,9 @@ compiled when either `mosaic` or `vectorize` is on; `mosaic::luma` re-exports th
 |---|---|---|
 | Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
 | Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). |
-| Drift | `estimate_orthogonal_drift_ecc` | ECC translation refinement through `oximedia-cv`. |
-| Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`oximedia-cv`) and either the single-pass GPU warp or a per-channel CPU warp. |
-| Stitch | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | Pairwise cross-fade is oxipix's own; multi-frame feathering uses `oximedia-cv`'s panorama stitcher. |
+| Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../src/imgproc/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
+| Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |
+| Stitch | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | Pairwise cross-fade and the multi-frame distance-to-edge feather are oxipix's own. `stitch_panorama` matches FAST/BRIEF features, fits RANSAC homographies and blends the warped frames. |
 
 ## 4. The vectorize module
 
@@ -79,18 +79,16 @@ serialises with `to_svg_string`. Each contour is cut off after 1000 steps.
 These are properties of the current implementation, recorded so they are not mistaken for bugs or silently changed:
 
 1. **GPU and CPU warps differ at the border.** With `gpu` on, `unwarp_quad_rgba` fills pixels that map outside the
-   source with white; the CPU warp edge-clamps.
+   source with white; the CPU warp leaves them transparent black.
 2. **Two brightness definitions.** `rgb_to_luma_u8` uses BT.601 weights. Registration (`detect_strip_overlap_zmad`,
    `estimate_orthogonal_drift_ecc`) uses the integer mean of the three channels. Changing it would change the
    overlap search results of downstream users, so it is pinned by the characterization tests.
-3. **`estimate_orthogonal_drift_ecc` has not been observed to return a non-zero drift.** In tests on smooth
-   sinusoidal strips shifted by 1, 2 and 3 pixels, `oximedia-cv`'s ECC converged to translations of about
-   -0.0006, -0.0011 and -0.0016 px, which round to 0. Treat the function as a placeholder until it is fixed or
-   replaced (see [roadmap](03_ROADMAP.md), RM-ECC).
-4. **`auto_dewarp_dominant_quad` finds outlines, not filled regions.** `oximedia-cv`'s `ContourFinder` reports a
-   filled rectangle as a nest of concentric rings whose areas fall below the minimum, so a solid page on a dark
-   background yields no candidate. A one-pixel outline does. The function crops to the contour's bounding box; it
-   does not estimate a perspective quad.
+3. **Drift and page detection used to be broken, and no longer are.** `oximedia-cv`'s ECC returned about -0.001 px for
+   shifts of 1 to 3 px (so `estimate_orthogonal_drift_ecc` always gave 0, OXI-81), and its `ContourFinder` reported a
+   filled rectangle as nested rings (so a solid page gave no candidate, OXI-82). Both now come from `imgproc`
+   (`phase_correlate`, `find_contours`), with regression tests on known shifts and on filled and outlined pages of
+   both polarities. `auto_dewarp_dominant_quad` still crops to the contour's bounding box; it does not estimate a
+   perspective quad (RM-QUAD).
 5. **The Moore tracer caps each contour at 1000 steps.**
 
 ## 6. Module and file layout
@@ -100,7 +98,7 @@ src/
   lib.rs                 crate docs (README), feature gates
   luma.rs                BT.601 luma (private, shared)
   gpu/{context,cpu,ext,shaders,mod}.rs
-  mosaic/{registration,perspective,stitch,luma,error,mod}.rs
+  mosaic/{registration,perspective,stitch,panorama,luma,error,mod}.rs
   vectorize/{contour,mod}.rs
 tests/
   characterization*.rs   golden hashes of every public output

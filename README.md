@@ -17,7 +17,7 @@ oxipix does not replace `image` or `rxing`. It adds what they deliberately do no
 
 | Feature | Default | Module | What it gives you |
 |---|---|---|---|
-| `mosaic` | yes | `oxipix::mosaic` | Strip overlap detection (zero-mean absolute difference), ECC drift estimation, quadrilateral unwarping, pairwise and multi-frame feathered stitching, luma helpers |
+| `mosaic` | yes | `oxipix::mosaic` | Strip overlap detection (zero-mean absolute difference), drift estimation by phase correlation, quadrilateral unwarping, pairwise and multi-frame feathered stitching, feature-based panoramas, luma helpers |
 | `vectorize` | yes | `oxipix::vectorize` | Otsu thresholding, Moore-neighbour contour tracing, Ramer-Douglas-Peucker simplification, SVG path output |
 | `gpu` | no | `oxipix::gpu` | wgpu 3x3 convolution and bilinear perspective warp on `ImageBuffer<Rgba<u8>, _>` through `GpuImageExt`; pipelines compiled once per process; CPU fallback |
 
@@ -96,7 +96,7 @@ flowchart LR
     G --> W["wgpu<br/>Metal / Vulkan / DX12"]
     G --> C[CPU reference]
     M -. "with gpu: one RGBA warp" .-> G
-    M --> OC["oximedia-cv<br/>homography, ECC, panorama"]
+    M --> I["imgproc<br/>homography, warp, contours,<br/>phase correlation, features"]
     V --> SVG[SVG paths]
 ```
 
@@ -144,11 +144,12 @@ OpenCV is made here.
 
 ## Known limitations
 
-- With `gpu`, `unwarp_quad_rgba` fills pixels outside the source with white; the CPU warp clamps to the edge.
-- `estimate_orthogonal_drift_ecc` has not been observed to return a non-zero drift (it returned 0 for strips shifted by
-  1 to 3 px in our tests). Treat it as a placeholder.
-- `auto_dewarp_dominant_quad` finds an outlined page and crops to its bounding box; it does not find filled regions or
-  estimate a perspective quad.
+- With `gpu`, `unwarp_quad_rgba` fills pixels outside the source with white; the CPU warp leaves them transparent black.
+- `estimate_orthogonal_drift_ecc` (the name is historical; it uses phase correlation) measures the cross-axis shift in
+  a window of at most 512 x 128 pixels from the middle of the overlap, and ignores drifts of a quarter of the cross
+  extent or more.
+- `auto_dewarp_dominant_quad` finds the largest outer contour of an Otsu mask (outlined or filled, bright on dark or
+  dark on bright) and crops to its bounding box; it does not estimate a perspective quad.
 - The Moore tracer stops a contour after 1000 steps.
 
 Details and what is planned: [`docs/01_ARCHITECTURE.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/01_ARCHITECTURE.md) §5 and
