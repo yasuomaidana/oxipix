@@ -1,7 +1,7 @@
 # ADR-0006: The Adoption Gate: oxipix ships an operation only if it is not worse than OpenCV
 
 - Status: Proposed
-- Date: 2026-11-30
+- Date: 2026-11-30 (amended the same day: 1.05 target, ladder, gap records)
 - Amends: ADR-0005 (§ "dnn is delegated": thin inference adapters are now in scope, see below)
 
 ## Context
@@ -21,8 +21,10 @@ be worse than OpenCV either.
    - one thread against `cv::setNumThreads(1)`;
    - all threads (`parallel`) against OpenCV's default threads.
 
-   It passes when r <= 1.0 in all six cells. A cell counts as a difference only if it exceeds 5% and twice the relative
-   MAD (the rule of 04 §9); otherwise it is a tie and passes.
+   It passes when r <= 1.05 in all six cells, measured on an idle machine (load average under 10) from at least nine
+   interleaved rounds (OpenCV, oxipix, OpenCV, ...), using the lower quartile of each side. Single-thread cells use CPU
+   time, all-thread cells use wall time. A cell between 1.05 and 1.10 is re-run once. Numbers taken at a higher load
+   are labelled indicative and never decide a release.
 2. **Correctness.** Golden outputs against OpenCV, exact for integer operations and within a stated tolerance
    otherwise. A tolerance is part of the public documentation of the operation.
 3. **Threads.** Every operation is multithread native behind `parallel` (a default feature from 0.2.0), with a test
@@ -33,8 +35,11 @@ be worse than OpenCV either.
    built on a resident `GpuImage` and a chain builder so that a chain pays upload and readback once. A GPU path must
    beat the oxipix CPU path in the regime its documentation states; it need not beat OpenCV's CPU. The caller chooses the
    backend; there is no hidden runtime switch (ADR-0005 §8).
-5. **A failing operation is not exported from the stable API.** It stays behind an `unstable` feature, out of the
-   README and the rustdoc landing pages, and it blocks the release. No text of the form "slower than OpenCV" ships.
+5. **A failing operation is not exported from the stable API.** It stays behind a non-default `unstable` feature, out
+   of the README and the rustdoc landing pages, and it blocks the release unless a Gap Record (item 8) has been
+   accepted. No text of the form "slower than OpenCV" ships. Breaking the public API to meet the gate is allowed (the
+   crate is 0.x): `*_into` variants, explicit borders, strided views and different generics are all fair game, and the
+   CHANGELOG lists each break with its migration.
 6. **Adoption of external crates** (kornia-rs, fast_image_resize, pic-scale, yuvutils-rs, imageproc, any FFT) goes
    through the same gate. The harness benchmarks every candidate backend; the winner is adopted if it passes; otherwise
    the operation is reimplemented, even though that is slower to develop. Explicit SIMD is allowed through a safe crate
@@ -44,6 +49,26 @@ be worse than OpenCV either.
    (`infer-burn`, `infer-tract`, `infer-ort`, in the `oxipix-dnn` crate after the sub-crate split) that hand tensors to
    the framework. It does not write an inference engine. The adapters are gated like any operation: end-to-end latency
    on a reference model must not exceed the OpenCV plus ONNX Runtime baseline.
+
+8. **The ladder.** An operation that fails climbs these rungs and stops at the first that passes: (1) autovectorizable
+   safe Rust; (2) a safe SIMD crate (`wide`, `pulp`); (3) `core::arch` intrinsics in a small audited `simd/` module per
+   kernel, with runtime feature detection on x86_64, NEON as the aarch64 baseline, a scalar fallback, a `// SAFETY:`
+   comment on every unsafe block, `unsafe_op_in_unsafe_fn` denied, unsafe code only under `src/**/simd/` (a CI check
+   enforces it), a safe public API, and a property test that the SIMD result equals the scalar reference exactly;
+   (4) a **Gap Record**.
+9. **Gap Records.** If rung 3 still loses, `docs/research/opencv-parity/gaps/<operation>.md` documents the failing
+   cells and ratios, what each rung gave, and the technical reason Rust cannot match the C version, with evidence
+   (for example hand-written assembly using an instruction or schedule intrinsics cannot express, a memory-bound loop
+   at the bandwidth limit, a code-generation limit shown by the disassembly of both sides, or an algorithmic shortcut
+   that changes results beyond the tolerance). The operation ships on the stable API only if the user accepts the
+   record by amending this ADR.
+10. **Clean-room analysis when stuck.** After one failed rung the author does the analysis step of ADR-0005 §10: read
+    the OpenCV hot path (OpenCV 5.1 source in a scratch directory with `dendrite retro analyze`, `rank` and `search`,
+    and `objdump -d` of the installed library for the real instruction mix), and write notes to
+    `docs/research/opencv-parity/rea/<operation>.md`. A different session implements from the notes only, so oxipix
+    stays MIT OR Apache-2.0.
+11. **Measurement discipline.** Development runs in parallel worktrees; timing runs go through one queue
+    (`scripts/bench-queue.sh`) so benchmarks never overlap and wait for load under 10.
 
 ## Alternatives considered
 
