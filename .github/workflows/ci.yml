@@ -123,6 +123,45 @@ jobs:
       - run: cargo test --all-features
         if: steps.scope.outputs.code == 'true'
 
+  platforms:
+    name: Tests on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-latest }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+          - { name: macOS arm64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scope (documentation-only changes skip the heavy steps)
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: sh scripts/ci-scope.sh
+
+      # The SIMD the FFT and the other kernels can pick at run time (AVX2 and FMA on x86_64, NEON on arm64).
+      - name: CPU features
+        shell: bash
+        run: |
+          uname -m
+          if [ "$(uname)" = Darwin ]; then
+            sysctl -n machdep.cpu.brand_string hw.optional.neon hw.optional.arm.FEAT_FCMA 2>/dev/null || true
+          else
+            grep -m1 'model name' /proc/cpuinfo || true
+            grep -owE 'avx2|fma|asimd|fcma' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
+          fi
+        if: steps.scope.outputs.code == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.scope.outputs.code == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.scope.outputs.code == 'true'
+      - run: cargo test --all-features --locked
+        if: steps.scope.outputs.code == 'true'
+
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest
