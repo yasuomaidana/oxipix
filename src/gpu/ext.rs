@@ -30,8 +30,9 @@ pub trait GpuImageExt {
 
     /// Laplacian sharpen, `src - strength * laplacian(src)` over RGB (alpha is preserved): the 3x3 kernel
     /// `[[0 -s 0] [-s 1+4s -s] [0 -s 0]]`. `strength = 1` is the classic `[[0 -1 0] [-1 5 -1] [0 -1 0]]` kernel.
-    /// Like `imgproc::sharpen::laplacian_sharpen` on the CPU, with the same
-    /// clamp-to-edge border.
+    /// The kernel and the clamp-to-edge border are those of `imgproc::sharpen::laplacian_sharpen`, but this is an
+    /// f32 convolution over RGB, while that one is a greyscale fixed-point kernel with its own rounding: outputs can
+    /// differ by rounding and are not bit-identical. The CPU fallback is `gpu::cpu::convolve3x3`.
     fn gpu_laplacian_sharpen(&self, strength: f32) -> RgbaImage {
         let s = strength;
         self.gpu_filter3x3(&[0.0, -s, 0.0, -s, 1.0 + 4.0 * s, -s, 0.0, -s, 0.0])
