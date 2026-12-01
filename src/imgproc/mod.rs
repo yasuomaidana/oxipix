@@ -11,6 +11,7 @@
 #[path = "generated/median_networks.rs"]
 mod median_networks;
 
+pub(crate) mod fft;
 pub(crate) mod rows;
 
 #[cfg(test)]

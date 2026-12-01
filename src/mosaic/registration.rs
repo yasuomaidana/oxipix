@@ -129,6 +129,11 @@ fn luma_strip(img: &RgbaImage, (x0, y0): (u32, u32), (w, h): (u32, u32)) -> Gray
     })
 }
 
+/// Smallest correlation response at which the drift estimate is believed. Measured: strips that really overlap give
+/// 0.97 to 0.995, unrelated strips about -0.05, and a mis-detected overlap (22 rows instead of 40 under a shadow
+/// gradient) 0.71. Below this the strips are not the same picture, so there is no drift to report.
+const MIN_RESPONSE: f64 = 0.85;
+
 /// Widest part of the overlap strips, across the stitching axis, that the drift estimate compares.
 const MAX_ACROSS: u32 = 512;
 /// Deepest part of the overlap strips, along the stitching axis, that the drift estimate compares.
@@ -202,7 +207,8 @@ impl DriftStrip {
 /// The result is the shift, across the stitching axis, to give `img_b` so that its overlap lines up with
 /// `img_a`'s: add it to the second picture's offset. A second picture whose content sits 2 px further right
 /// (vertical strips) has a drift of -2. Drifts of a quarter of the cross extent or more are not believed and
-/// count as no drift, and so do overlaps under 4 px.
+/// count as no drift, and so do overlaps under 4 px and strips whose correlation peak is weak (they do not show
+/// the same picture).
 #[must_use]
 pub fn estimate_orthogonal_drift_ecc(
     img_a: &RgbaImage,
@@ -220,7 +226,9 @@ pub fn estimate_orthogonal_drift_ecc(
     let size = (strip.width, strip.height);
     let strip_a = luma_strip(img_a, strip.start_a, size);
     let strip_b = luma_strip(img_b, strip.start_b, size);
-    phase_correlate(&strip_a, &strip_b).map_or(0, |shift| {
+    let confident =
+        phase_correlate(&strip_a, &strip_b).filter(|shift| shift.response >= MIN_RESPONSE);
+    confident.map_or(0, |shift| {
         let across = match strip.axis {
             OverlapAxis::Vertical => shift.dx,
             OverlapAxis::Horizontal => shift.dy,
@@ -321,5 +329,35 @@ mod tests {
         #[case] want: i64,
     ) {
         assert_eq!(trusted_drift(translation, max_drift), want);
+    }
+
+    /// Reported by docula: under a shadow gradient and a brightness change the overlap search finds 22 rows
+    /// instead of 40, and the strips of that wrong overlap used to give a drift of -1.
+    #[test]
+    fn strips_that_do_not_show_the_same_picture_have_no_drift() {
+        let page = |x: u32, y: u32| -> f32 {
+            let textured = y % 18 < 6 && x > 10 && x < 110;
+            if textured {
+                (((x * 17 + y * 31) % 180) + 30) as f32
+            } else {
+                255.0
+            }
+        };
+        let grey = |v: f32| {
+            let level = v.clamp(0.0, 255.0) as u8;
+            Rgba([level, level, level, 255])
+        };
+        let top = RgbaImage::from_fn(120, 140, |x, y| grey(page(x, y) - y as f32 / 140.0 * 60.0));
+        let bottom = RgbaImage::from_fn(120, 140, |x, y| grey(page(x, y + 100) + 20.0));
+        let (found, _) =
+            detect_strip_overlap_zmad(&top, &bottom, OverlapAxis::Vertical, 0.05, 0.75);
+        assert_eq!(
+            estimate_orthogonal_drift_ecc(&top, &bottom, OverlapAxis::Vertical, found),
+            0
+        );
+        assert_eq!(
+            estimate_orthogonal_drift_ecc(&top, &bottom, OverlapAxis::Vertical, 40),
+            0
+        );
     }
 }
