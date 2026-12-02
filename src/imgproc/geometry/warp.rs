@@ -4,6 +4,7 @@
 //! (OpenCV's constant border). Matrices are the inverse (destination to source) maps, as `cv::warp*` takes
 //! them with `WARP_INVERSE_MAP`.
 
+use super::bilinear::{CHUNK, Source, Taps};
 use crate::imgproc::rows::for_each_band;
 use image::{ImageBuffer, Pixel};
 
@@ -18,98 +19,120 @@ struct RowMap {
     dw: f32,
 }
 
-/// Bilinear sample of the `C`-channel `data` at `(u, v)` into `out`; positions outside the picture leave `out`
-/// as it is. The channel count is a constant so the four channels are interpolated side by side.
-#[inline(always)]
-fn sample<const C: usize>(
-    data: &[u8],
-    (w, h): (usize, usize),
-    (u, v): (f32, f32),
-    out: &mut [u8; C],
+/// Fills one destination row of `C`-channel pixels, `CHUNK` pixels at a time. Affine maps have `w = 1` and
+/// `dw = 0`, so their division is by exactly one and leaves the position unchanged.
+fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap) {
+    let mut taps = Taps::<C>::new();
+    for (k, chunk) in row.chunks_mut(CHUNK * C).enumerate() {
+        let first = (k * CHUNK) as f32;
+        taps.locate(source, chunk.len() / C, |_, lane| {
+            let x = first + lane;
+            let inverse = (map.w + map.dw * x).recip();
+            (
+                (map.u + map.du * x) * inverse,
+                (map.v + map.dv * x) * inverse,
+            )
+        });
+        taps.blend(source, chunk);
+    }
+}
+
+/// Where the pixels of each destination row read.
+enum Positions<'a> {
+    /// `RowMap` of each row.
+    Rows(&'a (dyn Fn(f32) -> RowMap + Sync)),
+    /// One source position per destination pixel, row by row.
+    Map(&'a [(f32, f32)]),
+}
+
+/// Fills the rows of `band`, the first of which is destination row `first`, `width` pixels each.
+fn fill_band<const C: usize>(
+    source: &Source<C>,
+    positions: &Positions,
+    width: usize,
+    (first, band): (usize, &mut [u8]),
 ) {
-    if !(u >= 0.0 && v >= 0.0 && u <= (w - 1) as f32 && v <= (h - 1) as f32) {
+    for (k, row) in band.chunks_exact_mut((width * C).max(1)).enumerate() {
+        let y = first + k;
+        match positions {
+            Positions::Rows(row_map) => fill_row::<C>(source, row, &row_map(y as f32)),
+            Positions::Map(map) => remap_row::<C>(source, row, &map[y * width..][..width]),
+        }
+    }
+}
+
+/// Samples `C`-channel `raw` (of `size`) into `out`, `width` pixels per row, on bands of whole rows. Every byte
+/// of `out` is written.
+fn sample<const C: usize>(
+    raw: &[u8],
+    size: (usize, usize),
+    (out, width): (&mut [u8], usize),
+    positions: &Positions,
+) {
+    if size.0 == 0 || size.1 == 0 {
+        out.fill(0);
         return;
     }
-    let (x0, y0) = (u as usize, v as usize);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (fx, fy) = (u - x0 as f32, v - y0 as f32);
-    let at = |x: usize, y: usize| -> [u8; C] {
-        data[(y * w + x) * C..][..C].try_into().expect("C channels")
-    };
-    let (p00, p10, p01, p11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
-    for (c, slot) in out.iter_mut().enumerate() {
-        let top = f32::from(p00[c]) + (f32::from(p10[c]) - f32::from(p00[c])) * fx;
-        let bottom = f32::from(p01[c]) + (f32::from(p11[c]) - f32::from(p01[c])) * fx;
-        *slot = (top + (bottom - top) * fy + 0.5) as u8;
-    }
+    let source = Source::<C>::new(raw, size);
+    for_each_band(out, (width * C).max(1), |first, band| {
+        fill_band(&source, positions, width, (first, band));
+    });
 }
 
-/// Fills one destination row of `C`-channel pixels.
-fn fill_row<const C: usize>(
-    data: &[u8],
-    size: (usize, usize),
-    row: &mut [u8],
-    map: &RowMap,
-    projective: bool,
-) {
-    for (x, out) in row.as_chunks_mut::<C>().0.iter_mut().enumerate() {
-        let x = x as f32;
-        let (mut u, mut v) = (map.u + map.du * x, map.v + map.dv * x);
-        if projective {
-            let inverse = (map.w + map.dw * x).recip();
-            (u, v) = (u * inverse, v * inverse);
-        }
-        sample::<C>(data, size, (u, v), out);
-    }
-}
-
-/// Warps `channels`-channel `raw` (of `size`) into `out_size` pixels with `row_map(y)` giving the source position
-/// of the pixels of destination row `y`. Not generic, so the channel dispatch is compiled once.
-fn warp_raw(
+/// Samples `channels`-channel `raw` (of `size`) into `out`, `width` pixels per row. Not generic over the pixel
+/// type, so the channel dispatch is compiled once.
+///
+/// # Panics
+///
+/// If `channels` is more than 4.
+fn sample_raw(
     (raw, size, channels): (&[u8], (usize, usize), usize),
-    out_size: (usize, usize),
-    projective: bool,
-    row_map: &(dyn Fn(f32) -> RowMap + Sync),
-) -> Vec<u8> {
-    let mut out = vec![0u8; out_size.0 * out_size.1 * channels];
-    let row_len = (out_size.0 * channels).max(1);
-    if size.0 > 0 && size.1 > 0 {
-        for_each_band(&mut out, row_len, |first, band| {
-            for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
-                let map = row_map((first + k) as f32);
-                match channels {
-                    1 => fill_row::<1>(raw, size, row, &map, projective),
-                    2 => fill_row::<2>(raw, size, row, &map, projective),
-                    3 => fill_row::<3>(raw, size, row, &map, projective),
-                    _ => fill_row::<4>(raw, size, row, &map, projective),
-                }
-            }
-        });
+    out: (&mut [u8], usize),
+    positions: &Positions,
+) {
+    assert!(channels <= 4, "the warps take pixels of 1 to 4 channels");
+    match channels {
+        1 => sample::<1>(raw, size, out, positions),
+        2 => sample::<2>(raw, size, out, positions),
+        3 => sample::<3>(raw, size, out, positions),
+        _ => sample::<4>(raw, size, out, positions),
     }
-    out
 }
 
-/// Warps with `row_map(y)` giving the source position of the pixels of destination row `y`.
-fn warp<P>(
+/// The raw pixels, size and channel count of `image`.
+fn raw_source<P: Pixel<Subpixel = u8>>(
     image: &ImageBuffer<P, Vec<u8>>,
-    (ow, oh): (u32, u32),
-    projective: bool,
-    row_map: impl Fn(f32) -> RowMap + Sync,
-) -> ImageBuffer<P, Vec<u8>>
-where
-    P: Pixel<Subpixel = u8>,
-{
-    assert!(
-        P::CHANNEL_COUNT <= 4,
-        "the warps take pixels of 1 to 4 channels"
-    );
-    let source = (
+) -> (&[u8], (usize, usize), usize) {
+    (
         image.as_raw().as_slice(),
         (image.width() as usize, image.height() as usize),
         usize::from(P::CHANNEL_COUNT),
-    );
-    let out = warp_raw(source, (ow as usize, oh as usize), projective, &row_map);
-    ImageBuffer::from_raw(ow, oh, out).expect("one value per channel and pixel")
+    )
+}
+
+/// Samples `image` into every pixel of `out` with `positions`.
+fn sample_into<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    out: &mut ImageBuffer<P, Vec<u8>>,
+    positions: &Positions,
+) where
+    P: Pixel<Subpixel = u8>,
+{
+    let source = raw_source(image);
+    let width = out.width() as usize;
+    sample_raw(source, (&mut **out, width), positions);
+}
+
+/// The row map of the projective matrix `m`.
+fn projective_rows(m: &[f32; 9]) -> impl Fn(f32) -> RowMap + Sync + '_ {
+    |y| RowMap {
+        u: m[1] * y + m[2],
+        v: m[4] * y + m[5],
+        w: m[7] * y + m[8],
+        du: m[0],
+        dv: m[3],
+        dw: m[6],
+    }
 }
 
 /// Affine warp; `m = [a, b, c, d, e, f]` maps destination `(x, y)` to source `(a x + b y + c, d x + e y + f)`.
@@ -121,19 +144,33 @@ where
 pub fn warp_affine<P>(
     image: &ImageBuffer<P, Vec<u8>>,
     m: &[f32; 6],
-    size: (u32, u32),
+    (ow, oh): (u32, u32),
 ) -> ImageBuffer<P, Vec<u8>>
 where
     P: Pixel<Subpixel = u8>,
 {
-    warp(image, size, false, |y| RowMap {
-        u: m[1] * y + m[2],
-        v: m[4] * y + m[5],
-        w: 1.0,
-        du: m[0],
-        dv: m[3],
-        dw: 0.0,
-    })
+    warp_perspective(image, &projective(m), (ow, oh))
+}
+
+/// The affine map `m` as a 3x3 matrix with a constant `w = 1`, whose division leaves positions unchanged.
+fn projective(m: &[f32; 6]) -> [f32; 9] {
+    [m[0], m[1], m[2], m[3], m[4], m[5], 0.0, 0.0, 1.0]
+}
+
+/// [`warp_affine`] into every pixel of an existing picture, whose size is the destination size; reusing `out`
+/// saves the allocation and the zeroing of a new picture.
+///
+/// # Panics
+///
+/// If the pixel type has more than 4 channels.
+pub fn warp_affine_into<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    m: &[f32; 6],
+    out: &mut ImageBuffer<P, Vec<u8>>,
+) where
+    P: Pixel<Subpixel = u8>,
+{
+    warp_perspective_into(image, &projective(m), out);
 }
 
 /// Perspective warp; `m` is the row-major 3x3 matrix taking destination `(x, y)` to the source position
@@ -146,19 +183,82 @@ where
 pub fn warp_perspective<P>(
     image: &ImageBuffer<P, Vec<u8>>,
     m: &[f32; 9],
-    size: (u32, u32),
+    (ow, oh): (u32, u32),
 ) -> ImageBuffer<P, Vec<u8>>
 where
     P: Pixel<Subpixel = u8>,
 {
-    warp(image, size, true, |y| RowMap {
-        u: m[1] * y + m[2],
-        v: m[4] * y + m[5],
-        w: m[7] * y + m[8],
-        du: m[0],
-        dv: m[3],
-        dw: m[6],
-    })
+    let mut out = ImageBuffer::new(ow, oh);
+    warp_perspective_into(image, m, &mut out);
+    out
+}
+
+/// [`warp_perspective`] into every pixel of an existing picture, whose size is the destination size.
+///
+/// # Panics
+///
+/// If the pixel type has more than 4 channels.
+pub fn warp_perspective_into<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    m: &[f32; 9],
+    out: &mut ImageBuffer<P, Vec<u8>>,
+) where
+    P: Pixel<Subpixel = u8>,
+{
+    sample_into(image, out, &Positions::Rows(&projective_rows(m)));
+}
+
+/// Fills one destination row of `C`-channel pixels from `positions`, the source position of each of its pixels.
+fn remap_row<const C: usize>(source: &Source<C>, row: &mut [u8], positions: &[(f32, f32)]) {
+    let mut taps = Taps::<C>::new();
+    for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
+        taps.locate(source, positions.len(), |i, _| positions[i]);
+        taps.blend(source, chunk);
+    }
+}
+
+/// Bilinear remap (`cv::remap` with `INTER_LINEAR` and a constant black border): destination pixel `(x, y)` of
+/// the `size` result takes the source picture at `map[y * size.0 + x]`, a `(column, row)` position in pixels.
+///
+/// Positions outside `0..=width - 1` by `0..=height - 1` give black. Positions are rounded to 1/256 pixel across
+/// and 1/4096 down and blended with integer weights, so each channel is within one level of a bilinear blend
+/// done in `f32`.
+///
+/// # Panics
+///
+/// If `map` does not hold one position per destination pixel, or if the pixel type has more than 4 channels.
+#[must_use]
+pub fn remap<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    map: &[(f32, f32)],
+    (ow, oh): (u32, u32),
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let mut out = ImageBuffer::new(ow, oh);
+    remap_into(image, map, &mut out);
+    out
+}
+
+/// [`remap`] into every pixel of an existing picture, whose size is the destination size.
+///
+/// # Panics
+///
+/// As [`remap`].
+pub fn remap_into<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    map: &[(f32, f32)],
+    out: &mut ImageBuffer<P, Vec<u8>>,
+) where
+    P: Pixel<Subpixel = u8>,
+{
+    assert_eq!(
+        map.len(),
+        out.width() as usize * out.height() as usize,
+        "remap takes one source position per destination pixel"
+    );
+    sample_into(image, out, &Positions::Map(map));
 }
 
 /// Inverse of an affine map `[a, b, c, d, e, f]`, or `None` when it is singular.

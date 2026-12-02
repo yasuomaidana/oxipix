@@ -55,6 +55,15 @@ fn perspective(image: &RgbImage) -> Vec<u8> {
     .into_raw()
 }
 
+fn remapped(image: &RgbImage) -> Vec<u8> {
+    let map: Vec<(f32, f32)> = (0..60u16)
+        .flat_map(|y| {
+            (0..90u16).map(move |x| (f32::from(x) * 1.1 - 2.5, f32::from(y) * 0.9 + 1.25))
+        })
+        .collect();
+    warp::remap(image, &map, (90, 60)).into_raw()
+}
+
 fn convolution(image: &RgbImage) -> Vec<u8> {
     filter2d::filter2d(image, &[1.0 / 9.0; 9], 3).into_raw()
 }
@@ -89,6 +98,7 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(bilateral_rgb)]
 #[case(affine)]
 #[case(perspective)]
+#[case(remapped)]
 #[case(convolution)]
 #[case(lens)]
 #[case(unsharp)]
