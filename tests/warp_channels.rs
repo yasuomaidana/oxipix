@@ -31,14 +31,13 @@ fn shifted_right<P: Pixel<Subpixel = u8> + PartialEq + std::fmt::Debug>() {
 /// Noise in every channel, from a multiplicative hash of the position.
 fn noise<P: Pixel<Subpixel = u8>>(w: u32, h: u32) -> ImageBuffer<P, Vec<u8>> {
     ImageBuffer::from_fn(w, h, |x, y| {
-        let channels: Vec<u8> = (0..u32::from(P::CHANNEL_COUNT))
-            .map(|c| {
-                let hash = (x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ c)
-                    .wrapping_mul(0xC2B2_AE3D);
-                (hash >> 24) as u8
-            })
-            .collect();
-        *P::from_slice(&channels)
+        let mut channels = [0u8; 4];
+        for (c, value) in (0u32..).zip(&mut channels) {
+            let hash = (x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ c)
+                .wrapping_mul(0xC2B2_AE3D);
+            *value = (hash >> 24) as u8;
+        }
+        *P::from_slice(&channels[..usize::from(P::CHANNEL_COUNT)])
     })
 }
 

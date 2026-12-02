@@ -19,20 +19,32 @@ struct RowMap {
     dw: f32,
 }
 
-/// Fills one destination row of `C`-channel pixels, `CHUNK` pixels at a time. Affine maps have `w = 1` and
-/// `dw = 0`, so their division is by exactly one and leaves the position unchanged.
+/// Fills one destination row of `C`-channel pixels from its map. When `w` is constant along the row (affine maps
+/// have `w = 1`), the row takes one reciprocal rather than one per pixel; `w + 0 * x` is exactly `w`, so the
+/// positions are bit for bit those of the general case.
 fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap) {
+    let (u, v, du, dv) = (map.u, map.v, map.du, map.dv);
+    if map.dw == 0.0 {
+        let inverse = map.w.recip();
+        fill::<C>(source, row, |x| {
+            ((u + du * x) * inverse, (v + dv * x) * inverse)
+        });
+    } else {
+        let (w, dw) = (map.w, map.dw);
+        fill::<C>(source, row, |x| {
+            let inverse = (w + dw * x).recip();
+            ((u + du * x) * inverse, (v + dv * x) * inverse)
+        });
+    }
+}
+
+/// Fills `row`, `CHUNK` pixels at a time, pixel `x` sampled at `position(x)`.
+#[inline(always)]
+fn fill<const C: usize>(source: &Source<C>, row: &mut [u8], position: impl Fn(f32) -> (f32, f32)) {
     let mut taps = Taps::<C>::new();
     for (k, chunk) in row.chunks_mut(CHUNK * C).enumerate() {
         let first = (k * CHUNK) as f32;
-        taps.locate(source, chunk.len() / C, |_, lane| {
-            let x = first + lane;
-            let inverse = (map.w + map.dw * x).recip();
-            (
-                (map.u + map.du * x) * inverse,
-                (map.v + map.dv * x) * inverse,
-            )
-        });
+        taps.locate(source, chunk.len() / C, |_, lane| position(first + lane));
         taps.blend(source, chunk);
     }
 }
