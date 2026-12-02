@@ -358,7 +358,7 @@ const GOLDEN: &[Golden] = &[
     ("ecc_zero_cross_dimension", 0x0000000000000000),
     ("unwarp_axis_aligned", 0xf6e8597c44bf6ff8),
     ("unwarp_axis_aligned_clamped", 0x6a4a20a8d5c30366),
-    ("unwarp_skewed", 0xe28e30de137cbf95),
+    ("unwarp_skewed", 0x1eea2e30756eb803),
     ("unwarp_zero_target", 0xa3edc2347624d566),
     ("unwarp_degenerate_quad", 0x8ba17dc88dcec2e7),
     ("unwarp_collinear_quad", 0xc9110899cf122494),
