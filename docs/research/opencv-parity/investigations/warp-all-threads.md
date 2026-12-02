@@ -1,4 +1,8 @@
-# Open investigation: bilinear warp and remap, A4 on all threads (OXI-119)
+# Open investigation: allocating remap on all threads (OXI-119)
+
+**Update, quiet machine (2026-12-02):** the cells below that swung under load now resolve; see
+[`../results/gate/warp.md`](../results/gate/warp.md). Only the allocating `remap` fails, at 1.06 to 1.07 (1080p and A4,
+all threads). The tables below are from the loaded sessions.
 
 This is not a Gap Record (ADR-0006 §9): no technical reason that Rust cannot match OpenCV has been shown. It records where the gate stands and what is still to try (per-row dynamic scheduling, uninitialised output buffers).
 
