@@ -1,0 +1,165 @@
+//! Fixed-point bilinear sampling shared by the warps and `remap`.
+//!
+//! A destination row is processed in chunks of [`CHUNK`] pixels in three passes, so that two of them run on
+//! vectors:
+//!
+//! 1. `locate` turns each source position (`f32`) into its top-left source pixel and two fixed-point
+//!    fractions. It has no data-dependent memory access, so it compiles to vector code.
+//! 2. `blend` gathers the four neighbours of every pixel (scalar loads), then blends them channel by channel
+//!    across the chunk with integer weights (vector code again).
+//!
+//! A position is inside the source when `0 <= u <= width - 1` and `0 <= v <= height - 1`, tested on the
+//! `f32` value; other destination pixels are written as zero (they blend four zero neighbours).
+//!
+//! Precision: the column fraction has [`X_BITS`] = 8 bits, so the horizontal blend runs in 16-bit lanes with
+//! 8-bit weights; the row fraction has [`Y_BITS`] = 12 bits, blended in 32-bit lanes. Rounding the position
+//! moves it by at most 1/512 pixel across and 1/8192 pixel down, which changes the exact blend by at most
+//! `255 / 512 + 255 / 8192`; dropping the low 16 bits of the vertical blend before the final rounding costs
+//! less than 1/16. The total stays under 0.6 of a level, so every channel is within one level of the same
+//! bilinear blend computed in `f32`.
+
+/// Fractional bits of a source column: 1/256 pixel.
+const X_BITS: u32 = 8;
+/// Fractional bits of a source row: 1/4096 pixel.
+const Y_BITS: u32 = 12;
+/// Row marking a destination pixel outside the source.
+const OUTSIDE: u32 = u32::MAX;
+/// Destination pixels located in one go.
+pub(crate) const CHUNK: usize = 64;
+/// `0.0, 1.0, ... CHUNK - 1`: the column of each pixel of a chunk, ready in `f32`.
+const LANES: [f32; CHUNK] = {
+    let mut lanes = [0.0; CHUNK];
+    let mut i = 0;
+    while i < CHUNK {
+        lanes[i] = i as f32;
+        i += 1;
+    }
+    lanes
+};
+
+/// The source picture as the sampler reads it.
+pub(crate) struct Source<'a, const C: usize> {
+    pixels: &'a [[u8; C]],
+    /// Pixels per row.
+    width: usize,
+    /// Largest position inside the picture, `(width - 1, height - 1)`.
+    limit: (f32, f32),
+    /// Largest top-left neighbour: one before the last column and row, or 0 for a one-pixel side.
+    last: (u32, u32),
+    /// Steps in pixels to the right and to the lower neighbour (zero for a one-pixel side).
+    step: (usize, usize),
+}
+
+impl<'a, const C: usize> Source<'a, C> {
+    /// `data` holds `width x height` pixels of `C` bytes; both sides must be non-zero.
+    pub(crate) fn new(data: &'a [u8], (width, height): (usize, usize)) -> Self {
+        let (right, down) = (usize::from(width > 1), usize::from(height > 1));
+        Self {
+            pixels: data.as_chunks::<C>().0,
+            width,
+            limit: ((width - 1) as f32, (height - 1) as f32),
+            last: ((width - 1 - right) as u32, (height - 1 - down) as u32),
+            step: (right, down * width),
+        }
+    }
+}
+
+/// Scratch space for one chunk of `C`-channel destination pixels.
+pub(crate) struct Taps<const C: usize> {
+    /// Column of the top-left neighbour.
+    column: [u32; CHUNK],
+    /// Row of the top-left neighbour, or [`OUTSIDE`].
+    row: [u32; CHUNK],
+    /// Weight of the right neighbours, `0..=1 << X_BITS` (32-bit lanes keep `locate` free of narrowing).
+    fx: [u32; CHUNK],
+    /// Weight of the lower neighbours, `0..=1 << Y_BITS`.
+    fy: [u32; CHUNK],
+    /// The neighbours of each pixel: top-left, top-right, bottom-left, bottom-right.
+    corners: [[[u8; C]; CHUNK]; 4],
+}
+
+impl<const C: usize> Taps<C> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            column: [0; CHUNK],
+            row: [0; CHUNK],
+            fx: [0; CHUNK],
+            fy: [0; CHUNK],
+            corners: [[[0; C]; CHUNK]; 4],
+        }
+    }
+
+    /// Locates the first `n` pixels of a chunk, pixel `i` at source position `position(i, i as f32)`.
+    #[inline(always)]
+    pub(crate) fn locate(
+        &mut self,
+        source: &Source<C>,
+        n: usize,
+        position: impl Fn(usize, f32) -> (f32, f32),
+    ) {
+        let (sx, sy) = ((1u32 << X_BITS) as f32, (1u32 << Y_BITS) as f32);
+        let lanes = LANES[..n].iter().enumerate();
+        let pixels = lanes.zip(&mut self.column).zip(&mut self.row);
+        let weights = self.fx.iter_mut().zip(&mut self.fy);
+        for ((((i, lane), column), row), (fx, fy)) in pixels.zip(weights) {
+            let (u, v) = position(i, *lane);
+            // `&` rather than `&&`: no branches, so the loop stays on vectors.
+            let inside = (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
+            let (xi, yi) = ((u * sx).round() as u32, (v * sy).round() as u32);
+            let (x0, y0) = (
+                (xi >> X_BITS).min(source.last.0),
+                (yi >> Y_BITS).min(source.last.1),
+            );
+            *column = x0;
+            *row = if inside { y0 } else { OUTSIDE };
+            *fx = xi.wrapping_sub(x0 << X_BITS);
+            *fy = yi.wrapping_sub(y0 << Y_BITS);
+        }
+    }
+
+    /// Gathers the four neighbours of the first `n` located pixels.
+    #[inline(always)]
+    fn gather(&mut self, source: &Source<C>, n: usize) {
+        let [c00, c10, c01, c11] = &mut self.corners;
+        let corners = c00[..n]
+            .iter_mut()
+            .zip(&mut c10[..n])
+            .zip(c01.iter_mut().zip(c11));
+        let (right, down) = source.step;
+        let span = down + right + 1;
+        for ((((p00, p10), (p01, p11)), column), row) in corners.zip(&self.column).zip(&self.row) {
+            if *row == OUTSIDE {
+                (*p00, *p10, *p01, *p11) = ([0; C], [0; C], [0; C], [0; C]);
+                continue;
+            }
+            let i = *row as usize * source.width + *column as usize;
+            let window = &source.pixels[i..][..span];
+            (*p00, *p10, *p01, *p11) = (window[0], window[right], window[down], window[span - 1]);
+        }
+    }
+
+    /// Blends the located pixels into `out` (`C` bytes per pixel, as many pixels as were located).
+    #[inline(always)]
+    pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [u8]) {
+        self.gather(source, out.len() / C);
+        let [c00, c10, c01, c11] = &self.corners;
+        let pixels = out.as_chunks_mut::<C>().0.iter_mut();
+        let corners = c00.iter().zip(c10).zip(c01.iter().zip(c11));
+        let weights = self.fx.iter().zip(&self.fy);
+        for ((pixel, ((p00, p10), (p01, p11))), (fx, fy)) in pixels.zip(corners).zip(weights) {
+            let fx = *fx as u16;
+            let (fy, gy) = (*fy as u16, (1u16 << Y_BITS).wrapping_sub(*fy as u16));
+            let (fy, gy) = (u32::from(fy), u32::from(gy));
+            for c in 0..C {
+                let lerp = |a: u8, b: u8| {
+                    (u16::from(a) << X_BITS)
+                        .wrapping_add(u16::from(b) * fx)
+                        .wrapping_sub(u16::from(a) * fx)
+                };
+                let (top, bottom) = (lerp(p00[c], p10[c]), lerp(p01[c], p11[c]));
+                let value = (u32::from(top) * gy + u32::from(bottom) * fy) >> 16;
+                pixel[c] = ((value as u16 + 8) >> 4) as u8;
+            }
+        }
+    }
+}

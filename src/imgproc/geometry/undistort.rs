@@ -170,12 +170,9 @@ fn correct_any(
     model: (&Intrinsics, &Distortion),
     out: &mut [u8],
 ) {
-    match channels {
-        1 => correct::<1>(src, size, model, out),
-        2 => correct::<2>(src, size, model, out),
-        3 => correct::<3>(src, size, model, out),
-        _ => correct::<4>(src, size, model, out),
-    }
+    type Corrector = fn(&[u8], (usize, usize), (&Intrinsics, &Distortion), &mut [u8]);
+    const BY_CHANNELS: [Corrector; 4] = [correct::<1>, correct::<2>, correct::<3>, correct::<4>];
+    BY_CHANNELS[channels.clamp(1, 4) - 1](src, size, model, out);
 }
 
 /// Removes the lens distortion `distortion` of a camera with `intrinsics` from `image`; the result has the
