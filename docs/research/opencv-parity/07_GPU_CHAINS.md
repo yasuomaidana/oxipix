@@ -50,7 +50,7 @@ Chains: the CPU on all threads against the resident GPU chain (one upload, one s
 ## Verdict
 
 - **One operation: threads win.** At every size, for both the filter and the warp, the CPU on all threads beats one GPU
-  round trip (1.3 to 2.3 times faster). The transfer alone costs more than the kernel.
+  round trip (1.25 to 2.3 times faster). The transfer alone costs more than the kernel.
 - **Chains: WGPU wins.** The break-even N, where the resident chain first beats all threads, is 2 for warps at every
   size, 2 for filters at 1080p, and 4 for filters at 640x480 and 4K. At N = 16 the chain is 2.3 to 5.5 times faster.
   Calling the GPU once per operation never beats the threads.
