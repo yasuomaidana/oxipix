@@ -1050,17 +1050,72 @@ dependencies = [
 name = "oxipix"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "criterion",
  "image",
  "imageproc",
- "num-complex",
- "pollster",
+ "oxipix-gpu",
+ "oxipix-imgproc",
+ "oxipix-mosaic",
+ "oxipix-vectorize",
  "rayon",
+ "rstest",
+]
+
+[[package]]
+name = "oxipix-core"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "rayon",
+ "rstest",
+]
+
+[[package]]
+name = "oxipix-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "image",
+ "oxipix-imgproc",
+ "pollster",
  "rstest",
  "thiserror",
  "wgpu",
+]
+
+[[package]]
+name = "oxipix-imgproc"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "imageproc",
+ "num-complex",
+ "oxipix-core",
+ "rayon",
+ "rstest",
  "zaft",
+]
+
+[[package]]
+name = "oxipix-mosaic"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "imageproc",
+ "oxipix-core",
+ "oxipix-gpu",
+ "oxipix-imgproc",
+ "rstest",
+ "thiserror",
+]
+
+[[package]]
+name = "oxipix-vectorize"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "oxipix-core",
+ "rstest",
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ The index of every document in `docs/`. A document is **Current**, **Plan** (agr
 | OXI-ADR-0001 | [`adr/0001-single-crate-on-top-of-image.md`](adr/0001-single-crate-on-top-of-image.md) | One crate on top of `image`, upstream-first CPU work | Accepted |
 | OXI-ADR-0002 | [`adr/0002-docs-as-an-unpublished-package.md`](adr/0002-docs-as-an-unpublished-package.md) | Documentation lives in an unpublished package | Accepted |
 | OXI-ADR-0003 | [`adr/0003-opencv-comparison-in-its-own-workspace.md`](adr/0003-opencv-comparison-in-its-own-workspace.md) | The `opencv` comparison lives in its own workspace | Accepted |
+| OXI-ADR-0007 | [`adr/0007-workspace-split.md`](adr/0007-workspace-split.md) | Split into a workspace now, behind the `oxipix` facade | Accepted |
 | OXI-PLAN-01 | [`plans/OPENCV_STYLE_DOCS_PLAN.md`](plans/OPENCV_STYLE_DOCS_PLAN.md) | OpenCV-style documentation site and performance comparison | Plan |
 | OXI-ARCH | [`archive/`](archive/) | The original seven-crate replacement plan, guides 00 to 16 | Archived |
 

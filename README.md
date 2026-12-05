@@ -15,6 +15,9 @@ libclang, no C++ toolchain.
 
 oxipix does not replace `image` or `rxing`. It adds what they deliberately do not have.
 
+`oxipix` is a facade: each module is its own crate (`oxipix-imgproc`, `oxipix-gpu`, `oxipix-mosaic`,
+`oxipix-vectorize`, over the shared `oxipix-core`), released with the same version number.
+
 | Feature | Default | Module | What it gives you |
 |---|---|---|---|
 | `mosaic` | yes | `oxipix::mosaic` | Strip overlap detection (zero-mean absolute difference), drift estimation by phase correlation, quadrilateral unwarping, pairwise and multi-frame feathered stitching, feature-based panoramas, luma helpers |

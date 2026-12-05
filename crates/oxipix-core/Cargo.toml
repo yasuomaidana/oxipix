@@ -1,0 +1,29 @@
+[package]
+name = "oxipix-core"
+description = "Shared building blocks of the oxipix crates: BT.601 luminance and row bands"
+documentation = "https://docs.rs/oxipix-core"
+keywords = ["image", "computer-vision"]
+categories = ["multimedia::images", "computer-vision"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+image.workspace = true
+rayon = { workspace = true, optional = true }
+
+[features]
+# Run row bands on the rayon pool when the picture is large enough
+parallel = ["dep:rayon"]
+# Fixtures and the parallel-threshold override used by the tests of the oxipix crates; not for applications
+test-hooks = []
+
+[dev-dependencies]
+rstest.workspace = true

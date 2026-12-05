@@ -6,11 +6,11 @@ You do not need Dendrite to contribute. Fork, branch, change, and open a pull re
 
 ```bash
 cargo fmt --all --check
-cargo clippy --all-targets --all-features -- -D warnings -W clippy::cognitive_complexity
-cargo test --all-features
-cargo llvm-cov --fail-under-lines 100      # default features; GPU code is exercised by the feature job
+cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::cognitive_complexity
+cargo test --workspace --all-features
+cargo llvm-cov --workspace --exclude oxipix-gpu --fail-under-lines 100  # default features; GPU code is exercised by the feature job
 cargo deny check                           # licence and advisory policy, see deny.toml
-RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 ```
 
 The structural gates run through [`loom-gate`](https://github.com/yasuomaidana/dendrite-rag-rs) and read their
@@ -48,4 +48,4 @@ The maintainers organise work with Dendrite tickets (`OXI-nn`). It never blocks 
 
 ## Licence
 
-By contributing you agree that your work is licensed under `MIT OR Apache-2.0`, like the rest of the crate.
+By contributing you agree that your work is licensed under `MIT OR Apache-2.0`, like the rest of the project.

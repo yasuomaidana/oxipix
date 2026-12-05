@@ -1,17 +1,18 @@
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 
-#[cfg(any(feature = "mosaic", feature = "vectorize"))]
-mod luma;
-
 #[cfg(feature = "gpu")]
-pub mod gpu;
+#[doc(inline)]
+pub use oxipix_gpu as gpu;
 
 #[cfg(feature = "mosaic")]
-pub mod mosaic;
+#[doc(inline)]
+pub use oxipix_mosaic as mosaic;
 
 #[cfg(feature = "vectorize")]
-pub mod vectorize;
+#[doc(inline)]
+pub use oxipix_vectorize as vectorize;
 
 #[cfg(feature = "imgproc")]
-pub mod imgproc;
+#[doc(inline)]
+pub use oxipix_imgproc as imgproc;
