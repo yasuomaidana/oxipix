@@ -1,0 +1,8 @@
+//! Explicit SIMD kernels (ADR-0006, rung 3). The only place in this crate's filters with `unsafe` code.
+//!
+//! Each kernel has a safe API, does a prefix of the work and leaves the rest to the scalar code, which is
+//! also the whole implementation on other architectures.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+pub(super) mod pyramid;
