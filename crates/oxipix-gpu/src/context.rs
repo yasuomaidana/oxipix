@@ -117,10 +117,7 @@ impl GpuContext {
         kernel: &[f32; 9],
     ) -> Result<Vec<u8>, GpuError> {
         check(rgba, width, height)?;
-        let k: [f32; 12] = [
-            kernel[0], kernel[1], kernel[2], 0.0, kernel[3], kernel[4], kernel[5], 0.0, kernel[6],
-            kernel[7], kernel[8], 0.0,
-        ];
+        let k = convolve_kernel_uniform(kernel);
         let dims = [width, height, 0u32, 0u32];
         let out_len = u64::from(width) * u64::from(height) * 4;
         self.run(
@@ -151,11 +148,7 @@ impl GpuContext {
                 len: 0,
             });
         }
-        let m = inv_h.map(f32::to_bits);
-        let u: [u32; 16] = [
-            src_w, src_h, dst_w, dst_h, m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8],
-            0,
-        ];
+        let u = warp_uniform((src_w, src_h), (dst_w, dst_h), inv_h);
         let out_len = u64::from(dst_w) * u64::from(dst_h) * 4;
         self.run(
             &self.warp,
@@ -191,6 +184,66 @@ impl GpuContext {
         )
     }
 
+    fn init_buffer(&self, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+    }
+
+    fn empty_buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Binds `src` (0), each uniform (`1..`), and `dst` (`1 + uniforms.len()`), then dispatches one compute pass.
+    fn dispatch(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
+        uniforms: &[&[u8]],
+        grid: (u32, u32),
+    ) {
+        let uniform_bufs: Vec<wgpu::Buffer> = uniforms
+            .iter()
+            .map(|bytes| self.init_buffer("oxipix uniform", bytes, wgpu::BufferUsages::UNIFORM))
+            .collect();
+        let mut entries = Vec::with_capacity(2 + uniform_bufs.len());
+        entries.push(wgpu::BindGroupEntry {
+            binding: 0,
+            resource: src.as_entire_binding(),
+        });
+        for (i, b) in uniform_bufs.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1 + i as u32,
+                resource: b.as_entire_binding(),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 1 + uniform_bufs.len() as u32,
+            resource: dst.as_entire_binding(),
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("oxipix bind group"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(grid.0.div_ceil(16), grid.1.div_ceil(16), 1);
+    }
+
     /// Binds `input` (binding 0), each uniform (bindings 1..), then the output storage buffer.
     fn run(
         &self,
@@ -204,63 +257,22 @@ impl GpuContext {
         if input.len() as u64 > limit || out_len > limit {
             return Err(GpuError::TooLarge(out_len.max(input.len() as u64)));
         }
-        let input_buf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("oxipix input"),
-                contents: input,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let uniform_bufs: Vec<wgpu::Buffer> = uniforms
-            .iter()
-            .map(|bytes| {
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("oxipix uniform"),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    })
-            })
-            .collect();
-        let output_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("oxipix output"),
-            size: out_len,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: input_buf.as_entire_binding(),
-        }];
-        for (i, b) in uniform_bufs.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1 + i as u32,
-                resource: b.as_entire_binding(),
-            });
-        }
-        entries.push(wgpu::BindGroupEntry {
-            binding: 1 + uniform_bufs.len() as u32,
-            resource: output_buf.as_entire_binding(),
-        });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("oxipix bind group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-
+        let input_buf = self.init_buffer("oxipix input", input, wgpu::BufferUsages::STORAGE);
+        let output_buf = self.empty_buffer(
+            "oxipix output",
+            out_len,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: None,
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(grid.0.div_ceil(16), grid.1.div_ceil(16), 1);
-        }
+        self.dispatch(
+            &mut encoder,
+            pipeline,
+            (&input_buf, &output_buf),
+            uniforms,
+            grid,
+        );
         self.finish(encoder, &output_buf, out_len)
     }
 
@@ -271,12 +283,11 @@ impl GpuContext {
         source: &wgpu::Buffer,
         len: u64,
     ) -> Result<Vec<u8>, GpuError> {
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("oxipix staging"),
-            size: len,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging = self.empty_buffer(
+            "oxipix_staging",
+            len,
+            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        );
         encoder.copy_buffer_to_buffer(source, 0, &staging, 0, len);
         self.queue.submit(Some(encoder.finish()));
 
@@ -315,26 +326,15 @@ impl GpuContext {
             return Err(GpuError::TooLarge(len));
         }
         let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
-        let first = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("oxipix chain a"),
-                contents: rgba,
-                usage,
-            });
-        let second = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("oxipix chain b"),
-            size: len,
-            usage,
-            mapped_at_creation: false,
-        });
+        let first = self.init_buffer("oxipix chain a", rgba, usage);
+        let second = self.empty_buffer("oxipix chain b", len, usage);
         let buffers = [first, second];
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         for (i, op) in ops.iter().enumerate() {
-            let (src, dst) = (&buffers[i % 2], &buffers[(i + 1) % 2]);
-            self.record_op(&mut encoder, op, (src, dst), (width, height));
+            let pair = (&buffers[i % 2], &buffers[(i + 1) % 2]);
+            self.record_op(&mut encoder, op, pair, (width, height));
         }
         let result = &buffers[ops.len() % 2];
         self.finish(encoder, result, len)
@@ -345,67 +345,51 @@ impl GpuContext {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         op: &ChainOp,
-        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
-        (width, height): (u32, u32),
+        buffers: (&wgpu::Buffer, &wgpu::Buffer),
+        dims: (u32, u32),
     ) {
-        let uniform = |bytes: &[u8]| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxipix uniform"),
-                    contents: bytes,
-                    usage: wgpu::BufferUsages::UNIFORM,
-                })
-        };
-        let (pipeline, uniforms): (&wgpu::ComputePipeline, Vec<wgpu::Buffer>) = match op {
+        match op {
             ChainOp::Convolve(k) => {
-                let k: [f32; 12] = [
-                    k[0], k[1], k[2], 0.0, k[3], k[4], k[5], 0.0, k[6], k[7], k[8], 0.0,
-                ];
-                let dims = [width, height, 0u32, 0u32];
-                (
+                let k = convolve_kernel_uniform(k);
+                let d = [dims.0, dims.1, 0u32, 0u32];
+                self.dispatch(
+                    encoder,
                     &self.convolve,
-                    vec![
-                        uniform(bytemuck::cast_slice(&k)),
-                        uniform(bytemuck::cast_slice(&dims)),
-                    ],
-                )
+                    buffers,
+                    &[bytemuck::cast_slice(&k), bytemuck::cast_slice(&d)],
+                    dims,
+                );
             }
             ChainOp::Warp(h) => {
-                let m = h.map(f32::to_bits);
-                let u: [u32; 16] = [
-                    width, height, width, height, m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6],
-                    m[7], m[8], 0,
-                ];
-                (&self.warp, vec![uniform(bytemuck::cast_slice(&u))])
+                let u = warp_uniform(dims, dims, h);
+                self.dispatch(
+                    encoder,
+                    &self.warp,
+                    buffers,
+                    &[bytemuck::cast_slice(&u)],
+                    dims,
+                );
             }
-        };
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: src.as_entire_binding(),
-        }];
-        for (i, b) in uniforms.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1 + i as u32,
-                resource: b.as_entire_binding(),
-            });
         }
-        entries.push(wgpu::BindGroupEntry {
-            binding: 1 + uniforms.len() as u32,
-            resource: dst.as_entire_binding(),
-        });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("oxipix chain bind group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: None,
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
     }
+}
+
+fn convolve_kernel_uniform(kernel: &[f32; 9]) -> [f32; 12] {
+    [
+        kernel[0], kernel[1], kernel[2], 0.0, kernel[3], kernel[4], kernel[5], 0.0, kernel[6],
+        kernel[7], kernel[8], 0.0,
+    ]
+}
+
+fn warp_uniform(
+    (src_w, src_h): (u32, u32),
+    (dst_w, dst_h): (u32, u32),
+    inv_h: &[f32; 9],
+) -> [u32; 16] {
+    let m = inv_h.map(f32::to_bits);
+    [
+        src_w, src_h, dst_w, dst_h, m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0,
+    ]
 }
 
 fn check(rgba: &[u8], width: u32, height: u32) -> Result<(), GpuError> {

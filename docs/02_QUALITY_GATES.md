@@ -9,7 +9,7 @@ not in the workflow: they are read from [`.github/dendrite/directives.toml`](../
 | Formatting | rustfmt defaults | `cargo fmt` | `cargo fmt --all --check` |
 | Lints | `-D warnings`, cognitive complexity 15 | `cargo clippy` + `clippy.toml` | `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::cognitive_complexity` |
 | File size | 500 production lines (warn at 450) | `loom-gate loc` | `loom-gate loc` |
-| Duplication | 0% (5 lines / 50 tokens, tests included) | `loom-gate clones` | `loom-gate clones` |
+| Duplication | 0% (5 lines / 45 tokens, tests included) | `loom-gate clones` | `loom-gate clones` |
 | Complexity | cyclomatic 10, cognitive 15 per function | `loom-gate complexity` | `loom-gate complexity` |
 | Structure | 12 files per directory; `README.md` and `CHANGELOG.md` per package | `loom-gate structure` | `loom-gate structure` |
 | Test style | repeated tests become one `#[rstest]` table | `loom-gate rstest` | `loom-gate rstest` |

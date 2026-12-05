@@ -14,4 +14,6 @@ pub mod shaders;
 #[doc(hidden)]
 pub use context::ChainOp;
 pub use context::{GpuContext, GpuError};
+#[doc(hidden)]
+pub use ext::GAUSSIAN_3X3;
 pub use ext::GpuImageExt;

@@ -23,7 +23,7 @@ loom-gate loc && loom-gate clones && loom-gate complexity && loom-gate structure
 | Gate | Limit |
 |---|---|
 | Production lines per file | 500 (warning at 450) |
-| Duplicated code | 0%: no block of 5 lines / 50 tokens repeated, tests included |
+| Duplicated code | 0%: no block of 5 lines / 45 tokens repeated, tests included |
 | Cyclomatic complexity per function | 10 |
 | Cognitive complexity per function | 15 |
 | Line coverage | 100% |
