@@ -6,6 +6,11 @@
 
 #![deny(missing_docs)]
 
+// Compiles the examples of the README as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 /// Contour tracing, simplification and SVG synthesis.
 pub mod contour;
 
