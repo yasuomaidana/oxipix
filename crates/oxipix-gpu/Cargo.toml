@@ -1,0 +1,31 @@
+[package]
+name = "oxipix-gpu"
+description = "Optional wgpu acceleration for `image` buffers with a CPU fallback"
+documentation = "https://docs.rs/oxipix-gpu"
+keywords = ["image", "gpu", "wgpu"]
+categories = ["multimedia::images", "computer-vision"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+image.workspace = true
+oxipix-imgproc = { workspace = true, optional = true }
+thiserror.workspace = true
+bytemuck = "1.25.2"
+wgpu = "30.0.1"
+pollster = "1.0.1"
+
+[features]
+# Adds `GpuImageExt::gpu_undistort`, with the CPU fallback from oxipix-imgproc
+imgproc = ["dep:oxipix-imgproc"]
+
+[dev-dependencies]
+rstest.workspace = true

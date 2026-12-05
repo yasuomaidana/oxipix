@@ -1,0 +1,32 @@
+[package]
+name = "oxipix-imgproc"
+description = "OpenCV-style image processing kernels on 8-bit `image` buffers"
+documentation = "https://docs.rs/oxipix-imgproc"
+keywords = ["image", "computer-vision", "filter", "morphology"]
+categories = ["multimedia::images", "computer-vision"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+image.workspace = true
+oxipix-core.workspace = true
+zaft = "0.3.17"
+num-complex = "0.4"
+
+[features]
+# Run the kernels on the rayon pool when the picture is large enough (off by default)
+parallel = ["oxipix-core/parallel"]
+
+[dev-dependencies]
+oxipix-core = { workspace = true, features = ["test-hooks"] }
+rayon.workspace = true
+rstest.workspace = true
+imageproc.workspace = true

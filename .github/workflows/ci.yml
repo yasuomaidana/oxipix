@@ -69,7 +69,7 @@ jobs:
       - run: cargo fmt --all --check
         if: steps.scope.outputs.code == 'true'
       - name: Clippy (cognitive complexity limit comes from clippy.toml)
-        run: cargo clippy --all-targets --all-features -- -D warnings -W clippy::cognitive_complexity
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::cognitive_complexity
         if: steps.scope.outputs.code == 'true'
 
   coverage:
@@ -96,7 +96,7 @@ jobs:
       - name: Coverage floor from [coverage] min_percent
         run: |
           MIN=$(awk '/^\[coverage\]/{t=1;next} /^\[/{t=0} t && $1=="min_percent"{print int($3)}' .github/dendrite/directives.toml)
-          cargo llvm-cov --fail-under-lines "$MIN"
+          cargo llvm-cov --workspace --exclude oxipix-gpu --fail-under-lines "$MIN"
         if: steps.scope.outputs.code == 'true'
 
   features:
@@ -118,9 +118,9 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - uses: taiki-e/install-action@cargo-hack
         if: steps.scope.outputs.code == 'true'
-      - run: cargo hack check --each-feature --no-dev-deps
+      - run: cargo hack check --workspace --each-feature --no-dev-deps
         if: steps.scope.outputs.code == 'true'
-      - run: cargo test --all-features
+      - run: cargo test --workspace --all-features
         if: steps.scope.outputs.code == 'true'
 
   platforms:
@@ -159,7 +159,7 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.scope.outputs.code == 'true'
-      - run: cargo test --all-features --locked
+      - run: cargo test --workspace --all-features --locked
         if: steps.scope.outputs.code == 'true'
 
   msrv:
@@ -177,7 +177,7 @@ jobs:
 
       - name: Read rust-version
         id: msrv
-        run: echo "version=$(awk -F'"' '/^rust-version/{print $2}' Cargo.toml)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(awk -F'"' '/^rust-version *= *"/{print $2}' Cargo.toml)" >> "$GITHUB_OUTPUT"
         if: steps.scope.outputs.code == 'true'
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -185,7 +185,7 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.scope.outputs.code == 'true'
-      - run: cargo check --all-features --locked
+      - run: cargo check --workspace --all-features --locked
         if: steps.scope.outputs.code == 'true'
 
   docs:
@@ -207,7 +207,7 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.scope.outputs.code == 'true'
-      - run: cargo doc --all-features --no-deps
+      - run: cargo doc --workspace --all-features --no-deps
         if: steps.scope.outputs.code == 'true'
 
   supply-chain:
@@ -243,5 +243,7 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.scope.outputs.code == 'true'
-      - run: cargo publish --dry-run --locked
+      # Cargo overlays the not yet published siblings, so every crate is packaged and built in publish order:
+      # oxipix-core, oxipix-imgproc, oxipix-vectorize, oxipix-gpu, oxipix-mosaic, oxipix (needs cargo 1.90+).
+      - run: cargo publish --workspace --dry-run --locked
         if: steps.scope.outputs.code == 'true'

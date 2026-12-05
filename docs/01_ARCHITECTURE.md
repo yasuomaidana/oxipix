@@ -3,13 +3,14 @@
 | | |
 |---|---|
 | Status | Current (replaces the archived seven-crate design in [`archive/`](archive/)) |
-| Applies to | `oxipix` 0.1.x |
-| Decision record | [ADR-0001](adr/0001-single-crate-on-top-of-image.md) |
+| Applies to | the `oxipix` workspace |
+| Decision record | [ADR-0001](adr/0001-single-crate-on-top-of-image.md), [ADR-0007](adr/0007-workspace-split.md) |
 
-## 1. Shape of the crate
+## 1. Shape of the workspace
 
-oxipix is **one crate** with three feature-gated modules. It builds on the [`image`](https://crates.io/crates/image)
-crate's `ImageBuffer` and does not define its own pixel container.
+oxipix is a **workspace of six crates**: five that hold the code and the `oxipix` facade that re-exports them as
+modules. They build on the [`image`](https://crates.io/crates/image) crate's `ImageBuffer` and do not define their own
+pixel container.
 
 ```mermaid
 flowchart LR
@@ -34,14 +35,29 @@ flowchart LR
     M --> I[imgproc: homography, warp, contours, phase correlation, features]
 ```
 
-| Feature | Default | Module | Extra dependencies |
-|---|---|---|---|
-| `mosaic` | yes | `oxipix::mosaic` | `imgproc`, `thiserror` |
-| `vectorize` | yes | `oxipix::vectorize` | none |
-| `gpu` | no | `oxipix::gpu` | `wgpu`, `pollster`, `bytemuck`, `thiserror` |
+| Crate | Holds | Depends on (besides `image`) |
+|---|---|---|
+| `oxipix-core` | `luma` (BT.601), row bands (`rows`, hidden) | `rayon` (`parallel`) |
+| `oxipix-imgproc` | kernels | core, `zaft`, `num-complex` |
+| `oxipix-vectorize` | tracing | core |
+| `oxipix-gpu` | wgpu path and CPU reference | `wgpu`, `pollster`, `bytemuck`, `thiserror`; imgproc (its `imgproc` feature) |
+| `oxipix-mosaic` | registration, unwarp, stitch | core, imgproc, `thiserror`; gpu (its `gpu` feature) |
+| `oxipix` | facade only | the crates its features select |
 
-`vectorize` has no dependency beyond `image`. The shared BT.601 luma helpers live in a private `luma` module that is
-compiled when either `mosaic` or `vectorize` is on; `mosaic::luma` re-exports them so the public paths stay stable.
+The table is also the publish order, from top to bottom. All crates share one version
+(`[workspace.package]`, `shared-version` in `release.toml`); internal dependencies carry both a path and a version.
+
+| Facade feature | Default | Module | Enables |
+|---|---|---|---|
+| `imgproc` | yes | `oxipix::imgproc` | `oxipix-imgproc`; `gpu_undistort` when `gpu` is on |
+| `mosaic` | yes | `oxipix::mosaic` | `imgproc`, `oxipix-mosaic` |
+| `vectorize` | yes | `oxipix::vectorize` | `oxipix-vectorize` |
+| `gpu` | no | `oxipix::gpu` | `oxipix-gpu`, and the GPU warp in `mosaic` |
+| `parallel` | no | | `imgproc`, rayon row bands |
+
+`oxipix::mosaic::luma` re-exports `oxipix_core::luma` so the public paths stay stable;
+`tests/public_paths.rs` compiles every facade path. Calls across crates are either generic (instantiated in the caller)
+or `#[inline]` where they sit in a per-pixel loop.
 
 ## 2. The GPU path
 
@@ -63,7 +79,7 @@ compiled when either `mosaic` or `vectorize` is on; `mosaic::luma` re-exports th
 |---|---|---|
 | Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
 | Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). |
-| Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../src/imgproc/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
+| Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../crates/oxipix-imgproc/src/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
 | Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |
 | Stitch | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | Pairwise cross-fade and the multi-frame distance-to-edge feather are oxipix's own. `stitch_panorama` matches FAST/BRIEF features, fits RANSAC homographies and blends the warped frames. |
 
@@ -94,16 +110,15 @@ These are properties of the current implementation, recorded so they are not mis
 ## 6. Module and file layout
 
 ```text
-src/
-  lib.rs                 crate docs (README), feature gates
-  luma.rs                BT.601 luma (private, shared)
-  gpu/{context,cpu,ext,shaders,mod}.rs
-  mosaic/{registration,perspective,stitch,panorama,luma,error,mod}.rs
-  vectorize/{contour,mod}.rs
-tests/
-  characterization*.rs   golden hashes of every public output
-benches/gpu_vs_cpu.rs
-examples/                unwarp_receipt, vectorize_svg, gpu_blur
+src/lib.rs             facade: re-exports
+crates/
+  oxipix-core/src/     luma, rows, testing
+  oxipix-imgproc/src/  {color,detect,filter,geometry,generated}/, fft
+  oxipix-gpu/src/      context, cpu, ext, shaders
+  oxipix-mosaic/src/   registration, perspective, stitch, panorama, luma, error
+  oxipix-vectorize/src/ contour
+tests/                 facade paths and golden hashes (characterization*.rs)
+benches/, examples/    run against the facade
 ```
 
 Every production file is under 500 lines, every function under cyclomatic 10 and cognitive 15 — see

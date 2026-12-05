@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **oxipix is now a workspace** (OXI-116): the code lives in `oxipix-core`, `oxipix-imgproc`, `oxipix-gpu`,
+  `oxipix-mosaic` and `oxipix-vectorize`, released in lockstep, and `oxipix` re-exports them. Module paths
+  (`oxipix::mosaic`, `oxipix::imgproc::...`) and feature names are unchanged.
+
 - **`mosaic` no longer depends on `oximedia-cv`** (OXI-100). Its homography, warp, contour finder, ECC registration and
   panorama stitcher are replaced by `imgproc` kernels, and `deny.toml` bans `oximedia*`, `oxifft` and `oxiarc`. No public
   type exposed an `oximedia` type, but results change:

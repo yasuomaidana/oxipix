@@ -1,0 +1,32 @@
+//! OpenCV-style image processing kernels on 8-bit images, written so the compiler can vectorise them.
+//!
+//! The functions work on whole rows of bytes (no per-pixel `Pixel` accessors, no bounds-checked
+//! neighbourhood lookups) and return the same results as the equivalent `imageproc` functions, which the
+//! tests check. See the `PERF_QUEUE.md` of the `rust-cv-guide` repository for the measured speed-ups.
+//!
+//! Modules are grouped by topic (`filter`, `detect`, `geometry`, `color`) and re-exported here, so every
+//! kernel is reachable as `oxipix::imgproc::<name>` through the `oxipix` facade, or `oxipix_imgproc::<name>`.
+
+#![deny(missing_docs)]
+
+#[macro_use]
+#[path = "generated/median_networks.rs"]
+mod median_networks;
+
+pub(crate) mod fft;
+pub(crate) use oxipix_core::rows;
+#[cfg(test)]
+pub(crate) use oxipix_core::testing;
+
+#[cfg(test)]
+mod parallel_tests;
+
+pub mod color;
+pub mod detect;
+pub mod filter;
+pub mod geometry;
+
+pub use color::{arith, clahe, equalize, hash, quality, threshold};
+pub use detect::{canny, components, contours, features, hough, template};
+pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid, sharpen};
+pub use geometry::{distance, phase, undistort, warp};
