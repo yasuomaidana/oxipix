@@ -244,6 +244,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: steps.scope.outputs.code == 'true'
       # Cargo overlays the not yet published siblings, so every crate is packaged and built in publish order:
-      # oxipix-core, oxipix-vectorize, oxipix-imgproc, oxipix-gpu, oxipix-mosaic, oxipix (needs cargo 1.90+).
+      # oxipix-core, oxipix-imgproc, oxipix-vectorize, oxipix-gpu, oxipix-mosaic, oxipix (needs cargo 1.90+).
       - run: cargo publish --workspace --dry-run --locked
         if: steps.scope.outputs.code == 'true'

@@ -5,7 +5,7 @@
 shared-version = true
 consolidate-commits = true
 # cargo release publishes in dependency order:
-#   oxipix-core, oxipix-vectorize, oxipix-imgproc, oxipix-gpu, oxipix-mosaic, oxipix
+#   oxipix-core, oxipix-imgproc, oxipix-vectorize, oxipix-gpu, oxipix-mosaic, oxipix
 # One tag per version, matching the CHANGELOG headings.
 tag-name = "v{{version}}"
 pre-release-commit-message = "chore: release v{{version}}"

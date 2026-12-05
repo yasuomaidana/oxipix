@@ -38,8 +38,8 @@ flowchart LR
 | Crate | Holds | Depends on (besides `image`) |
 |---|---|---|
 | `oxipix-core` | `luma` (BT.601), row bands (`rows`, hidden) | `rayon` (`parallel`) |
-| `oxipix-vectorize` | tracing | core |
 | `oxipix-imgproc` | kernels | core, `zaft`, `num-complex` |
+| `oxipix-vectorize` | tracing | core |
 | `oxipix-gpu` | wgpu path and CPU reference | `wgpu`, `pollster`, `bytemuck`, `thiserror`; imgproc (its `imgproc` feature) |
 | `oxipix-mosaic` | registration, unwarp, stitch | core, imgproc, `thiserror`; gpu (its `gpu` feature) |
 | `oxipix` | facade only | the crates its features select |

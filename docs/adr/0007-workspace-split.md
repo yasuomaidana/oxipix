@@ -15,7 +15,7 @@ ADR-0005 and [04 §3](../research/opencv-parity/04_ARCHITECTURE.md) stage the sp
 - Go to stage 3 directly with the modules that exist: `oxipix-core`, `oxipix-imgproc`, `oxipix-gpu`,
   `oxipix-mosaic`, `oxipix-vectorize`, behind the `oxipix` facade. `oxipix-macros`, `oxipix-photo` and `oxipix-video`
   are created only when their code exists.
-- Lockstep versions. Publish order: core, vectorize, imgproc, gpu, mosaic, facade.
+- Lockstep versions. Publish order: core, imgproc, vectorize, gpu, mosaic, facade.
 - `oxipix-core` holds only what exists and is shared: `luma` and the row bands. `View`, `Border`, `Stripe` and a shared
   Otsu stay future work.
 - Unlike 04 §3, `mosaic` depends on `imgproc` (it has used its kernels since OXI-100), and `gpu` needs `core` for
