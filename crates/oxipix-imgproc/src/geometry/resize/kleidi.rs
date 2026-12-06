@@ -77,17 +77,20 @@ pub(crate) fn vertical_blend(
 }
 
 /// For each output row: the two source rows and the weight of the second in units of `1 / unit`.
+///
+/// `unit` is a power of two (4 or 8), so a position splits into row and weight with a shift and a mask, which
+/// a 512-row picture saves a few microseconds over divisions.
 fn upscale_axis(source: usize, target: usize, unit: u32) -> Vec<(usize, usize, u32)> {
-    let (unit, factor) = (i64::from(unit), i64::from(unit) / 2);
+    let (shift, factor) = (unit.trailing_zeros(), i64::from(unit) / 2);
     let last = source as i64 - 1;
     (0..target as i64)
         .map(|i| {
-            let p = (2 * i + 1 - factor).clamp(0, last * unit);
-            let first = p / unit;
+            let p = (2 * i + 1 - factor).clamp(0, last << shift) as u64;
+            let first = (p >> shift) as usize;
             (
-                first as usize,
-                (first + 1).min(last) as usize,
-                (p % unit) as u32,
+                first,
+                (first + 1).min(last as usize),
+                (p as u32) & (unit - 1),
             )
         })
         .collect()
