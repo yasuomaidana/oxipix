@@ -1,6 +1,6 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
-use super::geometry::resize::{ResizeCompat, resize as resized, without_floor};
+use super::geometry::resize::{ResizeCompat, resize as resized};
 use super::undistort::{Distortion, Intrinsics};
 use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
 use crate::rows::with_min_elements;
@@ -82,24 +82,24 @@ fn lens(image: &RgbImage) -> Vec<u8> {
 }
 
 fn kleidi_down(image: &RgbImage) -> Vec<u8> {
-    without_floor(|| resized(image, 70, 43, ResizeCompat::KleidiCv).into_raw())
+    resized(image, 70, 43, ResizeCompat::KleidiCv).into_raw()
 }
 
 fn kleidi_up(image: &RgbImage) -> Vec<u8> {
-    without_floor(|| resized(image, 150, 90, ResizeCompat::KleidiCv).into_raw())
+    resized(image, 150, 90, ResizeCompat::KleidiCv).into_raw()
 }
 
 fn portable_down(image: &RgbImage) -> Vec<u8> {
-    without_floor(|| resized(image, 70, 43, ResizeCompat::Portable).into_raw())
+    resized(image, 70, 43, ResizeCompat::Portable).into_raw()
 }
 
 fn portable_up(image: &RgbImage) -> Vec<u8> {
-    without_floor(|| resized(image, 150, 90, ResizeCompat::Portable).into_raw())
+    resized(image, 150, 90, ResizeCompat::Portable).into_raw()
 }
 
 fn carotene_down(image: &RgbImage) -> Vec<u8> {
     let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
-    without_floor(|| resized(&grey, 30, 20, ResizeCompat::KleidiCv).into_raw())
+    resized(&grey, 30, 20, ResizeCompat::KleidiCv).into_raw()
 }
 
 fn unsharp(image: &RgbImage) -> Vec<u8> {
