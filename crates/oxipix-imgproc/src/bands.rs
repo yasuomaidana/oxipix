@@ -12,14 +12,9 @@ where
     F: Fn(usize, &mut [u8]) + Sync,
 {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let rows = out.len() / row_len.max(1);
-    let per_band = if out.len() >= FINE_FROM {
-        1
-    } else {
-        let threads =
-            *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
-        rows.div_ceil(threads).max(1)
-    };
+    let threads =
+        *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads);
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
     let (row_len, work) = (row_len * per_band, |first, band: &mut [u8]| {
         work(first * per_band, band)
@@ -32,4 +27,25 @@ where
     }
     #[cfg(not(test))]
     crate::rows::for_each_band_with(threshold, out, row_len, work);
+}
+
+/// Rows in each band of an output of `len` elements and `rows` rows for `threads` threads.
+fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
+    if len >= FINE_FROM {
+        1
+    } else {
+        rows.div_ceil(threads).max(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_outputs_get_one_band_per_thread_and_large_ones_the_default() {
+        assert_eq!(rows_per_band(1000, 100, 4), 25);
+        assert_eq!(rows_per_band(1000, 3, 4), 1);
+        assert_eq!(rows_per_band(FINE_FROM, 4096, 4), 1);
+    }
 }

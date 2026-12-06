@@ -202,26 +202,46 @@ pub(crate) fn average_rows(top: &[u8], bottom: &[u8], channels: usize, out: &mut
         1 => average_gray(top, bottom, out),
         2 => average_planes::<Two2>(top, bottom, out),
         3 => average_planes::<Three3>(top, bottom, out),
-        _ => {
-            static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if *H.get_or_init(|| std::env::var("OXI_H64").is_ok()) { average_four64(top, bottom, out) } else { average_four(top, bottom, out) }
-        }
+        _ => average_four(top, bottom, out),
     }
 }
 
-/// Sixteen output pixels per step from 32 source pixels of each row.
-fn average_gray(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+/// Thirty-two output pixels per step from 64 source pixels of each row, `half` making eight of them from 16.
+///
+/// Four loads per row in one instruction and four independent chains keep the memory system busier than
+/// half the step did (a quarter faster on four channels, which are bound by it).
+#[inline(always)]
+fn average_blocks(
+    (top, bottom): (&[u8], &[u8]),
+    channels: usize,
+    out: &mut [u8],
+    half: impl Fn(uint8x16_t, uint8x16_t) -> uint8x8_t,
+) {
     let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 32, 16>((top, bottom), out) {
-        // SAFETY: `t` and `b` are 32 bytes and `o` 16: the extents of the loads and the store.
+    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), out) {
+        // SAFETY: `t` and `b` are 64 bytes and `o` 32: the extents of the loads and the store.
         unsafe {
-            let lo = average8(vld1q_u8(t.as_ptr()), vld1q_u8(b.as_ptr()));
-            let hi = average8(vld1q_u8(t.as_ptr().add(16)), vld1q_u8(b.as_ptr().add(16)));
-            vst1q_u8(o.as_mut_ptr(), vcombine_u8(lo, hi));
+            let (t, b) = (vld1q_u8_x4(t.as_ptr()), vld1q_u8_x4(b.as_ptr()));
+            let (a, c) = (
+                vcombine_u8(half(t.0, b.0), half(t.1, b.1)),
+                vcombine_u8(half(t.2, b.2), half(t.3, b.3)),
+            );
+            vst1q_u8_x2(o.as_mut_ptr(), uint8x16x2_t(a, c));
         }
-        done += 16;
+        done += 32;
     }
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 1, &mut out[done..]);
+    average_scalar(
+        &top[2 * done..],
+        &bottom[2 * done..],
+        channels,
+        &mut out[done..],
+    );
+}
+
+/// Single-channel rows: neighbouring bytes are the pixels to add.
+fn average_gray(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    // SAFETY: register arithmetic only.
+    average_blocks((top, bottom), 1, out, |a, b| unsafe { average8(a, b) });
 }
 
 /// Interleaved channels that are loaded and stored as separate planes.
@@ -289,17 +309,8 @@ fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
 /// them as planes costs more than the arithmetic), and the sums of the rows are split into the two pixels of
 /// each pair as 64-bit halves.
 fn average_four(top: &[u8], bottom: &[u8], out: &mut [u8]) {
-    let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 32, 16>((top, bottom), out) {
-        // SAFETY: `t` and `b` are 32 bytes and `o` 16: the extents of the loads and the store.
-        unsafe {
-            let first = average_pairs(vld1q_u8(t.as_ptr()), vld1q_u8(b.as_ptr()));
-            let second = average_pairs(vld1q_u8(t.as_ptr().add(16)), vld1q_u8(b.as_ptr().add(16)));
-            vst1q_u8(o.as_mut_ptr(), vcombine_u8(first, second));
-        }
-        done += 16;
-    }
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 4, &mut out[done..]);
+    // SAFETY: register arithmetic only.
+    average_blocks((top, bottom), 4, out, |a, b| unsafe { average_pairs(a, b) });
 }
 
 /// The two output pixels from four pixels (16 bytes) of each of two rows.
@@ -455,21 +466,4 @@ pub(crate) fn horizontal(
     out: &mut [i16],
 ) {
     generic::horizontal_scalar(line, columns, 0, channels, out);
-}
-
-fn average_four64(top: &[u8], bottom: &[u8], out: &mut [u8]) {
-    let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), out) {
-        // SAFETY: `t` and `b` are 64 bytes and `o` 32.
-        unsafe {
-            let (t, b) = (vld1q_u8_x4(t.as_ptr()), vld1q_u8_x4(b.as_ptr()));
-            let r0 = average_pairs(t.0, b.0);
-            let r1 = average_pairs(t.1, b.1);
-            let r2 = average_pairs(t.2, b.2);
-            let r3 = average_pairs(t.3, b.3);
-            vst1q_u8_x2(o.as_mut_ptr(), uint8x16x2_t(vcombine_u8(r0, r1), vcombine_u8(r2, r3)));
-        }
-        done += 32;
-    }
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 4, &mut out[done..]);
 }
