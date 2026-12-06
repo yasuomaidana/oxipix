@@ -202,32 +202,8 @@ pub(crate) fn average_rows(top: &[u8], bottom: &[u8], channels: usize, out: &mut
         1 => average_gray(top, bottom, out),
         2 => average_planes::<Two2>(top, bottom, out),
         3 => average_planes::<Three3>(top, bottom, out),
-        _ => {
-            static H4: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if *H4.get_or_init(|| std::env::var("OXI_H4").is_ok()) { average_four(top, bottom, out) } else { average_planes::<Four4>(top, bottom, out) }
-        }
+        _ => average_four(top, bottom, out),
     }
-}
-
-/// Four-channel pixels without separating the channels: pixel pairs are added as 64-bit halves.
-fn average_four(top: &[u8], bottom: &[u8], out: &mut [u8]) {
-    let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 32, 16>((top, bottom), out) {
-        // SAFETY: `t` and `b` are 32 bytes and `o` 16: the extents of the loads and the store.
-        unsafe {
-            let sum = |a: uint8x16_t, b: uint8x16_t| {
-                (vreinterpretq_u64_u16(vaddl_u8(vget_low_u8(a), vget_low_u8(b))), vreinterpretq_u64_u16(vaddl_high_u8(a, b)))
-            };
-            let pair = |(l, h): (uint64x2_t, uint64x2_t)| {
-                vrshrn_n_u16::<2>(vaddq_u16(vreinterpretq_u16_u64(vuzp1q_u64(l, h)), vreinterpretq_u16_u64(vuzp2q_u64(l, h))))
-            };
-            let first = pair(sum(vld1q_u8(t.as_ptr()), vld1q_u8(b.as_ptr())));
-            let second = pair(sum(vld1q_u8(t.as_ptr().add(16)), vld1q_u8(b.as_ptr().add(16))));
-            vst1q_u8(o.as_mut_ptr(), vcombine_u8(first, second));
-        }
-        done += 16;
-    }
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 4, &mut out[done..]);
 }
 
 /// Sixteen output pixels per step from 32 source pixels of each row.
@@ -261,9 +237,6 @@ trait Planes {
 struct Two2;
 /// Three channels.
 struct Three3;
-/// Four channels.
-struct Four4;
-
 impl Planes for Two2 {
     const CHANNELS: usize = 2;
     #[inline(always)]
@@ -289,24 +262,6 @@ impl Planes for Three3 {
     }
 }
 
-impl Planes for Four4 {
-    const CHANNELS: usize = 4;
-    #[inline(always)]
-    unsafe fn average(t: *const u8, b: *const u8, o: *mut u8) {
-        // SAFETY: the caller guarantees the extents.
-        unsafe {
-            let (t, b) = (vld4q_u8(t), vld4q_u8(b));
-            let r = uint8x8x4_t(
-                average8(t.0, b.0),
-                average8(t.1, b.1),
-                average8(t.2, b.2),
-                average8(t.3, b.3),
-            );
-            vst4_u8(o, r);
-        }
-    }
-}
-
 /// Eight output pixels per step, from 16 source pixels read as planes.
 fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
     let (src, dst) = (16 * P::CHANNELS, 8 * P::CHANNELS);
@@ -325,6 +280,38 @@ fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
         P::CHANNELS,
         &mut out[done..],
     );
+}
+
+/// Four-channel pixels, eight output pixels per two steps of 16 bytes: the channels stay interleaved (loading
+/// them as planes costs more than the arithmetic), and the sums of the rows are split into the two pixels of
+/// each pair as 64-bit halves.
+fn average_four(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    let mut done = 0;
+    for (o, t, b) in super::blocks::<_, 32, 16>((top, bottom), out) {
+        // SAFETY: `t` and `b` are 32 bytes and `o` 16: the extents of the loads and the store.
+        unsafe {
+            let first = average_pairs(vld1q_u8(t.as_ptr()), vld1q_u8(b.as_ptr()));
+            let second = average_pairs(vld1q_u8(t.as_ptr().add(16)), vld1q_u8(b.as_ptr().add(16)));
+            vst1q_u8(o.as_mut_ptr(), vcombine_u8(first, second));
+        }
+        done += 16;
+    }
+    average_scalar(&top[2 * done..], &bottom[2 * done..], 4, &mut out[done..]);
+}
+
+/// The two output pixels from four pixels (16 bytes) of each of two rows.
+#[inline(always)]
+unsafe fn average_pairs(t: uint8x16_t, b: uint8x16_t) -> uint8x8_t {
+    // SAFETY: register arithmetic only.
+    unsafe {
+        let low = vreinterpretq_u64_u16(vaddl_u8(vget_low_u8(t), vget_low_u8(b)));
+        let high = vreinterpretq_u64_u16(vaddl_high_u8(t, b));
+        let sum = vaddq_u16(
+            vreinterpretq_u16_u64(vuzp1q_u64(low, high)),
+            vreinterpretq_u16_u64(vuzp2q_u64(low, high)),
+        );
+        vrshrn_n_u16::<2>(sum)
+    }
 }
 
 /// `(a[2i] + a[2i + 1] + b[2i] + b[2i + 1] + 2) >> 2` for 8 values `i`.

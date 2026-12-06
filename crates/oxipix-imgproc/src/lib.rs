@@ -19,6 +19,7 @@ struct ReadmeDoctests;
 #[path = "generated/median_networks.rs"]
 mod median_networks;
 
+mod bands;
 pub(crate) mod fft;
 pub(crate) use oxipix_core::rows;
 #[cfg(test)]

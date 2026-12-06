@@ -13,7 +13,7 @@
 
 pub use super::pyramid_up::{pyr_up, pyr_up_into};
 use super::simd::pyramid as simd;
-use crate::rows::for_each_band_from;
+use crate::bands::for_each_band;
 use image::{ImageBuffer, Pixel};
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
@@ -41,7 +41,7 @@ where
 
 /// Output elements from which the bands run in parallel: the kernel is fast, so pictures far smaller than the
 /// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture).
-const PARALLEL_MIN: usize = 1 << 15;
+const PARALLEL_MIN: usize = 1 << 14;
 
 /// Pixels of room after the right border of the row of vertical sums.
 const SPARE: usize = 32;
@@ -87,10 +87,7 @@ fn filter<const C: usize>(
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
-    static PM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let bn = std::env::var("OXI_BN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let pm = *PM.get_or_init(|| std::env::var("OXI_PYMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(PARALLEL_MIN));
-    crate::rows::coarse(pm, bn, out, out_row, |first, band| {
+    for_each_band(PARALLEL_MIN, out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];

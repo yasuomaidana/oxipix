@@ -22,36 +22,16 @@ mod simd;
 use image::{ImageBuffer, Pixel};
 
 /// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
-/// microseconds for a megapixel), so waking the pool only pays from about a million elements.
-const PARALLEL_MIN_ELEMENTS: usize = 1 << 18;
+/// microseconds for a megapixel), but a picture of this size already takes OpenCV's threads a fraction of
+/// the time it takes one.
+const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
 
-#[cfg(test)]
-thread_local! {
-    /// Test-only override of [`PARALLEL_MIN_ELEMENTS`] for the calling thread.
-    static FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(PARALLEL_MIN_ELEMENTS) };
-}
-
-/// Runs `f` with the resize kernels leaving the choice of threads to [`crate::rows`] (tests only).
-#[cfg(test)]
-pub(crate) fn without_floor<R>(f: impl FnOnce() -> R) -> R {
-    FLOOR.set(0);
-    let result = f();
-    FLOOR.set(PARALLEL_MIN_ELEMENTS);
-    result
-}
-
-/// [`crate::rows::for_each_band`] for the resize kernels, which stay on the calling thread below
-/// [`PARALLEL_MIN_ELEMENTS`] (the generic threshold of the rows is lower).
+/// [`crate::bands::for_each_band`] for the resize kernels.
 pub(crate) fn for_each_band<F>(out: &mut [u8], row_len: usize, work: F)
 where
     F: Fn(usize, &mut [u8]) + Sync,
 {
-    static PM: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    let (floor, n) = *PM.get_or_init(|| {
-        let g = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        (g("OXI_RZMIN", 32768), g("OXI_BN", 0))
-    });
-    crate::rows::coarse(floor, n, out, row_len, work);
+    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
