@@ -5,10 +5,10 @@
 //! horizontally on each source row used and then vertically between two rows, each time rounded to 8 bits.
 //! The row blends run on vectors (see [`super::simd`]); the functions here are their scalar definition.
 
+use super::for_each_band;
 use super::plan::{Block, Plan, vertical};
 use super::simd;
 use super::{Picture, RowCache, Size};
-use crate::rows::for_each_band;
 
 /// Whether KleidiCV takes a resize of `channels`-channel pictures (other than copies).
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {
@@ -52,12 +52,26 @@ pub(crate) fn exact_upscale_into(source: Picture, out: &mut [u8], target: Size) 
             let (y0, y1, b) = ys[first + k];
             let top = &source.data[y0 * width..][..width];
             let bottom = &source.data[y1 * width..][..width];
-            for (v, (t, u)) in vertical.iter_mut().zip(top.iter().zip(bottom)) {
-                *v = (unit - b) as u16 * u16::from(*t) + b as u16 * u16::from(*u);
-            }
-            simd::upscale_columns(&vertical, factor, row);
+            let weights = ((unit - b) as u16, b as u16);
+            simd::upscale_row(top, bottom, weights, factor, &mut vertical, row);
         }
     });
+}
+
+/// `v[x] = w0 * top[x] + w1 * bottom[x]` for the columns `range`: the row of vertical blends of an enlargement.
+pub(crate) fn vertical_blend(
+    (top, bottom): (&[u8], &[u8]),
+    (w0, w1): (u16, u16),
+    range: std::ops::Range<usize>,
+    v: &mut [u16],
+) {
+    for ((v, t), u) in v[range.clone()]
+        .iter_mut()
+        .zip(&top[range.clone()])
+        .zip(&bottom[range])
+    {
+        *v = w0 * u16::from(*t) + w1 * u16::from(*u);
+    }
 }
 
 /// For each output row: the two source rows and the weight of the second in units of `1 / unit`.
@@ -78,6 +92,7 @@ fn upscale_axis(source: usize, target: usize, unit: u32) -> Vec<(usize, usize, u
 }
 
 /// Output byte `i` of [`upscale_columns_scalar`].
+#[inline(always)]
 pub(crate) fn upscale_column(v: &[u16], factor: usize, i: usize) -> u8 {
     let unit = 2 * factor;
     let p = (2 * i + 1).saturating_sub(factor).min((v.len() - 1) * unit);
@@ -239,6 +254,10 @@ mod tests {
     #[case(9, 4)]
     #[case(17, 5)]
     #[case(40, 3)]
+    #[case(16, 2)]
+    #[case(23, 2)]
+    #[case(31, 4)]
+    #[case(64, 3)]
     fn exact_enlargement_follows_the_formula(#[case] w: usize, #[case] h: usize) {
         for factor in [2, 4] {
             let data = bytes(w * h, 7);
