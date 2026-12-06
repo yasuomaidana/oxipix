@@ -22,9 +22,13 @@ zaft = "0.3.17"
 num-complex = "0.4"
 rayon = { workspace = true, optional = true }
 
+# Grand Central Dispatch runs the bands on Apple targets (what OpenCV does); the crate stays unused elsewhere
+[target.'cfg(target_vendor = "apple")'.dependencies]
+dispatch2 = { version = "0.3.1", optional = true, default-features = false, features = ["alloc"] }
+
 [features]
 # Run the kernels on the rayon pool when the picture is large enough (off by default)
-parallel = ["oxipix-core/parallel", "dep:rayon"]
+parallel = ["oxipix-core/parallel", "dep:rayon", "dep:dispatch2"]
 
 [dev-dependencies]
 oxipix-core = { workspace = true, features = ["test-hooks"] }

@@ -1,5 +1,8 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+mod simd;
+
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
 /// cores) are used.
 const FINE_FROM: usize = 1 << 20;
@@ -37,9 +40,9 @@ where
     let threads =
         *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
     let threshold = effective(threshold);
-    #[cfg(all(target_os = "macos", feature = "parallel", not(test)))]
+    #[cfg(all(target_vendor = "apple", feature = "parallel", not(test)))]
     if row_len > 0 && out.len() >= threshold {
-        return claim_bands(out, row_len, work);
+        return dispatch_bands(out, row_len, threads, work);
     }
     let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads);
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
@@ -66,39 +69,75 @@ fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
 }
 
 /// Bands per thread of [`claim_bands`]: many enough that a thread that arrives late still finds some.
-#[cfg(all(feature = "parallel", any(target_os = "macos", test)))]
+#[cfg(all(feature = "parallel", any(target_vendor = "apple", test)))]
 const BANDS_PER_THREAD: usize = 4;
 
-/// Calls `work(first_row, band)` on bands of whole rows of `out`. The calling thread and one pool task per
-/// other thread of the pool each take the next unclaimed band until none is left.
-#[cfg(all(feature = "parallel", any(target_os = "macos", test)))]
-fn claim_bands<F>(out: &mut [u8], row_len: usize, work: F)
+/// Calls `each(i)` for every `i < count` through `parallel`, which may run the calls on any threads but returns
+/// only when all are done. A panic of one call is held back until the others finished, then raised again here (the
+/// first one if several panicked), as it would be without the detour: unwinding must not cross the C frames of
+/// the dispatch library.
+#[cfg(all(feature = "parallel", any(target_vendor = "apple", test)))]
+fn run_catching<P>(count: usize, each: impl Fn(usize) + Sync, parallel: P)
+where
+    P: FnOnce(usize, &(dyn Fn(usize) + Sync)),
+{
+    let first = std::sync::Mutex::new(None);
+    parallel(count, &|i| {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| each(i))) {
+            // A poisoned lock cannot happen (nothing panics while holding it), but the payload is still wanted.
+            first
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(payload);
+        }
+    });
+    let payload = first
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(payload) = payload {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Calls `work(first_row, band)` on bands of whole rows of `out`, each band once, through `parallel` (see
+/// [`run_catching`]).
+#[cfg(all(feature = "parallel", any(target_vendor = "apple", test)))]
+fn claim_bands<F, P>(out: &mut [u8], row_len: usize, threads: usize, work: F, parallel: P)
 where
     F: Fn(usize, &mut [u8]) + Sync,
+    P: FnOnce(usize, &(dyn Fn(usize) + Sync)),
 {
-    let threads = rayon::current_num_threads();
     let per_band = (out.len() / row_len)
         .div_ceil(threads * BANDS_PER_THREAD)
         .max(1);
-    let queue = std::sync::Mutex::new(out.chunks_mut(per_band * row_len).enumerate());
-    let drain = || {
-        loop {
-            // A poisoned lock only means that another band panicked; the iterator inside is still sound.
-            let next = queue
+    // Every band sits in its own slot, taken by the iteration with its number.
+    let bands: Vec<_> = out
+        .chunks_mut(per_band * row_len)
+        .map(|rows| std::sync::Mutex::new(Some(rows)))
+        .collect();
+    run_catching(
+        bands.len(),
+        |band| {
+            let rows = bands[band]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next();
-            let Some((band, rows)) = next else { break };
-            work(band * per_band, rows);
-        }
-    };
-    let drain = &drain;
-    rayon::in_place_scope(|scope| {
-        for _ in 1..threads {
-            scope.spawn(move |_| drain());
-        }
-        drain();
-    });
+                .take();
+            if let Some(rows) = rows {
+                work(band * per_band, rows);
+            }
+        },
+        parallel,
+    );
+}
+
+/// Runs the bands of `out` on Grand Central Dispatch, whose workers the system keeps warm and shares between the
+/// processes (rayon's take tens of microseconds to wake up here).
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+fn dispatch_bands<F>(out: &mut [u8], row_len: usize, threads: usize, work: F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    claim_bands(out, row_len, threads, work, simd::apply);
 }
 
 #[cfg(test)]
@@ -125,18 +164,69 @@ mod tests {
         assert_eq!(effective(1 << 22), 1 << 22);
     }
 
+    /// Fills every row of the band with a value that depends on the number of the row.
+    #[cfg(feature = "parallel")]
+    fn stamp<const N: usize>(first: usize, band: &mut [u8]) {
+        for (k, row) in band.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+            row.fill(((first + k) % 251) as u8 + 1);
+        }
+    }
+
+    /// What [`stamp`] leaves in `rows` rows of `N` bytes.
+    #[cfg(feature = "parallel")]
+    fn stamped<const N: usize>(rows: usize) -> Vec<u8> {
+        (0..rows).flat_map(|r| [(r % 251) as u8 + 1; N]).collect()
+    }
+
+    #[cfg(feature = "parallel")]
+    fn sequential(count: usize, each: &(dyn Fn(usize) + Sync)) {
+        (0..count).for_each(each);
+    }
+
     #[cfg(feature = "parallel")]
     #[test]
     fn every_band_is_claimed_once_whatever_the_picture() {
         for rows in [1, 2, 7, 64, 333] {
             let mut out = vec![0u8; rows * 5];
-            claim_bands(&mut out, 5, |first, band| {
-                for (k, row) in band.as_chunks_mut::<5>().0.iter_mut().enumerate() {
-                    row.fill(((first + k) % 251) as u8 + 1);
-                }
-            });
-            let want: Vec<u8> = (0..rows).flat_map(|r| [(r % 251) as u8 + 1; 5]).collect();
-            assert_eq!(out, want, "{rows} rows");
+            claim_bands(&mut out, 5, 3, stamp::<5>, sequential);
+            assert_eq!(out, stamped::<5>(rows), "{rows} rows");
         }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn the_first_panic_is_raised_again_after_all_calls_ran() {
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        let caught = std::panic::catch_unwind(|| {
+            run_catching(
+                4,
+                |i| {
+                    ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    assert!(!(1..=2).contains(&i), "band {i}");
+                },
+                sequential,
+            );
+        });
+        let payload = caught.expect_err("the panic must propagate");
+        assert_eq!(payload.downcast_ref::<String>().unwrap(), "band 1");
+        assert_eq!(ran.into_inner(), 4);
+    }
+
+    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[test]
+    fn grand_central_dispatch_claims_every_band_once() {
+        let mut out = vec![0u8; 300 * 7];
+        dispatch_bands(&mut out, 7, 4, stamp::<7>);
+        assert_eq!(out, stamped::<7>(300));
+    }
+
+    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[test]
+    #[should_panic(expected = "band failed")]
+    fn a_panic_in_a_dispatched_band_reaches_the_caller() {
+        let mut out = vec![0u8; 64];
+        dispatch_bands(&mut out, 4, 4, |first, _| {
+            assert!(first != 8, "band failed");
+        });
     }
 }
