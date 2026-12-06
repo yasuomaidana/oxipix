@@ -13,6 +13,7 @@
 //!
 //! Both modes share the same entry points; only the bytes differ.
 
+mod cache;
 mod carotene;
 mod generic;
 mod kleidi;

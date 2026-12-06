@@ -6,7 +6,9 @@
 //! The row blends run on vectors (see [`super::simd`]); the functions here are their scalar definition.
 
 use super::for_each_band;
-use super::plan::{Block, Plan, vertical};
+#[cfg(any(test, not(target_arch = "aarch64")))]
+use super::plan::Plan;
+use super::plan::{Block, vertical};
 use super::simd;
 use super::{Picture, RowCache, Size};
 
@@ -75,17 +77,20 @@ pub(crate) fn vertical_blend(
 }
 
 /// For each output row: the two source rows and the weight of the second in units of `1 / unit`.
+///
+/// `unit` is a power of two (4 or 8), so a position splits into row and weight with a shift and a mask, which
+/// a 512-row picture saves a few microseconds over divisions.
 fn upscale_axis(source: usize, target: usize, unit: u32) -> Vec<(usize, usize, u32)> {
-    let (unit, factor) = (i64::from(unit), i64::from(unit) / 2);
+    let (shift, factor) = (unit.trailing_zeros(), i64::from(unit) / 2);
     let last = source as i64 - 1;
     (0..target as i64)
         .map(|i| {
-            let p = (2 * i + 1 - factor).clamp(0, last * unit);
-            let first = p / unit;
+            let p = (2 * i + 1 - factor).clamp(0, last << shift) as u64;
+            let first = (p >> shift) as usize;
             (
-                first as usize,
-                (first + 1).min(last) as usize,
-                (p % unit) as u32,
+                first,
+                (first + 1).min(last as usize),
+                (p as u32) & (unit - 1),
             )
         })
         .collect()
@@ -157,7 +162,7 @@ pub(crate) fn blend_scalar(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
 pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
     let row_len = target.width * source.channels;
     let stride = source.size.width * source.channels;
-    let plan = Plan::new(source.channels, source.size.width, target.width);
+    let plan = super::cache::plan(source.channels, source.size.width, target.width);
     let rows = vertical(source.size.height, target.height);
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<u8>::new(row_len);
