@@ -397,6 +397,73 @@ fn horizontal_rgba_avx2(line: &[u8], columns: &Columns, out: &mut [i16]) {
     generic::horizontal_scalar(line, columns, 4 * groups, 4, out);
 }
 
+dispatch!(
+    /// [`super::horizontal_double`].
+    horizontal_double, horizontal_double_avx2, horizontal_double_scalar, (line: &[u8], channels: usize, out: &mut [i16])
+);
+
+/// [`horizontal_double_avx2`] on CPUs without AVX2.
+fn horizontal_double_scalar(line: &[u8], channels: usize, out: &mut [i16]) {
+    generic::double_scalar(line, channels, 0..line.len() / channels, out);
+}
+
+/// Two source pixels per step, one in each 128-bit lane: the 16 bytes at the pixel before it hold that pixel
+/// and its two neighbours, `shuffle` pairs them as `left mid` for the first destination pixel and `mid right`
+/// for the second, and `maddubs` weighs the pairs with 32 and 96. The first and the last pixels (and the
+/// leftovers) are left to the scalar code.
+#[target_feature(enable = "avx2")]
+fn horizontal_double_avx2(line: &[u8], channels: usize, out: &mut [i16]) {
+    let width = line.len() / channels;
+    let (shuffle, weights) = if channels == 3 {
+        (
+            _mm256_setr_epi8(
+                0, 3, 1, 4, 2, 5, 3, 6, 4, 7, 5, 8, -1, -1, -1, -1, 0, 3, 1, 4, 2, 5, 3, 6, 4, 7, 5,
+                8, -1, -1, -1, -1,
+            ),
+            _mm256_setr_epi8(
+                32, 96, 32, 96, 32, 96, 96, 32, 96, 32, 96, 32, 0, 0, 0, 0, 32, 96, 32, 96, 32, 96,
+                96, 32, 96, 32, 96, 32, 0, 0, 0, 0,
+            ),
+        )
+    } else {
+        (
+            _mm256_setr_epi8(
+                0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 5, 9, 6, 10, 7, 11, 0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 5, 9,
+                6, 10, 7, 11,
+            ),
+            _mm256_setr_epi8(
+                32, 96, 32, 96, 32, 96, 32, 96, 96, 32, 96, 32, 96, 32, 96, 32, 32, 96, 32, 96, 32,
+                96, 32, 96, 96, 32, 96, 32, 96, 32, 96, 32,
+            ),
+        )
+    };
+    // The pixel `p` of a step is the first of its pair: the loads of 16 bytes start at the pixel before it and
+    // at itself, and the stores of 8 values (the destination pixels of `p` and then `p + 1`) must fit.
+    let stores = ((2 * channels * width).saturating_sub(8) / (2 * channels)).saturating_sub(1);
+    let loads = (channels * width).saturating_sub(16) / channels;
+    let pairs = (stores.min(loads) + 1) / 2;
+    generic::double_scalar(line, channels, 0..width.min(1), out);
+    for g in 0..pairs {
+        let p = 1 + 2 * g;
+        // SAFETY: `p <= loads` puts the 16 bytes read from the second pixel of the pair inside `line` (the
+        // first read starts earlier), and `p <= stores` puts the two stores of 16 bytes, at `2 * channels * p`
+        // and `2 * channels * (p + 1)` values, inside `out`.
+        unsafe {
+            let low = _mm_loadu_si128(line.as_ptr().add((p - 1) * channels).cast());
+            let high = _mm_loadu_si128(line.as_ptr().add(p * channels).cast());
+            let both = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high);
+            let sums = _mm256_maddubs_epi16(_mm256_shuffle_epi8(both, shuffle), weights);
+            let at = out.as_mut_ptr().add(2 * channels * p);
+            _mm_storeu_si128(at.cast(), _mm256_castsi256_si128(sums));
+            _mm_storeu_si128(
+                at.add(2 * channels).cast(),
+                _mm256_extracti128_si256::<1>(sums),
+            );
+        }
+    }
+    generic::double_scalar(line, channels, 1 + 2 * pairs..width, out);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

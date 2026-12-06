@@ -5,6 +5,7 @@
 //! passes work on 16-bit values.
 
 use super::for_each_band;
+use std::ops::Range;
 use super::simd;
 use super::{Picture, RowCache, Size};
 
@@ -87,6 +88,8 @@ pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
     let (channels, row_len) = (source.channels, target.width * source.channels);
     let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
+    // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
+    let doubling = target.width == 2 * source.size.width && channels > 2;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
         for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
@@ -94,7 +97,11 @@ pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
             let at = |r: i32| r.clamp(0, last) as usize;
             let fill = |index: usize, buffer: &mut [i16]| {
                 let line = &source.data[index * stride..][..stride];
-                simd::horizontal(line, &columns, channels, buffer);
+                if doubling {
+                    simd::horizontal_double(line, channels, buffer);
+                } else {
+                    simd::horizontal(line, &columns, channels, buffer);
+                }
             };
             let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
             simd::blend_generic(top, bottom, (tap.first, tap.second), row);
@@ -133,6 +140,23 @@ fn horizontal_from<const C: usize>(line: &[u8], columns: &Columns, from: usize, 
         for c in 0..C {
             let sum = i32::from(left[c]) * first as i32 + i32::from(right[c]) * second as i32;
             o[c] = (sum >> 4) as i16;
+        }
+    }
+}
+
+/// The scalar definition of [`simd::horizontal_double`]: the source pixels `pixels` of a row doubled in width.
+///
+/// Destination pixels `2 * p` and `2 * p + 1` sit a quarter pixel left and right of source pixel `p`, so
+/// their weights are always 512 and 1536 (of 2048): `(512 * a + 1536 * b) >> 4` is `32 * a + 96 * b`, with the
+/// edge pixels repeated.
+pub(crate) fn double_scalar(line: &[u8], channels: usize, pixels: Range<usize>, out: &mut [i16]) {
+    let last = line.len() / channels - 1;
+    for p in pixels {
+        for c in 0..channels {
+            let at = |q: usize| i16::from(line[q.min(last) * channels + c]);
+            let (left, mid, right) = (at(p.saturating_sub(1)), at(p), at(p + 1));
+            out[2 * p * channels + c] = 32 * left + 96 * mid;
+            out[(2 * p + 1) * channels + c] = 96 * mid + 32 * right;
         }
     }
 }
@@ -211,6 +235,30 @@ mod tests {
                 assert_eq!(fast, slow, "{channels} channels {width} -> {target}");
             }
         }
+    }
+
+    #[test]
+    fn the_doubling_resampling_matches_the_generic_one() {
+        for channels in 3..=4usize {
+            for width in (1..70).chain([97, 640, 1921]) {
+                let target = 2 * width;
+                let columns = Columns::new(&taps(width, target, true), width);
+                let line = crate::testing::noise((width * channels) as u32, 1, 5).into_raw();
+                let (mut fast, mut slow) = (vec![9; target * channels], vec![7; target * channels]);
+                simd::horizontal_double(&line, channels, &mut fast);
+                horizontal_scalar(&line, &columns, 0, channels, &mut slow);
+                assert_eq!(fast, slow, "{channels} channels width {width}");
+                let mut plain = vec![5; target * channels];
+                double_scalar(&line, channels, 0..width, &mut plain);
+                assert_eq!(plain, slow, "{channels} channels width {width}");
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "three or four channels")]
+    fn doubling_refuses_other_channel_counts() {
+        simd::horizontal_double(&[0; 4], 2, &mut [0; 8]);
     }
 
     #[test]
