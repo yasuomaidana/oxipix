@@ -4,9 +4,9 @@
 //! The horizontal pass stores `h >> 4` (the vertical blend only reads that), which fits in 16 bits, so both
 //! passes work on 16-bit values.
 
+use super::for_each_band;
 use super::simd;
 use super::{Picture, RowCache, Size};
-use crate::rows::for_each_band;
 
 /// Weight resolution: 1 << 11 is one.
 const SCALE: f32 = 2048.0;
@@ -44,23 +44,56 @@ pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
         .collect()
 }
 
-/// Resizes `source` into `out` with OpenCV's generic code.
-pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
-    let run: fn(Picture, &mut [u8], Size) = match source.channels {
-        1 => run::<1>,
-        2 => run::<2>,
-        3 => run::<3>,
-        _ => run::<4>,
-    };
-    run(source, out, target);
+/// The columns of a resize as parallel arrays, the layout the vector code reads.
+pub(crate) struct Columns {
+    /// The left source pixel of each destination pixel.
+    pub(crate) index: Vec<u32>,
+    /// The right source pixel (the left one plus one, kept inside the picture).
+    pub(crate) right: Vec<u32>,
+    /// The two weights packed as `first | second << 16` (each at most 2048).
+    pub(crate) pair: Vec<u32>,
 }
 
-fn run<const C: usize>(source: Picture, out: &mut [u8], target: Size) {
-    let columns = taps(source.size.width, target.width, true);
+impl Columns {
+    /// The columns of `taps` (made with `edge`) over a source row of `width` pixels.
+    pub(crate) fn new(taps: &[Tap], width: usize) -> Self {
+        let last = width as u32 - 1;
+        Self {
+            index: taps.iter().map(|t| t.index as u32).collect(),
+            right: taps
+                .iter()
+                .map(|t| (t.index as u32 + 1).min(last))
+                .collect(),
+            pair: taps
+                .iter()
+                .map(|t| t.first as u32 | (t.second as u32) << 16)
+                .collect(),
+        }
+    }
+
+    /// The left pixels, right pixels and packed weights of destination pixels `2 * i` and `2 * i + 1`.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn two(&self, i: usize) -> ([u32; 2], [u32; 2], [u32; 2]) {
+        let at = |column: &[u32]| [column[2 * i], column[2 * i + 1]];
+        (at(&self.index), at(&self.right), at(&self.pair))
+    }
+
+    /// Source pixels needed by the vector code: one past the rightmost one read.
+    pub(crate) fn reach(&self) -> usize {
+        self.right.last().map_or(0, |r| *r as usize + 1)
+    }
+}
+
+/// Resizes `source` into `out` with OpenCV's generic code.
+pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
+    let columns = Columns::new(
+        &taps(source.size.width, target.width, true),
+        source.size.width,
+    );
     let rows = taps(source.size.height, target.height, false);
-    let stride = source.size.width * C;
+    let (channels, row_len) = (source.channels, target.width * source.channels);
+    let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
-    let row_len = target.width * C;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
         for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
@@ -68,7 +101,7 @@ fn run<const C: usize>(source: Picture, out: &mut [u8], target: Size) {
             let at = |r: i32| r.clamp(0, last) as usize;
             let fill = |index: usize, buffer: &mut [i16]| {
                 let line = &source.data[index * stride..][..stride];
-                horizontal::<C>(line, &columns, buffer);
+                simd::horizontal(line, &columns, channels, buffer);
             };
             let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
             simd::blend_generic(top, bottom, (tap.first, tap.second), row);
@@ -76,16 +109,37 @@ fn run<const C: usize>(source: Picture, out: &mut [u8], target: Size) {
     });
 }
 
-/// One source row resampled to `columns.len()` pixels: `(left * w0 + right * w1) >> 4`.
-fn horizontal<const C: usize>(line: &[u8], columns: &[Tap], out: &mut [i16]) {
+/// The scalar definition of [`simd::horizontal`]: one source row resampled to `columns.len()` pixels,
+/// `(left * w0 + right * w1) >> 4` per channel, from destination pixel `from` on.
+pub(crate) fn horizontal_scalar(
+    line: &[u8],
+    columns: &Columns,
+    from: usize,
+    channels: usize,
+    out: &mut [i16],
+) {
+    type Resample = fn(&[u8], &Columns, usize, &mut [i16]);
+    const BY_CHANNELS: [Resample; 4] = [
+        horizontal_from::<1>,
+        horizontal_from::<2>,
+        horizontal_from::<3>,
+        horizontal_from::<4>,
+    ];
+    BY_CHANNELS[channels.clamp(1, 4) - 1](line, columns, from, out);
+}
+
+fn horizontal_from<const C: usize>(line: &[u8], columns: &Columns, from: usize, out: &mut [i16]) {
     let pixels = line.as_chunks::<C>().0;
-    let last = pixels.len() - 1;
-    for (o, tap) in out.as_chunks_mut::<C>().0.iter_mut().zip(columns) {
-        let left = pixels[tap.index as usize];
-        let right = pixels[(tap.index as usize + 1).min(last)];
+    let outs = out.as_chunks_mut::<C>().0;
+    for (i, o) in outs.iter_mut().enumerate().skip(from) {
+        let (left, right) = (
+            pixels[columns.index[i] as usize],
+            pixels[columns.right[i] as usize],
+        );
+        let (first, second) = (columns.pair[i] & 0xFFFF, columns.pair[i] >> 16);
         for c in 0..C {
-            o[c] =
-                ((i32::from(left[c]) * tap.first + i32::from(right[c]) * tap.second) >> 4) as i16;
+            let sum = i32::from(left[c]) * first as i32 + i32::from(right[c]) * second as i32;
+            o[c] = (sum >> 4) as i16;
         }
     }
 }
@@ -142,6 +196,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_vector_resampling_matches_the_scalar_one() {
+        for channels in 1..=4usize {
+            for (width, target) in [
+                (1, 1),
+                (2, 5),
+                (9, 4),
+                (33, 29),
+                (200, 167),
+                (640, 533),
+                (97, 300),
+            ] {
+                let columns = Columns::new(&taps(width, target, true), width);
+                let line = crate::testing::noise((width * channels) as u32, 1, 3).into_raw();
+                let (mut fast, mut slow) = (vec![0; target * channels], vec![7; target * channels]);
+                simd::horizontal(&line, &columns, channels, &mut fast);
+                horizontal_scalar(&line, &columns, 0, channels, &mut slow);
+                assert_eq!(fast, slow, "{channels} channels {width} -> {target}");
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "does not fit")]
+    fn a_short_row_is_refused() {
+        let columns = Columns::new(&taps(8, 8, true), 8);
+        simd::horizontal(&[0; 7], &columns, 1, &mut [0; 8]);
     }
 
     #[test]

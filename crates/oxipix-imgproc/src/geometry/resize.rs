@@ -19,8 +19,43 @@ mod kleidi;
 mod plan;
 mod simd;
 
-use crate::rows::for_each_band;
 use image::{ImageBuffer, Pixel};
+
+/// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
+/// microseconds for a megapixel), so waking the pool only pays from about a million elements.
+const PARALLEL_MIN_ELEMENTS: usize = 1 << 20;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only override of [`PARALLEL_MIN_ELEMENTS`] for the calling thread.
+    static FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(PARALLEL_MIN_ELEMENTS) };
+}
+
+/// Runs `f` with the resize kernels leaving the choice of threads to [`crate::rows`] (tests only).
+#[cfg(test)]
+pub(crate) fn without_floor<R>(f: impl FnOnce() -> R) -> R {
+    FLOOR.set(0);
+    let result = f();
+    FLOOR.set(PARALLEL_MIN_ELEMENTS);
+    result
+}
+
+/// [`crate::rows::for_each_band`] for the resize kernels, which stay on the calling thread below
+/// [`PARALLEL_MIN_ELEMENTS`] (the generic threshold of the rows is lower).
+pub(crate) fn for_each_band<F>(out: &mut [u8], row_len: usize, work: F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    #[cfg(test)]
+    let floor = FLOOR.get();
+    #[cfg(not(test))]
+    let floor = PARALLEL_MIN_ELEMENTS;
+    if out.len() < floor {
+        work(0, out);
+    } else {
+        crate::rows::for_each_band(out, row_len, work);
+    }
+}
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
 ///
@@ -68,9 +103,11 @@ pub fn resize<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let mut out = ImageBuffer::new(width, height);
-    resize_into(image, &mut out, compat);
-    out
+    let (source, target) = checked(image, (width, height));
+    let data = simd::filled(target.width * target.height * source.channels, |out| {
+        resize_raw(source, out, target, compat);
+    });
+    ImageBuffer::from_raw(width, height, data).expect("the buffer holds width * height pixels")
 }
 
 /// [`resize`] into every pixel of an existing picture, whose size is the destination size; reusing `out`
@@ -98,13 +135,22 @@ pub fn resize_into<P>(
 ) where
     P: Pixel<Subpixel = u8>,
 {
+    let (source, target) = checked(image, (out.width(), out.height()));
+    resize_raw(source, out, target, compat);
+}
+
+/// The source picture and the destination size, after the checks of the entry points.
+fn checked<P: Pixel<Subpixel = u8>>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    (width, height): (u32, u32),
+) -> (Picture<'_>, Size) {
     let source = Size {
         width: image.width() as usize,
         height: image.height() as usize,
     };
     let target = Size {
-        width: out.width() as usize,
-        height: out.height() as usize,
+        width: width as usize,
+        height: height as usize,
     };
     assert!(
         source.width > 0 && source.height > 0 && target.width > 0 && target.height > 0,
@@ -115,16 +161,12 @@ pub fn resize_into<P>(
         (1..=4).contains(&channels),
         "resize takes pictures of 1 to 4 channels"
     );
-    resize_raw(
-        Picture {
-            data: image,
-            size: source,
-            channels,
-        },
-        out,
-        target,
-        compat,
-    );
+    let picture = Picture {
+        data: image,
+        size: source,
+        channels,
+    };
+    (picture, target)
 }
 
 /// Width and height in pixels.
@@ -326,6 +368,22 @@ mod tests {
     }
 
     #[test]
+    fn the_vector_average_matches_the_scalar_one() {
+        for channels in 1..=4usize {
+            for pixels in (0..90).chain([333]) {
+                let noise = |seed: u32| {
+                    crate::testing::noise((pixels * 2 * channels) as u32, 1, seed).into_raw()
+                };
+                let (top, bottom) = (noise(1), noise(2));
+                let (mut fast, mut slow) = (vec![0; pixels * channels], vec![1; pixels * channels]);
+                simd::average_rows(&top, &bottom, channels, &mut fast);
+                average_scalar(&top, &bottom, channels, &mut slow);
+                assert_eq!(fast, slow, "{channels} channels {pixels} pixels");
+            }
+        }
+    }
+
+    #[test]
     fn uniform_pictures_stay_uniform_on_every_route() {
         let sizes = [
             (31, 29, 11, 17),
@@ -376,6 +434,17 @@ mod tests {
                 .0,
             [5, 6, 7, 8]
         );
+    }
+
+    #[test]
+    fn resizing_into_a_picture_gives_the_same_bytes_as_a_new_one() {
+        let image =
+            image::RgbImage::from_fn(13, 9, |x, y| image::Rgb([x as u8 * 9, y as u8 * 7, 40]));
+        for compat in [ResizeCompat::Portable, ResizeCompat::KleidiCv] {
+            let mut out = image::RgbImage::new(7, 5);
+            resize_into(&image, &mut out, compat);
+            assert_eq!(out, resize(&image, 7, 5, compat));
+        }
     }
 
     #[test]

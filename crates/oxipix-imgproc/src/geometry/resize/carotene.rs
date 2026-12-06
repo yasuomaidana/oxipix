@@ -1,8 +1,8 @@
 //! The Carotene bilinear kernels of OpenCV 5.1 for 1- and 4-channel pictures: `f32` positions computed with
 //! fused multiply-adds, a vertical blend to 8 bits first and a horizontal one second, both with 7-bit weights.
 
+use super::for_each_band;
 use super::{Picture, Size};
-use crate::rows::for_each_band;
 
 /// Whether the Carotene kernel takes a resize that KleidiCV declined.
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {

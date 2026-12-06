@@ -1,11 +1,13 @@
 //! Vector code of the bilinear resize kernels, behind safe functions.
 //!
 //! Every function has a scalar definition (in [`super::kleidi`] and [`super`]) that the vector versions must
-//! equal byte for byte; the tests check it on many inputs. NEON is baseline on aarch64; on x86_64 the same safe
-//! loops are compiled for AVX2 and picked at run time; other targets run the scalar code.
+//! equal byte for byte; the tests check it on many inputs. NEON is baseline on aarch64; on x86_64 the Kleidi
+//! kernels are safe loops compiled for AVX2, the generic and half kernels use SSE2 and AVX2 intrinsics, all
+//! picked at run time; other targets run the scalar code.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use super::generic::Columns;
 use super::plan::Plan;
 
 #[cfg(target_arch = "aarch64")]
@@ -20,7 +22,7 @@ use x86 as arch;
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod fallback {
-    use super::Plan;
+    use super::{Columns, Plan};
     use crate::geometry::resize::average_scalar;
     use crate::geometry::resize::generic;
     use crate::geometry::resize::kleidi::{blend_scalar, gather_scalar, upscale_columns_scalar};
@@ -39,6 +41,10 @@ mod fallback {
     }
     pub(crate) fn blend_generic(top: &[i16], bottom: &[i16], weights: (i32, i32), out: &mut [u8]) {
         generic::blend_scalar(top, bottom, weights, out);
+    }
+    pub(crate) use super::upscale_row_two_pass as upscale_row;
+    pub(crate) fn horizontal(line: &[u8], columns: &Columns, channels: usize, out: &mut [i16]) {
+        generic::horizontal_scalar(line, columns, 0, channels, out);
     }
 }
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -65,8 +71,87 @@ pub(crate) fn upscale_columns(v: &[u16], factor: usize, out: &mut [u8]) {
     arch::upscale_columns(v, factor, out);
 }
 
+/// One output row of an exact enlargement by `factor` from the source rows `top` and `bottom`: their vertical
+/// blend with `weights` (into `scratch`, `top.len()` values, unless the vector code does without) and then
+/// [`upscale_columns`].
+pub(crate) fn upscale_row(
+    top: &[u8],
+    bottom: &[u8],
+    weights: (u16, u16),
+    factor: usize,
+    scratch: &mut [u16],
+    out: &mut [u8],
+) {
+    arch::upscale_row(top, bottom, weights, factor, scratch, out);
+}
+
+/// [`upscale_row`] in two passes: the row of vertical blends, then its columns.
+pub(crate) fn upscale_row_two_pass(
+    top: &[u8],
+    bottom: &[u8],
+    weights: (u16, u16),
+    factor: usize,
+    scratch: &mut [u16],
+    out: &mut [u8],
+) {
+    super::kleidi::vertical_blend((top, bottom), weights, 0..top.len(), scratch);
+    upscale_columns(scratch, factor, out);
+}
+
 /// One row of the generic resize: `(((b0 * top) >> 16) + ((b1 * bottom) >> 16) + 2) >> 2` saturated to 8 bits,
 /// on the horizontally resampled rows `top` and `bottom` (values already shifted right by 4).
 pub(crate) fn blend_generic(top: &[i16], bottom: &[i16], weights: (i32, i32), out: &mut [u8]) {
     arch::blend_generic(top, bottom, weights, out);
+}
+
+/// One source row of the generic resize resampled to the destination columns: `(left * w0 + right * w1) >> 4`
+/// per channel into `out` (`columns.index.len() * channels` values).
+///
+/// # Panics
+///
+/// If `line` is too short for the columns or `out` too short for the destination row.
+pub(crate) fn horizontal(line: &[u8], columns: &Columns, channels: usize, out: &mut [i16]) {
+    // The vector code reads and writes without further checks within these extents.
+    assert!(
+        line.len() >= columns.reach() * channels && out.len() >= columns.index.len() * channels,
+        "the row does not fit the columns"
+    );
+    arch::horizontal(
+        line,
+        columns,
+        channels,
+        &mut out[..columns.index.len() * channels],
+    );
+}
+
+/// A vector of `len` bytes that `fill` writes completely, without zeroing the allocation first.
+///
+/// Every kernel of the resize writes each byte of its output exactly once and never reads it, so the zero
+/// fill of a new picture is wasted work (one pass over the output, which is as slow as the kernel for the
+/// cheap ones).
+pub(crate) fn filled(len: usize, fill: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut data = Vec::<u8>::with_capacity(len);
+    let spare = &mut data.spare_capacity_mut()[..len];
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`; `fill` only stores to the slice (the kernels never
+    // read their output), and writes all `len` bytes before `set_len` below makes them visible.
+    fill(unsafe { &mut *(std::ptr::from_mut(spare) as *mut [u8]) });
+    // SAFETY: `fill` returned, so all `len` bytes are initialised (a panic in `fill` unwinds past this line
+    // and drops the empty vector).
+    unsafe { data.set_len(len) };
+    data
+}
+
+/// The blocks of two source rows and the output row they make, `I` source values and `O` output values at
+/// a time (the leftover values are not visited).
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(super) fn blocks<'a, T, const I: usize, const O: usize>(
+    (top, bottom): (&'a [T], &'a [T]),
+    out: &'a mut [u8],
+) -> impl Iterator<Item = (&'a mut [u8; O], &'a [T; I], &'a [T; I])> {
+    out.as_chunks_mut::<O>()
+        .0
+        .iter_mut()
+        .zip(top.as_chunks::<I>().0)
+        .zip(bottom.as_chunks::<I>().0)
+        .map(|((o, t), b)| (o, t, b))
 }
