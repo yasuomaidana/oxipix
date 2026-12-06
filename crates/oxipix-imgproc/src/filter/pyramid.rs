@@ -10,7 +10,7 @@
 //! vertical pass and the horizontal pass of one and four channels do. The results equal the scalar code's.
 
 use super::simd::pyramid as simd;
-use crate::rows::for_each_band_from;
+use crate::bands::for_each_band;
 use image::{ImageBuffer, Pixel};
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
@@ -30,14 +30,20 @@ where
     let (width, height) = (w as usize, h as usize);
     let (out_w, out_h) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
     let raw = &image.as_raw()[..width * channels * height];
-    let mut out = vec![0u8; out_w * channels * out_h];
-    halve(raw, (width, height), P::CHANNEL_COUNT, &mut out);
+    let out = simd::filled(out_w * channels * out_h, |out| {
+        halve(raw, (width, height), P::CHANNEL_COUNT, out);
+    });
     ImageBuffer::from_raw(out_w as u32, out_h as u32, out).expect("out_w * out_h * channels bytes")
 }
 
 /// Output elements from which the bands run in parallel: the kernel is fast, so pictures far smaller than the
-/// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture).
-const PARALLEL_MIN: usize = 1 << 15;
+/// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture). On x86-64 the
+/// AVX2 kernel finishes a gray 128 x 128 output in less time than the pool needs to wake up.
+const PARALLEL_MIN: usize = if cfg!(target_arch = "aarch64") {
+    1 << 14
+} else {
+    1 << 15
+};
 
 /// Pixels of room after the right border of the row of vertical sums.
 const SPARE: usize = 32;
@@ -83,7 +89,7 @@ fn filter<const C: usize>(
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
-    for_each_band_from(PARALLEL_MIN, out, out_row, |first, band| {
+    for_each_band(PARALLEL_MIN, out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];

@@ -4,6 +4,22 @@
 //! from the odd pixels. NEON's structure loads do the former, `uzp` the latter. A four-channel pixel of
 //! sums is 64 bits, so there a 64-bit `zip` separates even from odd pixels and keeps the channels together.
 
+/// A vector of `len` bytes that `fill` writes completely, without zeroing the allocation first.
+///
+/// The filter writes each byte of its output exactly once and never reads it, so the zero fill of a new
+/// picture would be a whole extra pass over memory (a tenth of the time of the fast kernels).
+pub(in crate::filter) fn filled(len: usize, fill: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut data = Vec::<u8>::with_capacity(len);
+    let spare = &mut data.spare_capacity_mut()[..len];
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`; `fill` only stores to the slice (the filter never
+    // reads its output) and writes all `len` bytes before `set_len` below makes them visible.
+    fill(unsafe { &mut *(std::ptr::from_mut(spare) as *mut [u8]) });
+    // SAFETY: `fill` returned, so all `len` bytes are initialised (a panic in `fill` unwinds past this line
+    // and drops the empty vector).
+    unsafe { data.set_len(len) };
+    data
+}
+
 /// Writes a prefix of the output pixels of one row and returns how many; the caller computes the others.
 ///
 /// Output pixel `x` is `[1 4 6 4 1]` over pixels `2x..2x + 5` of `sums` (one lane per channel), plus 128,
