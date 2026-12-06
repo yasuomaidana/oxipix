@@ -1,0 +1,65 @@
+# Throwaway: times pyr_down, pyr_up and FAST against OpenCV on hosted runners. Lives on a bench/ branch only.
+name: gate-bench
+permissions:
+  contents: read
+on:
+  push:
+    branches: ["bench/**"]
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04, compat: portable }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, compat: kleidi }
+          - { name: macos-arm64, os: macos-latest, compat: kleidi }
+    steps:
+      - uses: actions/checkout@v4
+      - name: OpenCV from Homebrew
+        if: runner.os == 'macOS'
+        run: brew install opencv pkg-config
+      - name: Cached OpenCV 5.1.0
+        if: runner.os == 'Linux'
+        id: cvcache
+        uses: actions/cache@v4
+        with:
+          path: ~/cv
+          key: opencv-5.1.0-${{ matrix.name }}-v1
+      - name: OpenCV 5.1.0 from source
+        if: runner.os == 'Linux' && steps.cvcache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch 5.1.0 https://github.com/opencv/opencv "$RUNNER_TEMP/opencv"
+          cmake -S "$RUNNER_TEMP/opencv" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/cv" -DBUILD_LIST=core,imgproc,features -DOPENCV_GENERATE_PKGCONFIG=ON \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=ON
+          cmake --build "$RUNNER_TEMP/build" -j "$(nproc)" --target install > /dev/null
+      - name: Point at OpenCV
+        if: runner.os == 'Linux'
+        run: |
+          echo "PKG_CONFIG_PATH=$HOME/cv/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/cv/lib" >> "$GITHUB_ENV"
+      - name: Build both sides
+        run: |
+          pc=$(pkg-config --exists opencv5 && echo opencv5 || echo opencv4)
+          echo "OpenCV $(pkg-config --modversion $pc)"
+          c++ -O3 -std=c++17 gate/cv.cpp $(pkg-config --cflags --libs $pc) -o "$RUNNER_TEMP/cvbench"
+          cargo build -q --release --manifest-path gate/Cargo.toml
+          cp gate/target/release/gate "$RUNNER_TEMP/gate-st"
+          cargo build -q --release --manifest-path gate/Cargo.toml --features parallel
+          cp gate/target/release/gate "$RUNNER_TEMP/gate-mt"
+      - name: Time
+        env:
+          COMPAT: ${{ matrix.compat }}
+        run: |
+          { echo "## ${{ matrix.name }}"; getconf _NPROCESSORS_ONLN | sed 's/^/CPUs: /'; echo; } | tee result.md
+          python3 gate/run.py "$RUNNER_TEMP/cvbench" "$RUNNER_TEMP/gate-st" "$RUNNER_TEMP/gate-mt" | tee -a result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gate-${{ matrix.name }}
+          path: result.md
