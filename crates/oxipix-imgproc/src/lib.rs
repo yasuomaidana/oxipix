@@ -35,4 +35,4 @@ pub mod geometry;
 pub use color::{arith, clahe, equalize, hash, quality, threshold};
 pub use detect::{canny, components, contours, features, hough, template};
 pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid, sharpen};
-pub use geometry::{distance, phase, undistort, warp};
+pub use geometry::{distance, phase, resize, undistort, warp};
