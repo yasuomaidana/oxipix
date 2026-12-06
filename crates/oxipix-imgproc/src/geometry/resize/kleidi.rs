@@ -6,7 +6,9 @@
 //! The row blends run on vectors (see [`super::simd`]); the functions here are their scalar definition.
 
 use super::for_each_band;
-use super::plan::{Block, Plan, vertical};
+#[cfg(any(test, not(target_arch = "aarch64")))]
+use super::plan::Plan;
+use super::plan::{Block, vertical};
 use super::simd;
 use super::{Picture, RowCache, Size};
 
@@ -157,7 +159,7 @@ pub(crate) fn blend_scalar(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
 pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
     let row_len = target.width * source.channels;
     let stride = source.size.width * source.channels;
-    let plan = Plan::new(source.channels, source.size.width, target.width);
+    let plan = super::cache::plan(source.channels, source.size.width, target.width);
     let rows = vertical(source.size.height, target.height);
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<u8>::new(row_len);
