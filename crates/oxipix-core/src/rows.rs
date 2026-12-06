@@ -99,6 +99,16 @@ where
     work(0, out);
 }
 
+/// scratch
+pub fn coarse<T: Send, F: Fn(usize, &mut [T]) + Sync>(min: usize, n: usize, out: &mut [T], row_len: usize, work: F) {
+    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = *T.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let n = if n == 0 { threads } else { n };
+    let rows = out.len() / row_len.max(1);
+    let k = if out.len() >= (1 << 20) { 1 } else { rows.div_ceil(n).max(1) };
+    for_each_band_from(min, out, row_len * k, |first, band| work(first * k, band));
+}
+
 /// Calls `work` on bands of consecutive rows that together cover `rows`, and returns the results in row order.
 ///
 /// For kernels whose output length is not known in advance (point lists). With the `parallel` feature and at

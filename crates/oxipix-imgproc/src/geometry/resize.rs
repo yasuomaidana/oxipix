@@ -46,12 +46,12 @@ pub(crate) fn for_each_band<F>(out: &mut [u8], row_len: usize, work: F)
 where
     F: Fn(usize, &mut [u8]) + Sync,
 {
-    #[cfg(test)]
-    let floor = FLOOR.get();
-    #[cfg(not(test))]
-    static PM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let floor = *PM.get_or_init(|| std::env::var("OXI_RZMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(PARALLEL_MIN_ELEMENTS));
-    crate::rows::for_each_band_from(floor, out, row_len, work);
+    static PM: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    let (floor, n) = *PM.get_or_init(|| {
+        let g = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        (g("OXI_RZMIN", 32768), g("OXI_BN", 0))
+    });
+    crate::rows::coarse(floor, n, out, row_len, work);
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.

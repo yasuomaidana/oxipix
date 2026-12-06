@@ -33,8 +33,9 @@ where
     let (width, height) = (w as usize, h as usize);
     let (out_w, out_h) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
     let raw = &image.as_raw()[..width * channels * height];
-    let mut out = vec![0u8; out_w * channels * out_h];
-    halve(raw, (width, height), P::CHANNEL_COUNT, &mut out);
+    let out = simd::filled(out_w * channels * out_h, |out| {
+        halve(raw, (width, height), P::CHANNEL_COUNT, out);
+    });
     ImageBuffer::from_raw(out_w as u32, out_h as u32, out).expect("out_w * out_h * channels bytes")
 }
 
@@ -87,8 +88,9 @@ fn filter<const C: usize>(
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
     static PM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let bn = std::env::var("OXI_BN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let pm = *PM.get_or_init(|| std::env::var("OXI_PYMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(PARALLEL_MIN));
-    for_each_band_from(pm, out, out_row, |first, band| {
+    crate::rows::coarse(pm, bn, out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];
