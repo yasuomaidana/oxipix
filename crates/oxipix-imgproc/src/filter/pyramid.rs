@@ -1,3 +1,5 @@
+//! Image pyramids: [`pyr_down`] and [`pyr_up`].
+//!
 //! `pyrDown`: smooth with the 1-4-6-4-1 binomial kernel and keep every second row and column.
 //!
 //! The results are bit-exact with `cv::pyrDown` and its default arguments: pixels outside the picture mirror
@@ -9,6 +11,7 @@
 //! which still fits). On aarch64 the horizontal pass uses NEON; on x86-64 with AVX2 (detected at run time) the
 //! vertical pass and the horizontal pass of one and four channels do. The results equal the scalar code's.
 
+pub use super::pyramid_up::{pyr_up, pyr_up_into};
 use super::simd::pyramid as simd;
 use crate::rows::for_each_band_from;
 use image::{ImageBuffer, Pixel};
@@ -136,6 +139,14 @@ fn horizontal<const C: usize>(sums: &[u16], out: &mut [u8]) {
     }
 }
 
+/// The input of the golden values of both pyramid tests: byte `i` is `(37 i^2 + 11 i + 5) mod 256`.
+#[cfg(test)]
+pub(super) fn golden_input<P: Pixel<Subpixel = u8>>(w: u32, h: u32) -> ImageBuffer<P, Vec<u8>> {
+    let len = w as usize * h as usize * usize::from(P::CHANNEL_COUNT);
+    let data = (0..len).map(|i| ((i * i * 37 + i * 11 + 5) % 256) as u8);
+    ImageBuffer::from_raw(w, h, data.collect()).expect("the exact length")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,13 +194,6 @@ mod tests {
             // Halves round up, as in OpenCV's `(sum + 128) >> 8`.
             assert_eq!(f64::from(p.0[0]), (want + 0.5).floor(), "({x},{y})");
         }
-    }
-
-    /// The input of the golden values: byte `i` is `(37 i^2 + 11 i + 5) mod 256`.
-    fn golden_input<P: Pixel<Subpixel = u8>>(w: u32, h: u32) -> ImageBuffer<P, Vec<u8>> {
-        let len = w as usize * h as usize * usize::from(P::CHANNEL_COUNT);
-        let data = (0..len).map(|i| ((i * i * 37 + i * 11 + 5) % 256) as u8);
-        ImageBuffer::from_raw(w, h, data.collect()).expect("the exact length")
     }
 
     /// Outputs of `cv::pyrDown` from OpenCV 5.1.0 on [`golden_input`].
