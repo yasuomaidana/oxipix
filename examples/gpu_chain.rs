@@ -10,21 +10,10 @@
 //! prints the load average, and numbers taken above about 10 should not be trusted.
 
 use image::{Rgba, RgbaImage};
-use oxipix::gpu::{ChainOp, GpuContext, GpuImageExt};
+use oxipix::gpu::{ChainOp, GAUSSIAN_3X3 as BLUR, GpuContext, GpuImageExt};
 use oxipix::imgproc::{filter2d, warp};
 use std::time::Instant;
 
-const BLUR: [f32; 9] = [
-    1.0 / 16.0,
-    2.0 / 16.0,
-    1.0 / 16.0,
-    2.0 / 16.0,
-    4.0 / 16.0,
-    2.0 / 16.0,
-    1.0 / 16.0,
-    2.0 / 16.0,
-    1.0 / 16.0,
-];
 const SHARPEN: [f32; 9] = [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0];
 /// A mild perspective, destination to source.
 const WARP: [f32; 9] = [1.0, 0.02, 1.0, 0.01, 1.0, 1.0, 0.00001, 0.0, 1.0];
