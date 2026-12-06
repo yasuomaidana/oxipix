@@ -4,13 +4,15 @@
 //! - `cpu 1t` and `cpu all`: the `imgproc` kernels on one thread and on every thread, one after the other;
 //! - `gpu rt`: today's `gpu_filter3x3` / `gpu_warp_perspective`, each with upload and readback;
 //! - `gpu chain`: one upload, N dispatches in one command encoder, one readback (`GpuContext::chain`);
-//! - `transfer`: the chain with no operation at all, i.e. upload and readback only.
+//! - `transfer`: upload and readback only.
 //!
 //! Run with `cargo run --release --example gpu_chain --features gpu,parallel` on a quiet machine: the first line
 //! prints the load average, and numbers taken above about 10 should not be trusted.
 
 use image::{Rgba, RgbaImage};
-use oxipix::gpu::{ChainOp, GAUSSIAN_3X3 as BLUR, GpuContext, GpuImageExt};
+use oxipix::gpu::{
+    Convolve3x3, GAUSSIAN_3X3 as BLUR, GpuChain, GpuContext, GpuImageExt, WarpPerspective,
+};
 use oxipix::imgproc::{filter2d, warp};
 use std::time::Instant;
 
@@ -58,20 +60,40 @@ fn cpu_warps(img: &RgbaImage, n: usize) -> RgbaImage {
     })
 }
 
-fn gpu_round_trips(img: &RgbaImage, ops: &[ChainOp]) -> RgbaImage {
-    ops.iter().fold(img.clone(), |cur, op| match op {
-        ChainOp::Convolve(k) => cur.gpu_filter3x3(k),
-        ChainOp::Warp(h) => cur.gpu_warp_perspective(h, cur.width(), cur.height()),
-    })
+fn gpu_round_trips(img: &RgbaImage, warps: bool, n: usize) -> RgbaImage {
+    if warps {
+        (0..n).fold(img.clone(), |cur, _| {
+            cur.gpu_warp_perspective(&WARP, cur.width(), cur.height())
+        })
+    } else {
+        kernels(n)
+            .iter()
+            .fold(img.clone(), |cur, k| cur.gpu_filter3x3(k))
+    }
 }
 
-/// The chain of `n` operations as GPU steps.
-fn gpu_ops(warps: bool, n: usize) -> Vec<ChainOp> {
+/// The `n` operations as a resident chain on pictures of `width` x `height`.
+fn gpu_chain(ctx: &GpuContext, (width, height): (u32, u32), warps: bool, n: usize) -> GpuChain<'_> {
     if warps {
-        vec![ChainOp::Warp(WARP); n]
+        let op = WarpPerspective {
+            inv_h: WARP,
+            width,
+            height,
+        };
+        (0..n).fold(ctx.chain(), |chain, _| chain.then(op))
     } else {
-        kernels(n).into_iter().map(ChainOp::Convolve).collect()
+        kernels(n).into_iter().fold(ctx.chain(), |chain, kernel| {
+            chain.then(Convolve3x3 { kernel })
+        })
     }
+}
+
+/// Uploads `img`, runs `chain` and reads the result back.
+fn through_gpu(ctx: &GpuContext, chain: Option<&GpuChain>, img: &RgbaImage) {
+    let input = ctx.upload(img).unwrap();
+    let output = chain.map(|chain| chain.run(&input).unwrap());
+    let result = output.as_ref().unwrap_or(&input);
+    std::hint::black_box(result.download::<Rgba<u8>>().unwrap());
 }
 
 /// CPU time of `n` operations inside `pool`.
@@ -96,16 +118,13 @@ fn row(
     warps: bool,
     n: usize,
 ) -> String {
-    let ops = gpu_ops(warps, n);
-    let (w, h) = img.dimensions();
+    let chain = gpu_chain(ctx, img.dimensions(), warps, n);
     let [one, all] = pools;
     let (c1, ca) = (cpu_ms(one, img, warps, n), cpu_ms(all, img, warps, n));
     let round_trip = median_ms(|| {
-        std::hint::black_box(gpu_round_trips(img, &ops));
+        std::hint::black_box(gpu_round_trips(img, warps, n));
     });
-    let chain = median_ms(|| {
-        std::hint::black_box(ctx.chain(img.as_raw(), w, h, &ops).unwrap());
-    });
+    let chain = median_ms(|| through_gpu(ctx, Some(&chain), img));
     format!("{n:>3} | {c1:>8.2}  {ca:>8.2}  | {round_trip:>8.2}  {chain:>9.2}")
 }
 
@@ -137,9 +156,7 @@ fn main() {
             ("4K", 3840, 2160),
         ] {
             let img = picture(w, h);
-            let transfer = median_ms(|| {
-                std::hint::black_box(ctx.chain(img.as_raw(), w, h, &[]).unwrap());
-            });
+            let transfer = median_ms(|| through_gpu(ctx, None, &img));
             for n in [1usize, 2, 4, 8, 16] {
                 println!(
                     "{name:<10} {} | {transfer:>8.2}",

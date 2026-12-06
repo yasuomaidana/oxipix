@@ -128,11 +128,6 @@ fn round_trip_operations_run_on_the_shared_context() {
     assert_eq!(lens.unwrap(), src);
     let warped = shared.warp_perspective(&src, 6, 4, 6, 4, &unit);
     assert_eq!(warped.unwrap(), src);
-    let ops = [
-        oxipix_gpu::ChainOp::Convolve(KERNEL),
-        oxipix_gpu::ChainOp::Warp(unit),
-    ];
-    assert_eq!(shared.chain(&src, 6, 4, &ops).unwrap(), src);
     assert!(matches!(
         shared.convolve3x3(&src, 0, 4, &KERNEL),
         Err(GpuError::InvalidInput { width: 0, .. })

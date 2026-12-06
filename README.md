@@ -136,6 +136,8 @@ rounding, parameters or types. A dash means there is no direct counterpart. Imag
 | `GpuImageExt::gpu_warp_perspective` | bilinear perspective warp, white outside the source |
 | `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
 | `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
+| `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` on a resident `GpuImage` | several operations in one submission |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` (with `imgproc`) | the chainable operations and their CPU twins |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
 
@@ -394,8 +396,8 @@ including upload and readback. It compares oxipix with itself, not with OpenCV.
 | 4 | 1.33 / 1.14 | 8.79 / 7.37 | 31.88 / 21.09 |
 | 16 | 5.74 / 2.50 | 34.86 / 12.96 | 138.40 / 52.03 |
 
-For one operation the threaded CPU kernel wins; the GPU pays off for long chains. The chain API used here
-(`GpuContext::chain`) is hidden and experimental: each `GpuImageExt` call uploads and reads back on its own, and calling
+For one operation the threaded CPU kernel wins; the GPU pays off for long chains. These figures were taken with the
+experimental predecessor of `GpuChain` and have not been measured again: each `GpuImageExt` call uploads and reads back on its own, and calling
 the GPU once per operation never beat the threads. The warp figures of that study predate the current CPU warp kernel
 and are not repeated here. Details:
 [`07_GPU_CHAINS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/07_GPU_CHAINS.md).
