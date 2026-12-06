@@ -30,14 +30,7 @@ where
     let (out_w, out_h) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
     let raw = &image.as_raw()[..width * channels * height];
     let mut out = vec![0u8; out_w * channels * out_h];
-    // A constant channel count lets the compiler work on whole pixels.
-    match P::CHANNEL_COUNT {
-        1 => filter::<1>(raw, width, height, &mut out),
-        2 => filter::<2>(raw, width, height, &mut out),
-        3 => filter::<3>(raw, width, height, &mut out),
-        4 => filter::<4>(raw, width, height, &mut out),
-        n => unreachable!("`image` pixels have 1 to 4 channels, not {n}"),
-    }
+    halve(raw, (width, height), P::CHANNEL_COUNT, &mut out);
     ImageBuffer::from_raw(out_w as u32, out_h as u32, out).expect("out_w * out_h * channels bytes")
 }
 
@@ -59,8 +52,27 @@ fn reflect_101(i: isize, len: usize) -> usize {
     i.min(period - i) as usize
 }
 
+/// [`filter`] for the channel count of the picture. A constant count lets the compiler work on whole pixels.
+#[inline(always)]
+fn halve(raw: &[u8], (width, height): (usize, usize), channels: u8, out: &mut [u8]) {
+    match channels {
+        1 => filter::<1>(raw, width, height, out, simd::gray),
+        2 => filter::<2>(raw, width, height, out, simd::gray_alpha),
+        3 => filter::<3>(raw, width, height, out, simd::rgb),
+        // `image` pixels have 1 to 4 channels.
+        _ => filter::<4>(raw, width, height, out, simd::rgba),
+    }
+}
+
 /// Filters a `width` x `height` picture of `C` channels into `out`, one band of output rows at a time.
-fn filter<const C: usize>(raw: &[u8], width: usize, height: usize, out: &mut [u8]) {
+fn filter<const C: usize>(
+    raw: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+    // Generic, so that each kernel is called directly and can be inlined.
+    vectored: impl Fn(&[u16], &mut [u8]) -> usize + Sync,
+) {
     let row_len = width * C;
     let out_row = width.div_ceil(2) * C;
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
@@ -82,7 +94,7 @@ fn filter<const C: usize>(raw: &[u8], width: usize, height: usize, out: &mut [u8
                     sums[to + c] = sums[from + c];
                 }
             }
-            let done = simd::horizontal::<C>(&sums, dst);
+            let done = vectored(&sums, dst);
             horizontal::<C>(&sums[2 * done * C..], &mut dst[done * C..]);
         }
     });
@@ -197,30 +209,28 @@ mod tests {
         );
     }
 
+    /// A row of vertical sums: all at the largest value (255 * 16), or a spread of values up to it.
+    fn sums_row(len: usize, full: bool) -> Vec<u16> {
+        let spread = (0..len).map(|i| (i * 2_654_435 % 4081) as u16);
+        spread.map(|v| v.max(4080 * u16::from(full))).collect()
+    }
+
     /// The SIMD prefix plus the scalar rest must equal the scalar code alone, for every width around the
     /// vector steps and for the largest sums.
-    fn simd_equals_scalar<const C: usize>() {
+    fn simd_equals_scalar<const C: usize>(vectored_pass: simd::Horizontal) {
         for width in 1..90usize {
             for full in [false, true] {
                 let out_w = width.div_ceil(2);
-                let sums: Vec<u16> = (0..(width + 4 + SPARE) * C)
-                    .map(|i| {
-                        if full {
-                            4080
-                        } else {
-                            (i * 2_654_435 % 4081) as u16
-                        }
-                    })
-                    .collect();
+                let sums = sums_row((width + 4 + SPARE) * C, full);
                 let mut scalar = vec![0u8; out_w * C];
                 horizontal::<C>(&sums, &mut scalar);
                 let mut mixed = vec![0u8; out_w * C];
-                let done = simd::horizontal::<C>(&sums, &mut mixed);
+                let done = vectored_pass(&sums, &mut mixed);
                 assert!(done <= out_w);
-                if cfg!(target_arch = "aarch64") {
-                    let step = if C == 4 { 2 } else { 8 };
-                    assert_eq!(done, out_w / step * step, "{C} channels, width {width}");
-                }
+                // Whole steps only; other architectures have no SIMD pass.
+                let step = if C == 4 { 2 } else { 8 };
+                let vectored = usize::from(cfg!(target_arch = "aarch64"));
+                assert_eq!(done, out_w / step * step * vectored, "{C}, width {width}");
                 horizontal::<C>(&sums[2 * done * C..], &mut mixed[done * C..]);
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
@@ -229,10 +239,10 @@ mod tests {
 
     #[test]
     fn the_simd_pass_equals_the_scalar_pass() {
-        simd_equals_scalar::<1>();
-        simd_equals_scalar::<2>();
-        simd_equals_scalar::<3>();
-        simd_equals_scalar::<4>();
+        simd_equals_scalar::<1>(simd::gray);
+        simd_equals_scalar::<2>(simd::gray_alpha);
+        simd_equals_scalar::<3>(simd::rgb);
+        simd_equals_scalar::<4>(simd::rgba);
     }
 
     #[test]
