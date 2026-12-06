@@ -16,10 +16,11 @@ where
 {
     let threshold = env("OXI_T", threshold);
     let fine = env("OXI_F", FINE_FROM_DEFAULT);
+    let b = env("OXI_B", 0);
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let threads =
         *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
-    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads, fine);
+    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads, fine, b);
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
     let (row_len, work) = (row_len * per_band, |first, band: &mut [u8]| {
         work(first * per_band, band)
@@ -35,8 +36,10 @@ where
 }
 
 /// Rows in each band of an output of `len` elements and `rows` rows for `threads` threads.
-fn rows_per_band(len: usize, rows: usize, threads: usize, fine: usize) -> usize {
-    if len >= fine {
+fn rows_per_band(len: usize, rows: usize, threads: usize, fine: usize, b: usize) -> usize {
+    if b > 0 {
+        rows.div_ceil(threads * b).max(1)
+    } else if len >= fine {
         1
     } else {
         rows.div_ceil(threads).max(1)

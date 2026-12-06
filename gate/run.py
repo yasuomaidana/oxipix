@@ -5,7 +5,7 @@ cv, st_bin, mt_bin = sys.argv[1:4]
 rounds = int(os.environ.get("ROUNDS", "9"))
 sizes = [(256, 256), (1920, 1080), (3840, 2160)]
 cases = [("pyr_down", c) for c in (1, 3, 4)] + [(op, c) for op in ("resize_down12", "resize_half", "resize_up2") for c in (1, 3, 4)]
-CONFIGS = [("def", {}), ("T17", {"OXI_T": str(1 << 17)}), ("T20", {"OXI_T": str(1 << 20)}), ("T20F22", {"OXI_T": str(1 << 20), "OXI_F": str(1 << 22)}), ("T0F22", {"OXI_T": "0", "OXI_F": str(1 << 22)}), ("T0F18", {"OXI_T": "0", "OXI_F": str(1 << 18)})]
+CONFIGS = [("def", {}), ("T18B4", {"OXI_T": "262144", "OXI_B": "4"}), ("T18B2", {"OXI_T": "262144", "OXI_B": "2"}), ("T17B4", {"OXI_T": "131072", "OXI_B": "4"}), ("T19B4", {"OXI_T": "524288", "OXI_B": "4"}), ("T22B4", {"OXI_T": "4194304", "OXI_B": "4"})]
 
 def one(binary, env, *args):
     e = dict(os.environ); e.update(env)
