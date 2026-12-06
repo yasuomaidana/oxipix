@@ -13,6 +13,9 @@ oxipix-gpu = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
 image = "0.25"
 ```
 
+`GpuImage` keeps an 8-bit grey or RGBA picture in GPU memory, and buffers are pooled per `GpuContext`. In the
+browser, use `GpuContext::new_async` and `GpuImage::download_async`.
+
 | Feature | Default | Effect |
 |---|---|---|
 | `imgproc` | no | Adds `GpuImageExt::gpu_undistort` |
@@ -44,7 +47,9 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuImageExt::{gpu_filter3x3, gpu_blur3x3, gpu_laplacian_sharpen}` | 3x3 convolution |
 | `GpuImageExt::gpu_warp_perspective` | bilinear perspective warp, white outside the source |
 | `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
-| `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
+| `GpuContext::{global, new, new_async, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
+| `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
+| `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
 
