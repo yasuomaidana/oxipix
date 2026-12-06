@@ -32,7 +32,8 @@ where
     let threads =
         *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
     let threshold = effective(threshold);
-    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads);
+    let b: usize = std::env::var("OXI_B").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let per_band = if b > 0 { (out.len() / row_len.max(1)).div_ceil(threads * b).max(1) } else { rows_per_band(out.len(), out.len() / row_len.max(1), threads) };
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
     let (row_len, work) = (row_len * per_band, |first, band: &mut [u8]| {
         work(first * per_band, band)
