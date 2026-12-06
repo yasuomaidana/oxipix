@@ -1112,6 +1112,7 @@ dependencies = [
 name = "oxipix-imgproc"
 version = "0.1.0"
 dependencies = [
+ "dispatch2",
  "image",
  "imageproc",
  "num-complex",
