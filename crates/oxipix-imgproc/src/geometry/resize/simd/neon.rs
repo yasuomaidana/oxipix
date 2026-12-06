@@ -202,7 +202,10 @@ pub(crate) fn average_rows(top: &[u8], bottom: &[u8], channels: usize, out: &mut
         1 => average_gray(top, bottom, out),
         2 => average_planes::<Two2>(top, bottom, out),
         3 => average_planes::<Three3>(top, bottom, out),
-        _ => average_four(top, bottom, out),
+        _ => {
+            static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *H.get_or_init(|| std::env::var("OXI_H64").is_ok()) { average_four64(top, bottom, out) } else { average_four(top, bottom, out) }
+        }
     }
 }
 
@@ -452,4 +455,21 @@ pub(crate) fn horizontal(
     out: &mut [i16],
 ) {
     generic::horizontal_scalar(line, columns, 0, channels, out);
+}
+
+fn average_four64(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    let mut done = 0;
+    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), out) {
+        // SAFETY: `t` and `b` are 64 bytes and `o` 32.
+        unsafe {
+            let (t, b) = (vld1q_u8_x4(t.as_ptr()), vld1q_u8_x4(b.as_ptr()));
+            let r0 = average_pairs(t.0, b.0);
+            let r1 = average_pairs(t.1, b.1);
+            let r2 = average_pairs(t.2, b.2);
+            let r3 = average_pairs(t.3, b.3);
+            vst1q_u8_x2(o.as_mut_ptr(), uint8x16x2_t(vcombine_u8(r0, r1), vcombine_u8(r2, r3)));
+        }
+        done += 32;
+    }
+    average_scalar(&top[2 * done..], &bottom[2 * done..], 4, &mut out[done..]);
 }
