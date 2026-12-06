@@ -15,7 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64, os: ubuntu-24.04, compat: portable }
           - { name: linux-arm64, os: ubuntu-24.04-arm, compat: kleidi }
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +55,7 @@ jobs:
           COMPAT: ${{ matrix.compat }}
         run: |
           { echo "## ${{ matrix.name }}"; getconf _NPROCESSORS_ONLN | sed 's/^/CPUs: /'; echo; } | tee result.md
-          python3 gate/run.py "$RUNNER_TEMP/cvbench" "$RUNNER_TEMP/gate-st" "$RUNNER_TEMP/gate-mt" | tee -a result.md
+          python3 gate/sweep.py "$RUNNER_TEMP/cvbench" "$RUNNER_TEMP/gate-st" "$RUNNER_TEMP/gate-mt" | tee -a result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

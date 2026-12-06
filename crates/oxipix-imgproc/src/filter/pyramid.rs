@@ -40,8 +40,13 @@ where
 }
 
 /// Output elements from which the bands run in parallel: the kernel is fast, so pictures far smaller than the
-/// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture).
-const PARALLEL_MIN: usize = 1 << 14;
+/// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture). On x86-64 the
+/// AVX2 kernel finishes a gray 128 x 128 output in less time than the pool needs to wake up.
+const PARALLEL_MIN: usize = if cfg!(target_arch = "aarch64") {
+    1 << 14
+} else {
+    1 << 15
+};
 
 /// Pixels of room after the right border of the row of vertical sums.
 const SPARE: usize = 32;
