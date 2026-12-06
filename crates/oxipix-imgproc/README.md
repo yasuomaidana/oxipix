@@ -51,6 +51,7 @@ Names are relative to `oxipix_imgproc::`, where each module is also reachable at
 | `gradient::scale_abs` | `cv::convertScaleAbs` |
 | `gradient::normalize_abs` | - |
 | `pyramid::pyr_down` | `cv::pyrDown` |
+| `pyramid::pyr_up` | `cv::pyrUp` |
 | `sharpen::{unsharp_mask, laplacian_sharpen}` | - |
 
 ### Morphology (`imgproc::morph`, greyscale, rectangular window)
