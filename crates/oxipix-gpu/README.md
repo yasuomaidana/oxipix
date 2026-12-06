@@ -16,9 +16,33 @@ image = "0.25"
 `GpuImage` keeps an 8-bit grey or RGBA picture in GPU memory, and buffers are pooled per `GpuContext`. In the
 browser, use `GpuContext::new_async` and `GpuImage::download_async`.
 
+## Chains
+
+`GpuContext::chain` runs operations one after the other on a resident image in one submission, so upload and readback
+are paid once. `run` returns the last result and `run_keep_all` every intermediate (for example the levels of a
+pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort`; they accept RGBA only.
+Each has a CPU twin, `GpuOp::run_cpu`. An image of another context is `GpuError::ForeignImage`.
+
+```rust
+use oxipix_gpu::{Convolve3x3, GpuContext, WarpPerspective};
+
+# fn main() -> Result<(), oxipix_gpu::GpuError> {
+let Some(ctx) = GpuContext::global() else { return Ok(()) };
+let page = image::RgbaImage::new(64, 48);
+let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+let levels = ctx
+    .chain()
+    .then(Convolve3x3 { kernel: identity })
+    .then(WarpPerspective { inv_h: identity, width: 32, height: 24 })
+    .run_keep_all(&ctx.upload(&page)?)?;
+assert_eq!(levels.len(), 2);
+# Ok(())
+# }
+```
+
 | Feature | Default | Effect |
 |---|---|---|
-| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` |
+| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort` operation |
 
 ## Shader implementation
 
@@ -27,7 +51,7 @@ the published crate. Each shader uses 16×16 compute workgroups and packed RGBA 
 clamps edge coordinates and preserves alpha; perspective warp uses bilinear sampling with a white
 background outside the image; undistortion uses bilinear sampling with transparent black outside it.
 
-The dispatch and uniform layouts in `src/context.rs` must match the bindings and structures in the
+The dispatch in `src/context.rs` and the uniform layouts in `src/op.rs` must match the bindings and structures in the
 corresponding WGSL files. Update both sides together when changing a shader interface.
 
 ## Example
@@ -49,6 +73,8 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
 | `GpuContext::{global, new, new_async, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
+| `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
@@ -68,8 +94,8 @@ including upload and readback. It compares oxipix with itself, not with OpenCV.
 | 4 | 1.33 / 1.14 | 8.79 / 7.37 | 31.88 / 21.09 |
 | 16 | 5.74 / 2.50 | 34.86 / 12.96 | 138.40 / 52.03 |
 
-For one operation the threaded CPU kernel wins; the GPU pays off for long chains. The chain API used here
-(`GpuContext::chain`) is hidden and experimental: each `GpuImageExt` call uploads and reads back on its own, and calling
+For one operation the threaded CPU kernel wins; the GPU pays off for long chains. These figures were taken with the
+experimental predecessor of `GpuChain` and have not been measured again: each `GpuImageExt` call uploads and reads back on its own, and calling
 the GPU once per operation never beat the threads. The warp figures of that study predate the current CPU warp kernel
 and are not repeated here. Details:
 [`07_GPU_CHAINS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/07_GPU_CHAINS.md).
