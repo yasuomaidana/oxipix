@@ -67,7 +67,7 @@ fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
 
 /// Bands per thread of [`claim_bands`]: many enough that a thread that arrives late still finds some.
 #[cfg(all(feature = "parallel", any(target_os = "macos", test)))]
-const BANDS_PER_THREAD: usize = 8;
+const BANDS_PER_THREAD: usize = 4;
 
 /// Calls `work(first_row, band)` on bands of whole rows of `out`. The calling thread and one pool task per
 /// other thread of the pool each take the next unclaimed band until none is left.
