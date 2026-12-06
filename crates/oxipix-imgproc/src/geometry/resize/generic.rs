@@ -71,13 +71,6 @@ impl Columns {
         }
     }
 
-    /// The left pixels, right pixels and packed weights of destination pixels `2 * i` and `2 * i + 1`.
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) fn two(&self, i: usize) -> ([u32; 2], [u32; 2], [u32; 2]) {
-        let at = |column: &[u32]| [column[2 * i], column[2 * i + 1]];
-        (at(&self.index), at(&self.right), at(&self.pair))
-    }
-
     /// Source pixels needed by the vector code: one past the rightmost one read.
     pub(crate) fn reach(&self) -> usize {
         self.right.last().map_or(0, |r| *r as usize + 1)

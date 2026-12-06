@@ -23,7 +23,7 @@ use image::{ImageBuffer, Pixel};
 
 /// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
 /// microseconds for a megapixel), so waking the pool only pays from about a million elements.
-const PARALLEL_MIN_ELEMENTS: usize = 1 << 20;
+const PARALLEL_MIN_ELEMENTS: usize = 1 << 18;
 
 #[cfg(test)]
 thread_local! {

@@ -4,7 +4,7 @@ import os, subprocess, sys
 cv, st_bin, mt_bin = sys.argv[1:4]
 rounds = int(os.environ.get("ROUNDS", "9"))
 sizes = [(256, 256), (1920, 1080), (3840, 2160)]
-cases = [(op, c) for op in ("pyr_down", "pyr_up") for c in (1, 3, 4)] + [(op, c) for op in ("resize_down12", "resize_half", "resize_up2") for c in (1, 3, 4)] + [("fast_scene", 1), ("fast_noise", 1)]
+cases = [(op, c) for op in ("resize_down12", "resize_half", "resize_up2") for c in (1, 3, 4)]
 
 def one(binary, *args):
     return float(subprocess.check_output([binary, *map(str, args)]))

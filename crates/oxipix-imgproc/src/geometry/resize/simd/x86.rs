@@ -269,83 +269,132 @@ fn horizontal_gray_avx2(line: &[u8], columns: &Columns, out: &mut [i16]) {
     generic::horizontal_scalar(line, columns, done, 1, out);
 }
 
-/// Two pixels blended: `(left * w0 + right * w1) >> 4` of the four bytes at each of `left` and `right`
-/// (`[first pixel, second pixel]`) as 16-bit values, four per pixel.
+/// Two pixels blended, one per 128-bit lane: `(left * w0 + right * w1) >> 4` per channel as 32-bit values.
+/// `spread` puts the bytes of a pixel and its right neighbour (the six or eight bytes at its offset) in the
+/// order `l0 r0 l1 r1 ...` as 16-bit values, which `madd` multiplies with the packed weights in `pair`.
 ///
 /// # Safety
 ///
-/// Each of the four pointers must be readable for four bytes.
-#[inline(always)]
-unsafe fn blend_pair(left: [*const u8; 2], right: [*const u8; 2], pair: [u32; 2]) -> __m128i {
-    // SAFETY: the caller guarantees four readable bytes at each pointer; SSE2 is the x86_64 baseline.
+/// 16 bytes must be readable at `line + at[0]` and at `line + at[1]`.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_lanes(line: *const u8, at: [usize; 2], pair: __m256i, spread: __m256i) -> __m256i {
+    // SAFETY: the caller guarantees the 16 readable bytes at each offset.
     unsafe {
-        let load = |p: *const u8| _mm_cvtsi32_si128(p.cast::<i32>().read_unaligned());
-        let l = _mm_unpacklo_epi32(load(left[0]), load(left[1]));
-        let r = _mm_unpacklo_epi32(load(right[0]), load(right[1]));
-        // [l0 r0 l1 r1 ...] per channel and pixel, widened to 16 bits: the first pixel, then the second.
-        let both = _mm_unpacklo_epi8(l, r);
-        let zero = _mm_setzero_si128();
-        let weights = _mm_unpacklo_epi32(
-            _mm_cvtsi32_si128(pair[0] as i32),
-            _mm_cvtsi32_si128(pair[1] as i32),
-        );
-        let first = _mm_madd_epi16(
-            _mm_unpacklo_epi8(both, zero),
-            _mm_shuffle_epi32::<0x00>(weights),
-        );
-        let second = _mm_madd_epi16(
-            _mm_unpackhi_epi8(both, zero),
-            _mm_shuffle_epi32::<0x55>(weights),
-        );
-        _mm_packs_epi32(_mm_srai_epi32::<4>(first), _mm_srai_epi32::<4>(second))
+        let low = _mm_loadu_si128(line.add(at[0]).cast());
+        let high = _mm_loadu_si128(line.add(at[1]).cast());
+        let both = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high);
+        _mm256_srai_epi32::<4>(_mm256_madd_epi16(
+            _mm256_shuffle_epi8(both, spread),
+            pair,
+        ))
     }
 }
 
-/// Three channels: four values are stored per pixel and the next pixel overwrites the fourth.
-fn horizontal_rgb(line: &[u8], columns: &Columns, out: &mut [i16]) {
-    // Four bytes are read at each pixel and the second one writes four values from its third value on:
-    // leave the last pixels to the scalar code.
-    let readable = columns
-        .right
-        .partition_point(|r| *r as usize * 3 + 4 <= line.len());
-    let writable = out.len().saturating_sub(4) / 3;
-    let pairs = readable.min(writable) / 2;
-    for i in 0..pairs {
-        let (left, right, pair) = columns.two(i);
-        let o = &mut out[6 * i..][..9];
-        let at = |p: u32| line.as_ptr().wrapping_add(p as usize * 3);
-        // SAFETY: `right * 3 + 4 <= line.len()` for every pixel below `readable`, and `index <= right`;
-        // `o` holds the four values stored at its start and at its third value.
-        unsafe {
-            let v = blend_pair(left.map(at), right.map(at), pair);
-            _mm_storel_epi64(o.as_mut_ptr().cast(), v);
-            _mm_storel_epi64(o.as_mut_ptr().add(3).cast(), _mm_unpackhi_epi64(v, v));
-        }
+/// Four pixels blended as 16-bit values (four per pixel, the first two pixels in the low lane).
+///
+/// # Safety
+///
+/// 16 bytes must be readable at `line + index * bytes` for each of the four pixels.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_four(
+    line: *const u8,
+    (index, pair): (&[u32; 4], &[u32; 4]),
+    bytes: usize,
+    spread: __m256i,
+) -> __m256i {
+    // SAFETY: `pair` is 16 bytes; the caller guarantees the reads of the pixels.
+    unsafe {
+        let all = _mm256_castsi128_si256(_mm_loadu_si128(pair.as_ptr().cast()));
+        // The weights of pixels 0 and 2 (one per lane), then of 1 and 3.
+        let first = _mm256_permutevar8x32_epi32(all, _mm256_setr_epi32(0, 0, 0, 0, 2, 2, 2, 2));
+        let second = _mm256_permutevar8x32_epi32(all, _mm256_setr_epi32(1, 1, 1, 1, 3, 3, 3, 3));
+        let at = |k: usize| index[k] as usize * bytes;
+        let a = blend_lanes(line, [at(0), at(2)], first, spread);
+        let b = blend_lanes(line, [at(1), at(3)], second, spread);
+        _mm256_packs_epi32(a, b)
     }
-    generic::horizontal_scalar(line, columns, 2 * pairs, 3, out);
 }
 
-/// Four channels: two pixels per step.
-fn horizontal_rgba(line: &[u8], columns: &Columns, out: &mut [i16]) {
-    let pairs = columns.index.len() / 2;
-    for (i, o) in out
-        .as_chunks_mut::<8>()
-        .0
-        .iter_mut()
-        .take(pairs)
-        .enumerate()
-    {
-        let (left, right, pair) = columns.two(i);
-        let at = |p: u32| line.as_ptr().wrapping_add(p as usize * 4);
-        // SAFETY: `simd::horizontal` checked that the row holds `right + 1` pixels for the rightmost column
-        // and the columns ascend (`index <= right`), so each pointer has its four bytes; `o` holds the eight
-        // values stored.
+dispatch!(
+    /// Three-channel [`horizontal`].
+    horizontal_rgb, horizontal_rgb_avx2, horizontal_rgb_scalar, (line: &[u8], columns: &Columns, out: &mut [i16])
+);
+dispatch!(
+    /// Four-channel [`horizontal`].
+    horizontal_rgba, horizontal_rgba_avx2, horizontal_rgba_scalar, (line: &[u8], columns: &Columns, out: &mut [i16])
+);
+
+/// [`horizontal_rgb_avx2`] on CPUs without AVX2.
+fn horizontal_rgb_scalar(line: &[u8], columns: &Columns, out: &mut [i16]) {
+    generic::horizontal_scalar(line, columns, 0, 3, out);
+}
+
+/// [`horizontal_rgba_avx2`] on CPUs without AVX2.
+fn horizontal_rgba_scalar(line: &[u8], columns: &Columns, out: &mut [i16]) {
+    generic::horizontal_scalar(line, columns, 0, 4, out);
+}
+
+/// Groups of four pixels whose 16-byte reads stay in `line`.
+fn readable_groups(line: &[u8], columns: &Columns, bytes: usize) -> usize {
+    columns
+        .index
+        .partition_point(|i| *i as usize * bytes + 16 <= line.len())
+        / 4
+}
+
+/// Three channels, four pixels per step: the 16-bit values of each pixel are compacted to six per two
+/// pixels, so the two stores of 16 bytes overlap by their spare values (the next group overwrites the rest).
+#[target_feature(enable = "avx2")]
+fn horizontal_rgb_avx2(line: &[u8], columns: &Columns, out: &mut [i16]) {
+    // The second store of a group ends 14 values after its start.
+    let writable = out.len().saturating_sub(2) / 12;
+    let groups = readable_groups(line, columns, 3).min(writable);
+    let spread = _mm256_setr_epi8(
+        0, -1, 3, -1, 1, -1, 4, -1, 2, -1, 5, -1, -1, -1, -1, -1, 0, -1, 3, -1, 1, -1, 4, -1, 2, -1,
+        5, -1, -1, -1, -1, -1,
+    );
+    let compact = _mm256_setr_epi8(
+        0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12,
+        13, -1, -1, -1, -1,
+    );
+    let indexes = columns.index.as_chunks::<4>().0;
+    let pairs = columns.pair.as_chunks::<4>().0;
+    for (g, (index, pair)) in indexes.iter().zip(pairs).take(groups).enumerate() {
+        // SAFETY: the pixels of group `g` are below `readable_groups`, so 16 bytes are readable at each; the
+        // two stores cover `out[12 * g..][..14]`, within `out` by `writable`.
         unsafe {
-            let v = blend_pair(left.map(at), right.map(at), pair);
-            _mm_storeu_si128(o.as_mut_ptr().cast(), v);
+            let packed = blend_four(line.as_ptr(), (index, pair), 3, spread);
+            let tight = _mm256_shuffle_epi8(packed, compact);
+            let at = out.as_mut_ptr().add(12 * g);
+            _mm_storeu_si128(at.cast(), _mm256_castsi256_si128(tight));
+            _mm_storeu_si128(at.add(6).cast(), _mm256_extracti128_si256::<1>(tight));
         }
     }
-    generic::horizontal_scalar(line, columns, 2 * pairs, 4, out);
+    generic::horizontal_scalar(line, columns, 4 * groups, 3, out);
+}
+
+/// Four channels, four pixels per step.
+#[target_feature(enable = "avx2")]
+fn horizontal_rgba_avx2(line: &[u8], columns: &Columns, out: &mut [i16]) {
+    let groups = readable_groups(line, columns, 4);
+    let spread = _mm256_setr_epi8(
+        0, -1, 4, -1, 1, -1, 5, -1, 2, -1, 6, -1, 3, -1, 7, -1, 0, -1, 4, -1, 1, -1, 5, -1, 2, -1,
+        6, -1, 3, -1, 7, -1,
+    );
+    let indexes = columns.index.as_chunks::<4>().0;
+    let pairs = columns.pair.as_chunks::<4>().0;
+    let outs = out.as_chunks_mut::<16>().0;
+    for ((o, index), pair) in outs.iter_mut().zip(indexes).zip(pairs).take(groups) {
+        // SAFETY: the pixels of the group are below `readable_groups`, so 16 bytes are readable at each;
+        // `o` is 16 values (the 32 bytes stored).
+        unsafe {
+            let packed = blend_four(line.as_ptr(), (index, pair), 4, spread);
+            _mm256_storeu_si256(o.as_mut_ptr().cast(), packed);
+        }
+    }
+    generic::horizontal_scalar(line, columns, 4 * groups, 4, out);
 }
 
 #[cfg(test)]
