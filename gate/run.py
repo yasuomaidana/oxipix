@@ -4,7 +4,7 @@ import os, subprocess, sys
 cv, st_bin, mt_bin = sys.argv[1:4]
 rounds = int(os.environ.get("ROUNDS", "9"))
 sizes = [(256, 256), (1920, 1080), (3840, 2160)]
-CFG = [("def", {}), ("B1", {"OXI_B": "1"}), ("B2", {"OXI_B": "2"}), ("B3", {"OXI_B": "3"})]
+CFG = [("def", {}), ("B1", {"OXI_B": "1"}), ("D1", {"OXI_D": "1"}), ("D2", {"OXI_D": "2"}), ("D4", {"OXI_D": "4"}), ("D8", {"OXI_D": "8"})]
 cases = [("resize_half", 1), ("resize_half", 3), ("resize_half", 4), ("resize_down12", 1), ("resize_up2", 1), ("pyr_down", 1), ("pyr_down", 4)]
 
 def one(binary, env, *args):

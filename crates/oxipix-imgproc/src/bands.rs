@@ -32,6 +32,16 @@ where
     let threads =
         *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
     let threshold = effective(threshold);
+    #[cfg(feature = "parallel")]
+    {
+        let d: usize = std::env::var("OXI_D").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let rows = out.len() / row_len.max(1);
+        if d > 0 && out.len() >= threshold && rows >= 2 {
+            let per = rows.div_ceil(threads * d).max(1);
+            dynamic(out, row_len, per, threads, &work);
+            return;
+        }
+    }
     let b: usize = std::env::var("OXI_B").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let per_band = if b > 0 { (out.len() / row_len.max(1)).div_ceil(threads * b).max(1) } else { rows_per_band(out.len(), out.len() / row_len.max(1), threads) };
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
@@ -80,4 +90,27 @@ mod tests {
         assert_eq!(effective(1 << 14), want);
         assert_eq!(effective(1 << 22), 1 << 22);
     }
+}
+
+/// The bands of `per` rows are claimed one at a time by the calling thread and `threads - 1` pool tasks.
+#[cfg(feature = "parallel")]
+fn dynamic<F>(out: &mut [u8], row_len: usize, per: usize, threads: usize, work: &F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let queue = std::sync::Mutex::new(out.chunks_mut(per * row_len).enumerate());
+    let drain = || {
+        loop {
+            let next = queue.lock().unwrap().next();
+            let Some((i, band)) = next else { break };
+            work(i * per, band);
+        }
+    };
+    let drain = &drain;
+    rayon::in_place_scope(|s| {
+        for _ in 1..threads {
+            s.spawn(move |_| drain());
+        }
+        drain();
+    });
 }

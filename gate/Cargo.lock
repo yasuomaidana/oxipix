@@ -166,6 +166,7 @@ dependencies = [
  "image",
  "num-complex",
  "oxipix-core",
+ "rayon",
  "wide",
  "zaft",
 ]
