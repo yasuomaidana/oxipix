@@ -30,6 +30,15 @@ fn blocks(len: usize, n: usize) -> impl Iterator<Item = usize> {
     (0..len.div_ceil(n)).map(move |i| (i * n).min(len - n))
 }
 
+/// Starts of the blocks of `n` positions that cover `0..len` (`len >= n`), each with the part of the block
+/// that no earlier block covers, as offsets into the block: the last block overlaps its predecessor.
+#[inline(always)]
+fn block_parts(len: usize, n: usize) -> impl Iterator<Item = (usize, Range<usize>)> {
+    blocks(len, n)
+        .enumerate()
+        .map(move |(i, at)| (at, i * n - at..(i * n + n).min(len) - at))
+}
+
 /// Largest, over the sixteen arcs of nine, of the smallest value in the arc.
 ///
 /// The arcs starting at `k - 1` and `k` (`k` odd) share the eight values from `k`, so eight runs of eight
@@ -70,17 +79,16 @@ fn sixteen<V: Lanes>(f: impl Fn(usize) -> V) -> [V; 16] {
 /// Strengths of the `V::N` pixels starting `at` positions into the ring rows; zero where not a corner.
 ///
 /// Most blocks of a real picture are rejected on the compass pixels, or on those and the diagonals, before the
-/// rest of the ring is read.
+/// rest of the ring is read; those give `None`, as zeros.
 #[inline(always)]
-fn block_strength<V: Lanes>(centre: &[u8], ring: &Ring<'_>, at: usize, threshold: V) -> V {
+fn block_strength<V: Lanes>(centre: &[u8], ring: &Ring<'_>, at: usize, threshold: V) -> Option<V> {
     let p = V::load(&centre[at..]);
     let (high, low) = (p.add_sat(threshold), p.sub_sat(threshold));
     let load = |k: usize| V::load(ring.block::<V>(k, at));
-    let none = V::splat(0);
     // A saturating difference is non-zero exactly where the comparison holds, which is all `any` needs.
     let (bright, dark) = two_pairs(0, load);
     if !bright.sub_sat(high).or(low.sub_sat(dark)).any() {
-        return none;
+        return None;
     }
     let (bright_b, dark_b) = two_pairs(2, load);
     let (bright, dark) = (
@@ -88,24 +96,25 @@ fn block_strength<V: Lanes>(centre: &[u8], ring: &Ring<'_>, at: usize, threshold
         low.sub_sat(dark.max(dark_b)),
     );
     if !bright.or(dark).any() {
-        return none;
+        return None;
     }
     let (bright, dark) = (bright.any(), dark.any());
     let c = sixteen(load);
-    let mut strength = none;
+    let mut strength = V::splat(0);
     if bright {
         strength = arc_strength(&sixteen(|k| c[k].sub_sat(p)));
     }
     if dark {
         strength = strength.max(arc_strength(&sixteen(|k| p.sub_sat(c[k]))));
     }
-    strength.and(strength.gt(threshold))
+    Some(strength.and(strength.gt(threshold)))
 }
 
 impl Scan<'_> {
-    /// Writes the strengths of row `y` to columns `3..width - 3` of `out`; `true` when any is non-zero.
+    /// Writes the strengths of row `y` to columns `3..width - 3` of `out`, and for each block of them whether
+    /// any is non-zero to `active`; `true` when any block is.
     #[inline(always)]
-    fn strength_row<V: Lanes>(&self, y: usize, out: &mut [u8]) -> bool {
+    fn strength_row<V: Lanes>(&self, y: usize, out: &mut [u8], active: &mut [bool]) -> bool {
         let (w, len) = (self.width, self.width - 6);
         let centre = &self.data[y * w + 3..][..len];
         let ring = Ring::new(
@@ -118,22 +127,27 @@ impl Scan<'_> {
         );
         let threshold = V::splat(self.threshold);
         let out = &mut out[3..][..len];
-        let mut seen = V::splat(0);
-        for at in blocks(len, V::N) {
-            let strength = block_strength(centre, &ring, at, threshold);
-            seen = seen.or(strength);
+        let mut seen = false;
+        for (at, on) in blocks(len, V::N).zip(active) {
+            let (strength, any) = match block_strength(centre, &ring, at, threshold) {
+                Some(strength) => (strength, strength.any()),
+                None => (V::splat(0), false),
+            };
+            seen |= any;
+            *on = any;
             strength.store(&mut out[at..]);
         }
-        seen.any()
+        seen
     }
 
     /// Row `y` of the strengths, or zeros when `y` lies in the 3-pixel frame.
     #[inline(always)]
-    fn strength_or_frame<V: Lanes>(&self, y: usize, out: &mut [u8]) -> bool {
+    fn strength_or_frame<V: Lanes>(&self, y: usize, out: &mut [u8], active: &mut [bool]) -> bool {
         if (3..self.height - 3).contains(&y) {
-            self.strength_row::<V>(y, out)
+            self.strength_row::<V>(y, out, active)
         } else {
             out.fill(0);
+            active.fill(false);
             false
         }
     }
@@ -141,11 +155,16 @@ impl Scan<'_> {
     /// Every corner of `rows`.
     #[inline(always)]
     fn all<V: Lanes>(&self, rows: Range<usize>) -> Vec<Corner> {
+        let len = self.width - 6;
         let mut corners = Vec::new();
         let mut row = vec![0u8; self.width];
+        let mut active = vec![false; len.div_ceil(V::N)];
         for y in rows {
-            if self.strength_row::<V>(y, &mut row) {
-                list_row(&row, y, &mut corners);
+            if self.strength_row::<V>(y, &mut row, &mut active) {
+                for ((at, part), _) in block_parts(len, V::N).zip(&active).filter(|(_, on)| **on) {
+                    let x = 3 + at + part.start;
+                    list_row(&row[x..][..part.len()], x, y, &mut corners);
+                }
             }
         }
         corners
@@ -154,52 +173,59 @@ impl Scan<'_> {
     /// The corners of `rows` that beat their eight neighbours.
     #[inline(always)]
     fn maxima<V: Lanes>(&self, rows: Range<usize>) -> Vec<Corner> {
+        let len = self.width - 6;
         let mut corners = Vec::new();
         let mut window: [Vec<u8>; 3] = std::array::from_fn(|_| vec![0u8; self.width]);
-        let mut kept = vec![0u8; self.width];
-        self.strength_or_frame::<V>(rows.start - 1, &mut window[0]);
-        let mut here = self.strength_or_frame::<V>(rows.start, &mut window[1]);
+        let mut active: [Vec<bool>; 3] = std::array::from_fn(|_| vec![false; len.div_ceil(V::N)]);
+        self.strength_or_frame::<V>(rows.start - 1, &mut window[0], &mut active[0]);
+        let mut here = self.strength_or_frame::<V>(rows.start, &mut window[1], &mut active[1]);
         for y in rows {
-            let next = self.strength_or_frame::<V>(y + 1, &mut window[2]);
+            let next = self.strength_or_frame::<V>(y + 1, &mut window[2], &mut active[2]);
             if here {
-                suppress_row::<V>(&window, &mut kept);
-                list_row(&kept, y, &mut corners);
+                // Only a block with a strength in its middle row can keep a corner.
+                for ((at, part), _) in block_parts(len, V::N)
+                    .zip(&active[1])
+                    .filter(|(_, on)| **on)
+                {
+                    let mut kept = [0u8; 64];
+                    keep_maxima::<V>(&window, at).store(&mut kept);
+                    let x = 3 + at + part.start;
+                    list_row(&kept[part], x, y, &mut corners);
+                }
             }
             here = next;
             window.rotate_left(1);
+            active.rotate_left(1);
         }
         corners
     }
 }
 
-/// Keeps in `out` the strengths of the middle row that have a positive score above all eight neighbours'.
+/// The strengths of the block at `at` in the middle row of `window` that have a positive score above all eight
+/// neighbours', zero elsewhere.
 #[inline(always)]
-fn suppress_row<V: Lanes>(window: &[Vec<u8>; 3], out: &mut [u8]) {
-    let len = out.len() - 6;
-    let [above, row, below] = std::array::from_fn(|k| &window[k][2..][..len + 2]);
-    let out = &mut out[3..][..len];
-    for at in blocks(len, V::N) {
-        let load = |r: &[u8], dx: usize| V::load(&r[at + dx..]);
-        let around = load(above, 0)
-            .max(load(above, 1))
-            .max(load(above, 2))
-            .max(load(row, 0).max(load(row, 2)))
-            .max(load(below, 0).max(load(below, 1)).max(load(below, 2)));
-        // Strength 1 is score 0, which never exceeds a neighbour's score.
-        let centre = load(row, 1);
-        centre
-            .and(centre.gt(around.max(V::splat(1))))
-            .store(&mut out[at..]);
-    }
+fn keep_maxima<V: Lanes>(window: &[Vec<u8>; 3], at: usize) -> V {
+    // Column `at` of the strengths is column `at + 3` of the row, so the neighbours start two before it.
+    let [above, row, below] = std::array::from_fn(|k| &window[k][at + 2..]);
+    let load = |r: &[u8], dx: usize| V::load(&r[dx..]);
+    let around = load(above, 0)
+        .max(load(above, 1))
+        .max(load(above, 2))
+        .max(load(row, 0).max(load(row, 2)))
+        .max(load(below, 0).max(load(below, 1)).max(load(below, 2)));
+    // Strength 1 is score 0, which never exceeds a neighbour's score.
+    let centre = load(row, 1);
+    centre.and(centre.gt(around.max(V::splat(1))))
 }
 
-/// Appends the corners of a row of strengths, skipping empty stretches eight bytes at a time.
+/// Appends the corners among the strengths `row`, which start at column `x0` of row `y`, skipping empty
+/// stretches eight bytes at a time.
 #[inline]
-fn list_row(row: &[u8], y: usize, corners: &mut Vec<Corner>) {
+fn list_row(row: &[u8], x0: usize, y: usize, corners: &mut Vec<Corner>) {
     let (words, tail) = row.as_chunks::<8>();
     let mut push = |x: usize, strength: u8| {
         corners.push(Corner {
-            x: x as u32,
+            x: (x0 + x) as u32,
             y: y as u32,
             score: u32::from(strength) - 1,
         });
