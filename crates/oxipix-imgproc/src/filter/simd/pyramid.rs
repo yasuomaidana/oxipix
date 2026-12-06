@@ -13,14 +13,17 @@ pub(in crate::filter) type Horizontal = fn(&[u16], &mut [u8]) -> usize;
 
 /// One [`Horizontal`] per channel count, so that no kernel branches on the count.
 macro_rules! kernels {
-    ($($name:ident => $neon:ident),*) => {$(
+    ($($name:ident => $neon:ident, $x86:ident),*) => {$(
         pub(in crate::filter) fn $name(sums: &[u16], out: &mut [u8]) -> usize {
             // No explicit SIMD on other architectures: the scalar code does every pixel.
-            #[cfg(not(target_arch = "aarch64"))]
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
             let done = {
                 let _ = (sums, out);
                 0
             };
+            // AVX2 is detected at run time; without it the scalar code does every pixel.
+            #[cfg(target_arch = "x86_64")]
+            let done = super::avx2::$x86(sums, out);
             // SAFETY: NEON is part of the aarch64 baseline of every Rust target with `std`.
             #[cfg(target_arch = "aarch64")]
             let done = unsafe { neon::$neon(sums, out) };
@@ -29,7 +32,26 @@ macro_rules! kernels {
     )*};
 }
 
-kernels!(gray => gray, gray_alpha => gray_alpha, rgb => rgb, rgba => horizontal_rgba);
+kernels!(
+    gray => gray, gray,
+    gray_alpha => gray_alpha, scalar_only,
+    rgb => rgb, scalar_only,
+    rgba => horizontal_rgba, rgba
+);
+
+/// Sums five rows into a prefix of `out` (`a + 4 b + 6 c + 4 d + e`) and returns its length; the caller sums
+/// the rest.
+pub(in crate::filter) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    let done = super::avx2::vertical(rows, out);
+    // The compiler vectorises the scalar loop well enough with NEON, which every aarch64 target has.
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = {
+        let _ = (rows, out);
+        0
+    };
+    done
+}
 
 #[cfg(target_arch = "aarch64")]
 mod neon {

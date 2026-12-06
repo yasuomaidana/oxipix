@@ -6,3 +6,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub(super) mod pyramid;
+
+#[cfg(target_arch = "x86_64")]
+mod avx2;

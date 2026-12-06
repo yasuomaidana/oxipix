@@ -6,10 +6,11 @@
 //!
 //! Only the kept rows are filtered. The vertical pass sums five rows into 16-bit lanes (at most 255 * 16),
 //! and the horizontal pass sums five pixels of that row at every second column (at most 255 * 256 + 128,
-//! which still fits). On aarch64 the horizontal pass uses NEON, with the same results as the scalar code.
+//! which still fits). On aarch64 the horizontal pass uses NEON; on x86-64 with AVX2 (detected at run time) the
+//! vertical pass and the horizontal pass of one and four channels do. The results equal the scalar code's.
 
 use super::simd::pyramid as simd;
-use crate::rows::for_each_band;
+use crate::rows::for_each_band_from;
 use image::{ImageBuffer, Pixel};
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
@@ -33,6 +34,10 @@ where
     halve(raw, (width, height), P::CHANNEL_COUNT, &mut out);
     ImageBuffer::from_raw(out_w as u32, out_h as u32, out).expect("out_w * out_h * channels bytes")
 }
+
+/// Output elements from which the bands run in parallel: the kernel is fast, so pictures far smaller than the
+/// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture).
+const PARALLEL_MIN: usize = 1 << 15;
 
 /// Pixels of room after the right border of the row of vertical sums.
 const SPARE: usize = 32;
@@ -78,7 +83,7 @@ fn filter<const C: usize>(
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
-    for_each_band(out, out_row, |first, band| {
+    for_each_band_from(PARALLEL_MIN, out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];
@@ -88,7 +93,9 @@ fn filter<const C: usize>(
                 let row = reflect_101(y + t as isize - 2, height);
                 &raw[row * row_len..][..row_len]
             });
-            vertical(rows, &mut sums[2 * C..][..row_len]);
+            let sums_row = &mut sums[2 * C..][..row_len];
+            let wide = simd::vertical(rows, sums_row);
+            vertical(rows.map(|row| &row[wide..]), &mut sums_row[wide..]);
             for (to, from) in borders {
                 for c in 0..C {
                     sums[to + c] = sums[from + c];
@@ -215,6 +222,20 @@ mod tests {
         spread.map(|v| v.max(4080 * u16::from(full))).collect()
     }
 
+    /// Output pixels per step of the SIMD pass for `C` channels on this machine, `usize::MAX` if there is none.
+    fn vector_step<const C: usize>() -> usize {
+        #[cfg(target_arch = "aarch64")]
+        return if C == 4 { 2 } else { 8 };
+        #[cfg(target_arch = "x86_64")]
+        return match (C, is_x86_feature_detected!("avx2")) {
+            (1, true) => 16,
+            (4, true) => 8,
+            _ => usize::MAX,
+        };
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        usize::MAX
+    }
+
     /// The SIMD prefix plus the scalar rest must equal the scalar code alone, for every width around the
     /// vector steps and for the largest sums.
     fn simd_equals_scalar<const C: usize>(vectored_pass: simd::Horizontal) {
@@ -227,10 +248,13 @@ mod tests {
                 let mut mixed = vec![0u8; out_w * C];
                 let done = vectored_pass(&sums, &mut mixed);
                 assert!(done <= out_w);
-                // Whole steps only; other architectures have no SIMD pass.
-                let step = if C == 4 { 2 } else { 8 };
-                let vectored = usize::from(cfg!(target_arch = "aarch64"));
-                assert_eq!(done, out_w / step * step * vectored, "{C}, width {width}");
+                // Whole steps only (none without a SIMD pass).
+                let step = vector_step::<C>();
+                assert_eq!(
+                    done,
+                    out_w / step * step * usize::from(step < usize::MAX),
+                    "{C}, width {width}"
+                );
                 horizontal::<C>(&sums[2 * done * C..], &mut mixed[done * C..]);
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
@@ -243,6 +267,24 @@ mod tests {
         simd_equals_scalar::<2>(simd::gray_alpha);
         simd_equals_scalar::<3>(simd::rgb);
         simd_equals_scalar::<4>(simd::rgba);
+    }
+
+    /// The SIMD vertical sums plus the scalar rest equal the scalar sums, for every length around the steps.
+    #[test]
+    fn the_simd_vertical_pass_equals_the_scalar_pass() {
+        let data: Vec<u8> = (0..5 * 100)
+            .map(|i| (i * i * 37 + i * 11 + 5) as u8)
+            .collect();
+        for len in (0..100).chain([1, 15, 16, 17, 31, 32, 33]) {
+            let rows: [&[u8]; 5] = std::array::from_fn(|k| &data[k * 100..][..len]);
+            let mut scalar = vec![0u16; len];
+            vertical(rows, &mut scalar);
+            let mut mixed = vec![0u16; len];
+            let done = simd::vertical(rows, &mut mixed);
+            assert!(done <= len, "{len}");
+            vertical(rows.map(|row| &row[done..]), &mut mixed[done..]);
+            assert_eq!(mixed, scalar, "length {len}");
+        }
     }
 
     #[test]
