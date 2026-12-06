@@ -1,9 +1,12 @@
-//! WGSL compute shaders for 3x3 convolution and perspective rectification.
+//! WGSL compute shaders for 3x3 convolution, perspective rectification and lens undistortion.
+//!
+//! Shader sources live in `shaders/*.wgsl` and are embedded at compile time. Their buffer
+//! bindings and uniform layouts must stay in sync with the dispatch code in `context`.
 
-/// WGSL compute shader for arbitrary 3x3 2D spatial convolution (Gaussian, Sobel, Laplacian, Sharpen).
+/// WGSL compute shader for 3x3 spatial convolution. Edges are clamped and alpha is preserved.
 pub const CONVOLUTION_2D_WGSL: &str = include_str!("shaders/convolution_2d.wgsl");
 
-/// WGSL compute shader for matrix perspective transformation (homography rectification for barcodes).
+/// WGSL compute shader for perspective rectification with bilinear sampling and a white background.
 pub const PERSPECTIVE_WARP_WGSL: &str = include_str!("shaders/perspective_warp.wgsl");
 
 /// WGSL compute shader for lens distortion removal (OpenCV model: radial `k1 k2 k3`, tangential `p1 p2`).
