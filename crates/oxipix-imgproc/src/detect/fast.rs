@@ -8,12 +8,13 @@
 
 use super::features::{Corner, RING};
 use super::lanes::{Lanes, Wide};
+use super::simd::{Ring, RowsFn, avx2_rows};
 use crate::rows::map_row_bands;
 use std::ops::Range;
 
 /// A picture of at least 7x7 pixels and the threshold.
 #[derive(Clone, Copy)]
-struct Scan<'a> {
+pub(in crate::detect) struct Scan<'a> {
     data: &'a [u8],
     width: usize,
     height: usize,
@@ -46,11 +47,14 @@ fn arc_strength<V: Lanes>(d: &[V; 16]) -> V {
     best
 }
 
-/// An arc of nine holds one pixel of every opposite pair. `true` for the lanes that have a hit in both of the
-/// pairs `(k, k + 8)` and `(k + 4, k + 12)`.
+/// An arc of nine holds one pixel of every opposite pair, so a corner needs a ring value past the threshold
+/// in both of the pairs `(k, k + 8)` and `(k + 4, k + 12)`. For the bright ring that is "the smaller of the
+/// pairs' larger values is above `p + t`"; for the dark ring "the larger of the pairs' smaller values is below
+/// `p - t`". Returns those two values, to be compared once the next compass pairs have been folded in.
 #[inline(always)]
-fn two_pairs<V: Lanes>(k: usize, hit: impl Fn(usize) -> V) -> V {
-    hit(k).or(hit(k + 8)).and(hit(k + 4).or(hit(k + 12)))
+fn two_pairs<V: Lanes>(k: usize, load: impl Fn(usize) -> V) -> (V, V) {
+    let (a, b, c, d) = (load(k), load(k + 8), load(k + 4), load(k + 12));
+    (a.max(b).min(c.max(d)), a.min(b).max(c.min(d)))
 }
 
 /// `f(0..16)` as an array. `std::array::from_fn` is left out of line here, which costs a call per block.
@@ -68,28 +72,31 @@ fn sixteen<V: Lanes>(f: impl Fn(usize) -> V) -> [V; 16] {
 /// Most blocks of a real picture are rejected on the compass pixels, or on those and the diagonals, before the
 /// rest of the ring is read.
 #[inline(always)]
-fn block_strength<V: Lanes>(centre: &[u8], ring: &[&[u8]; 16], at: usize, threshold: V) -> V {
+fn block_strength<V: Lanes>(centre: &[u8], ring: &Ring<'_>, at: usize, threshold: V) -> V {
     let p = V::load(&centre[at..]);
     let (high, low) = (p.add_sat(threshold), p.sub_sat(threshold));
-    let load = |k: usize| V::load(&ring[k][at..]);
-    let bright_at = |k: usize| load(k).gt(high);
-    let dark_at = |k: usize| low.gt(load(k));
+    let load = |k: usize| V::load(ring.block::<V>(k, at));
     let none = V::splat(0);
-    let (mut bright, mut dark) = (two_pairs(0, bright_at), two_pairs(0, dark_at));
+    // A saturating difference is non-zero exactly where the comparison holds, which is all `any` needs.
+    let (bright, dark) = two_pairs(0, load);
+    if !bright.sub_sat(high).or(low.sub_sat(dark)).any() {
+        return none;
+    }
+    let (bright_b, dark_b) = two_pairs(2, load);
+    let (bright, dark) = (
+        bright.min(bright_b).sub_sat(high),
+        low.sub_sat(dark.max(dark_b)),
+    );
     if !bright.or(dark).any() {
         return none;
     }
-    bright = bright.and(two_pairs(2, bright_at));
-    dark = dark.and(two_pairs(2, dark_at));
-    if !bright.or(dark).any() {
-        return none;
-    }
+    let (bright, dark) = (bright.any(), dark.any());
     let c = sixteen(load);
     let mut strength = none;
-    if bright.any() {
+    if bright {
         strength = arc_strength(&sixteen(|k| c[k].sub_sat(p)));
     }
-    if dark.any() {
+    if dark {
         strength = strength.max(arc_strength(&sixteen(|k| p.sub_sat(c[k]))));
     }
     strength.and(strength.gt(threshold))
@@ -101,11 +108,14 @@ impl Scan<'_> {
     fn strength_row<V: Lanes>(&self, y: usize, out: &mut [u8]) -> bool {
         let (w, len) = (self.width, self.width - 6);
         let centre = &self.data[y * w + 3..][..len];
-        let ring: [&[u8]; 16] = std::array::from_fn(|k| {
-            let (dx, dy) = RING[k];
-            let start = (y * w + 3).wrapping_add_signed(dy * w as isize + dx);
-            &self.data[start..][..len]
-        });
+        let ring = Ring::new(
+            std::array::from_fn(|k| {
+                let (dx, dy) = RING[k];
+                let start = (y * w + 3).wrapping_add_signed(dy * w as isize + dx);
+                &self.data[start..][..len]
+            }),
+            len,
+        );
         let threshold = V::splat(self.threshold);
         let out = &mut out[3..][..len];
         let mut seen = V::splat(0);
@@ -129,6 +139,7 @@ impl Scan<'_> {
     }
 
     /// Every corner of `rows`.
+    #[inline(always)]
     fn all<V: Lanes>(&self, rows: Range<usize>) -> Vec<Corner> {
         let mut corners = Vec::new();
         let mut row = vec![0u8; self.width];
@@ -141,6 +152,7 @@ impl Scan<'_> {
     }
 
     /// The corners of `rows` that beat their eight neighbours.
+    #[inline(always)]
     fn maxima<V: Lanes>(&self, rows: Range<usize>) -> Vec<Corner> {
         let mut corners = Vec::new();
         let mut window: [Vec<u8>; 3] = std::array::from_fn(|_| vec![0u8; self.width]);
@@ -205,17 +217,47 @@ fn list_row(row: &[u8], y: usize, corners: &mut Vec<Corner>) {
     }
 }
 
-/// Corners in raster order with their OpenCV scores, computed `V::N` pixels at a time.
-fn run<V: Lanes>(scan: &Scan<'_>, suppress: bool) -> Vec<Corner> {
-    let rows = 3..scan.height - 3;
-    let bands = map_row_bands(rows, scan.width, |rows| {
-        if suppress {
-            scan.maxima::<V>(rows)
-        } else {
-            scan.all::<V>(rows)
+impl<'a> Scan<'a> {
+    /// A picture of at least 7x7 pixels.
+    pub(in crate::detect) fn new(
+        data: &'a [u8],
+        (width, height): (usize, usize),
+        threshold: u8,
+    ) -> Self {
+        Self {
+            data,
+            width,
+            height,
+            threshold,
         }
-    });
-    bands.concat()
+    }
+
+    /// The corners of `rows` (all of them, or only the local maxima), computed `V::N` pixels at a time.
+    #[inline(always)]
+    pub(in crate::detect) fn rows<V: Lanes>(
+        &self,
+        rows: Range<usize>,
+        suppress: bool,
+    ) -> Vec<Corner> {
+        if suppress {
+            self.maxima::<V>(rows)
+        } else {
+            self.all::<V>(rows)
+        }
+    }
+}
+
+/// [`Scan::rows`] with the lanes `V`.
+fn rows_with<V: Lanes>(scan: &Scan<'_>, rows: Range<usize>, suppress: bool) -> Vec<Corner> {
+    scan.rows::<V>(rows, suppress)
+}
+
+/// Corners in raster order with their OpenCV scores, from the kernel `rows` run on bands of rows.
+fn run(scan: &Scan<'_>, suppress: bool, rows: RowsFn) -> Vec<Corner> {
+    map_row_bands(3..scan.height - 3, scan.width, |band| {
+        rows(scan, band, suppress)
+    })
+    .concat()
 }
 
 /// [`run`] with the widest vector that fits the picture.
@@ -228,17 +270,13 @@ pub(super) fn detect(
     if width < 7 || height < 7 {
         return Vec::new();
     }
-    let scan = Scan {
-        data,
-        width,
-        height,
-        threshold,
-    };
-    if width - 6 >= Wide::N {
-        run::<Wide>(&scan, suppress)
+    let scan = Scan::new(data, (width, height), threshold);
+    let rows = avx2_rows(width - 6).unwrap_or(if width - 6 >= Wide::N {
+        rows_with::<Wide>
     } else {
-        run::<[u8; 1]>(&scan, suppress)
-    }
+        rows_with::<[u8; 1]>
+    });
+    run(&scan, suppress, rows)
 }
 
 #[cfg(test)]
@@ -297,7 +335,7 @@ mod tests {
 
     #[rstest]
     fn vector_and_scalar_kernels_match_the_definition(
-        #[values(7, 8, 21, 22, 23, 38, 61)] w: u32,
+        #[values(7, 8, 21, 22, 23, 38, 39, 40, 61, 77)] w: u32,
         #[values(6, 7, 8, 33)] h: u32,
         #[values(0, 1, 20, 254, 255)] threshold: u8,
         #[values(0, 1, 2)] kind: u32,
@@ -308,13 +346,8 @@ mod tests {
             let want = reference(&image, threshold, suppress);
             assert_eq!(detect(image.as_raw(), size, threshold, suppress), want);
             if size.1 >= 7 {
-                let scan = Scan {
-                    data: image.as_raw(),
-                    width: size.0,
-                    height: size.1,
-                    threshold,
-                };
-                assert_eq!(run::<[u8; 1]>(&scan, suppress), want);
+                let scan = Scan::new(image.as_raw(), size, threshold);
+                assert_eq!(run(&scan, suppress, rows_with::<[u8; 1]>), want);
             }
         }
     }

@@ -8,6 +8,7 @@
 //! kernel is reachable as `oxipix::imgproc::<name>` through the `oxipix` facade, or `oxipix_imgproc::<name>`.
 
 #![deny(missing_docs)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[macro_use]
 #[path = "generated/median_networks.rs"]
