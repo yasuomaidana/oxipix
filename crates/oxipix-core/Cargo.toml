@@ -1,8 +1,8 @@
 [package]
 name = "oxipix-core"
-description = "Shared building blocks of the oxipix crates: BT.601 luminance and row bands"
+description = "Shared building blocks of the oxipix image processing crates: BT.601 luminance and row bands"
 documentation = "https://docs.rs/oxipix-core"
-keywords = ["image", "computer-vision"]
+keywords = ["image", "image-processing", "computer-vision"]
 categories = ["multimedia::images", "computer-vision"]
 version.workspace = true
 edition.workspace = true

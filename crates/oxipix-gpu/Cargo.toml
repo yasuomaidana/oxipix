@@ -1,8 +1,8 @@
 [package]
 name = "oxipix-gpu"
-description = "Optional wgpu acceleration for `image` buffers with a CPU fallback"
+description = "wgpu convolution, perspective warp and undistortion for `image` buffers, with a CPU fallback"
 documentation = "https://docs.rs/oxipix-gpu"
-keywords = ["image", "gpu", "wgpu"]
+keywords = ["image", "gpu", "wgpu", "image-processing", "computer-vision"]
 categories = ["multimedia::images", "computer-vision"]
 version.workspace = true
 edition.workspace = true

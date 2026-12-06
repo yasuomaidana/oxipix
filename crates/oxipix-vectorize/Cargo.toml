@@ -1,8 +1,8 @@
 [package]
 name = "oxipix-vectorize"
-description = "Raster-to-vector tracing: Otsu, Moore-neighbour contours, RDP and SVG output"
+description = "Raster-to-vector tracing of `image` buffers: Otsu, Moore-neighbour contours, RDP and SVG output"
 documentation = "https://docs.rs/oxipix-vectorize"
-keywords = ["image", "vectorize", "svg", "tracing"]
+keywords = ["image", "vectorize", "svg", "tracing", "computer-vision"]
 categories = ["multimedia::images", "computer-vision"]
 version.workspace = true
 edition.workspace = true

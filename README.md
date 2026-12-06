@@ -6,25 +6,172 @@
 [![MSRV](https://img.shields.io/badge/rustc-1.89%2B-blue.svg)](https://blog.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Document-capture building blocks for Rust, on top of the [`image`](https://crates.io/crates/image) crate.**
+**Pure-Rust OpenCV-style image processing kernels on [`image`](https://crates.io/crates/image) buffers.**
 
-oxipix turns a phone photograph of a page or receipt into something a recogniser can read: it straightens a tilted
-page, stitches overlapping strips, and traces shapes into SVG. An optional wgpu path runs the heavy pixel work on the
-GPU (Metal, Vulkan or DX12) and falls back to the CPU when there is no adapter. It is pure Rust: no system OpenCV, no
-libclang, no C++ toolchain.
+oxipix aims to replace the OpenCV functions people actually use (filtering, morphology, edges and contours, warps,
+features, template matching and more) without a native toolchain: no system OpenCV, no libclang, no C++ compiler.
+Optional wgpu acceleration, mosaic stitching and raster-to-vector tracing sit beside the kernels. Capturing documents
+from phone photographs is one use of them, not the scope of the project.
 
-oxipix does not replace `image` or `rxing`. It adds what they deliberately do not have.
+**Where it stands:** parity with OpenCV is a goal that has **not been reached**. oxipix covers a part of OpenCV, not
+all of it (no codecs, video I/O, GUI, camera calibration or DNN), and OpenCV is faster on most measured operations:
+see [Performance](#performance-against-opencv). The plans that set the scope and the speed bar,
+[ADR-0005](https://github.com/yasuomaidana/oxipix/blob/main/docs/adr/0005-opencv-parity-scope.md) and
+[ADR-0006](https://github.com/yasuomaidana/oxipix/blob/main/docs/adr/0006-adoption-gate.md), are still **Proposed**.
 
-`oxipix` is a facade: each module is its own crate (`oxipix-imgproc`, `oxipix-gpu`, `oxipix-mosaic`,
-`oxipix-vectorize`, over the shared `oxipix-core`), released with the same version number.
+> **Released versus `main`:** crates.io has only **0.1.0**. It contains `mosaic`, `vectorize` and `gpu` in a single
+> crate. It has **no `imgproc`, no `parallel` and no sub-crates**. Everything else described here is on `main` until the
+> next release.
 
-| Feature | Default | Module | What it gives you |
+## Crates
+
+All of them live in this repository. Only `oxipix` is on crates.io today.
+
+| Crate | In the facade as | Default | Contents |
 |---|---|---|---|
-| `mosaic` | yes | `oxipix::mosaic` | Strip overlap detection (zero-mean absolute difference), drift estimation by phase correlation, quadrilateral unwarping, pairwise and multi-frame feathered stitching, feature-based panoramas, luma helpers |
-| `vectorize` | yes | `oxipix::vectorize` | Otsu thresholding, Moore-neighbour contour tracing, Ramer-Douglas-Peucker simplification, SVG path output |
-| `gpu` | no | `oxipix::gpu` | wgpu 3x3 convolution and bilinear perspective warp on `ImageBuffer<Rgba<u8>, _>` through `GpuImageExt`; pipelines compiled once per process; CPU fallback |
+| [`oxipix`](https://github.com/yasuomaidana/oxipix) | - | - | facade that re-exports the crates below |
+| [`oxipix-imgproc`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-imgproc) | `oxipix::imgproc` | yes | the OpenCV-style kernels |
+| [`oxipix-gpu`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-gpu) | `oxipix::gpu` | no | wgpu convolution, warp and undistortion with CPU fallback |
+| [`oxipix-mosaic`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-mosaic) | `oxipix::mosaic` | yes | registration, unwarping, stitching |
+| [`oxipix-vectorize`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-vectorize) | `oxipix::vectorize` | yes | tracing to SVG |
+| [`oxipix-core`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-core) | - | - | shared luminance and row bands |
+
+## What exists
+
+Paths are under `oxipix::`. "OpenCV" names the closest counterpart; a name there does not promise identical borders,
+rounding, parameters or types. A dash means there is no direct counterpart. Image kernels work on 8-bit `image` buffers.
+
+### Filters (`imgproc`)
+
+| oxipix | OpenCV |
+|---|---|
+| `blur::box_blur` | `cv::blur` |
+| `blur::{gaussian_blur, gaussian_blur_radius}` | `cv::GaussianBlur` |
+| `median::median_blur` | `cv::medianBlur` |
+| `bilateral::bilateral_filter` | `cv::bilateralFilter` |
+| `filter2d::filter2d` (square, odd side) | `cv::filter2D` |
+| `gradient::{sobel_x, sobel_y}` (3x3, `i16` output) | `cv::Sobel` |
+| `gradient::laplacian` | `cv::Laplacian` (`ksize = 1`) |
+| `gradient::scale_abs` | `cv::convertScaleAbs` |
+| `gradient::normalize_abs` | - |
+| `pyramid::pyr_down` | `cv::pyrDown` |
+| `sharpen::{unsharp_mask, laplacian_sharpen}` | - |
+
+### Morphology (`imgproc::morph`, greyscale, rectangular window)
+
+| oxipix | OpenCV |
+|---|---|
+| `erode`, `dilate` | `cv::erode`, `cv::dilate` |
+| `open`, `close`, `top_hat`, `black_hat`, `gradient` | `cv::morphologyEx` |
+
+### Detection (`imgproc`)
+
+| oxipix | OpenCV |
+|---|---|
+| `canny::canny` (includes a Gaussian blur, sigma 1.4) | `cv::GaussianBlur` + `cv::Canny` |
+| `canny::canny_from_gradients` | `cv::Canny` (derivative input) |
+| `contours::find_contours` | `cv::findContours` |
+| `contours::approx_poly_dp` | `cv::approxPolyDP` |
+| `contours::contour_area`, `contours::bounding_rect` | `cv::contourArea`, `cv::boundingRect` |
+| `components::connected_components_with_stats` | `cv::connectedComponentsWithStats` |
+| `template::match_template` (SSE, cross-correlation, both also normalised) | `cv::matchTemplate` |
+
+### Colour, arithmetic and thresholds (`imgproc`)
+
+| oxipix | OpenCV |
+|---|---|
+| `arith::add_weighted` | `cv::addWeighted` |
+| `arith::convert_scale` | `cv::Mat::convertTo` |
+| `threshold::histogram` | `cv::calcHist` |
+| `threshold::{otsu_level, threshold_binary}` | `cv::threshold` (`THRESH_OTSU`, `THRESH_BINARY`) |
+| `threshold::rgb_to_hsv_full` | `cv::cvtColor` (`HSV_FULL`, one pixel) |
+| `threshold::in_range_hsv` | `cv::cvtColor` + `cv::inRange` |
+| `equalize::equalize_hist` | `cv::equalizeHist` |
+| `clahe::clahe` | `cv::CLAHE` |
+| `hash::phash` | `cv::img_hash::PHash` |
+| `hash::{dhash, hamming_distance}` | - |
+
+### Geometry (`imgproc`)
+
+| oxipix | OpenCV |
+|---|---|
+| `warp::{warp_affine, warp_affine_into}` (destination-to-source map, bilinear) | `cv::warpAffine` with `WARP_INVERSE_MAP` |
+| `warp::{warp_perspective, warp_perspective_into}` | `cv::warpPerspective` with `WARP_INVERSE_MAP` |
+| `warp::{remap, remap_into}` (bilinear, black border) | `cv::remap` |
+| `warp::invert_affine` | `cv::invertAffineTransform` |
+| `warp::homography` (four point pairs) | `cv::getPerspectiveTransform` |
+| `warp::solve8` (8x8 linear system) | - |
+| `undistort::undistort`, with `Intrinsics` and `Distortion` | `cv::undistort` |
+| `distance::{euclidean, city_block, chessboard}` | `cv::distanceTransform` |
+| `phase::phase_correlate` | `cv::phaseCorrelate` |
+
+### Features (`imgproc::features`)
+
+| oxipix | OpenCV |
+|---|---|
+| `fast9`, `suppress_non_max` | `cv::FAST` |
+| `strongest` | `cv::KeyPointsFilter::retainBest` |
+| `brief` (you supply the test pattern) | `BriefDescriptorExtractor` (contrib) |
+| `hamming`, `match_nearest` | `cv::BFMatcher` with `NORM_HAMMING` |
+
+### Hough (`imgproc::hough`)
+
+| oxipix | OpenCV |
+|---|---|
+| `hough_lines` (1 px and 1 degree resolution) | `cv::HoughLines` |
+| `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
+
+### Quality metrics (`imgproc::quality`, greyscale)
+
+| oxipix | OpenCV |
+|---|---|
+| `mse`, `psnr` | `cv::PSNR` (identical images give 100 in oxipix) |
+| `ssim` | `cv::quality::QualitySSIM` (contrib) |
+
+### GPU (`gpu`, feature `gpu`, RGBA8 only)
+
+| oxipix | What it does |
+|---|---|
+| `GpuImageExt::{gpu_filter3x3, gpu_blur3x3, gpu_laplacian_sharpen}` | 3x3 convolution |
+| `GpuImageExt::gpu_warp_perspective` | bilinear perspective warp, white outside the source |
+| `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
+| `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
+| `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
+| `shaders` | the WGSL sources |
+
+wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL modules.
+
+### Mosaic (`mosaic`)
+
+| oxipix | What it does |
+|---|---|
+| `unwarp_quad_rgba` | straighten a quadrilateral into a rectangle |
+| `auto_dewarp_dominant_quad` | crop to the bounding box of the dominant page |
+| `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
+| `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
+| `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
+| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels`, `MosaicError` | helpers |
+
+### Vectorize (`vectorize`)
+
+| oxipix | What it does |
+|---|---|
+| `vectorize_rgba_to_svg`, `VectorizeConfig` | raster to SVG |
+| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace |
+| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification |
+| `VectorizedGraphic`, `SvgVectorPath` | result types and SVG output |
 
 ## Install
+
+For what is described here (`main`, unreleased, so it can change without notice; pin a `rev`):
+
+```toml
+[dependencies]
+oxipix = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+image = { version = "0.25", features = ["png", "jpeg"] }
+```
+
+For the published 0.1.0 (`mosaic`, `vectorize`, `gpu` only; the imgproc example below does not compile with it):
 
 ```toml
 [dependencies]
@@ -32,12 +179,46 @@ oxipix = "0.1"
 image = { version = "0.25", features = ["png", "jpeg"] }
 ```
 
-oxipix depends on `image` with default features off, so it never decides which codecs you carry. Enable the ones you
-need on your own `image` dependency. Opt in to the GPU path with `oxipix = { version = "0.1", features = ["gpu"] }`.
-
+oxipix depends on `image` with default features off, so enable the codecs you need on your own dependency.
 Requires Rust 1.89 or newer.
 
+### Features
+
+| Feature | Default | Effect | In 0.1.0 |
+|---|---|---|---|
+| `imgproc` | yes | the kernels | no |
+| `mosaic` | yes | registration and stitching (enables `imgproc`) | yes, without `imgproc` |
+| `vectorize` | yes | tracing to SVG | yes |
+| `gpu` | no | wgpu acceleration | yes, filter and warp only |
+| `parallel` | no | threaded kernels (enables `imgproc`) | no |
+
+With `parallel`, these split large outputs (262,144 elements and up) into row bands on the rayon pool: box and
+Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, sharpening, CLAHE, the warps, `remap`, `undistort`, the FFTs
+behind `match_template` and `phase_correlate`, and `stitch_frames_feathered`; functions built on them benefit in those
+stages. Results are the same with and without it. Choose the thread count with
+`rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
+
 ## Quickstart
+
+Kernels (`main` only): blur, find edges, and list the outlines of a mask.
+
+```rust
+use image::{GrayImage, Luma};
+use oxipix::imgproc::{blur, canny, contours, morph, threshold};
+
+let picture = GrayImage::from_fn(64, 64, |x, y| {
+    Luma([if (16..48).contains(&x) && (16..48).contains(&y) { 220 } else { 20 }])
+});
+
+let smooth = blur::gaussian_blur(&picture, 1.1);
+let edges = canny::canny(&picture, 50.0, 150.0);
+let mask = threshold::threshold_binary(&smooth, threshold::otsu_level(&smooth));
+let cleaned = morph::open(&mask, 1, 1);
+let outlines = contours::find_contours(&cleaned, contours::Retrieval::External);
+
+assert_eq!(edges.dimensions(), picture.dimensions());
+assert_eq!(outlines.len(), 1);
+```
 
 Straighten a tilted receipt:
 
@@ -63,106 +244,189 @@ Trace a shape into SVG:
 use image::{Rgba, RgbaImage};
 use oxipix::vectorize::{VectorizeConfig, vectorize_rgba_to_svg};
 
-fn main() {
-    let scan = RgbaImage::from_fn(64, 64, |x, y| {
-        if (16..48).contains(&x) && (16..48).contains(&y) {
-            Rgba([0, 0, 0, 255])
-        } else {
-            Rgba([255, 255, 255, 255])
-        }
-    });
+let scan = RgbaImage::from_fn(64, 64, |x, y| {
+    if (16..48).contains(&x) && (16..48).contains(&y) {
+        Rgba([0, 0, 0, 255])
+    } else {
+        Rgba([255, 255, 255, 255])
+    }
+});
 
-    let graphic = vectorize_rgba_to_svg(&scan, VectorizeConfig { grid_step: 1.0, rdp_epsilon: 1.5 });
-    assert_eq!(graphic.paths.len(), 1);
-    println!("{}", graphic.to_svg_string());
-}
+let graphic = vectorize_rgba_to_svg(&scan, VectorizeConfig { grid_step: 1.0, rdp_epsilon: 1.5 });
+assert_eq!(graphic.paths.len(), 1);
+println!("{}", graphic.to_svg_string());
 ```
 
-Blur on the GPU (needs the `gpu` feature; the same call runs on the CPU when no adapter exists):
+Blur on the GPU (feature `gpu`; the same call runs on the CPU when there is no adapter):
 
-```rust,ignore
+```rust
+# #[cfg(feature = "gpu")]
+# {
 use oxipix::gpu::GpuImageExt;
 
+let page = image::RgbaImage::new(64, 64);
 let blurred = page.gpu_blur3x3();
+assert_eq!(blurred.dimensions(), (64, 64));
+# }
 ```
 
-Runnable versions of all three live in [`examples/`](https://github.com/yasuomaidana/oxipix/tree/main/examples): `cargo run --example unwarp_receipt`,
-`cargo run --example vectorize_svg`, `cargo run --example gpu_blur --features gpu`.
+Runnable programs are in [`examples/`](https://github.com/yasuomaidana/oxipix/tree/main/examples): `unwarp_receipt`, `vectorize_svg`,
+`gpu_blur` (`--features gpu`), `gpu_vs_threads` and `gpu_chain` (`--features gpu,parallel`).
 
-## How it fits together
+## Performance against OpenCV
 
-```mermaid
-flowchart LR
-    A[image::RgbaImage] --> M["mosaic<br/>unwarp, overlap, stitch"]
-    A --> V["vectorize<br/>Otsu, trace, simplify"]
-    A --> G["gpu<br/>filter, warp"]
-    G --> W["wgpu<br/>Metal / Vulkan / DX12"]
-    G --> C[CPU reference]
-    M -. "with gpu: one RGBA warp" .-> G
-    M --> I["imgproc<br/>homography, warp, contours,<br/>phase correlation, features"]
-    V --> SVG[SVG paths]
-```
+> **Indicative numbers, not release-gate results.** Measured 2026-12-05 on one Apple M3 (8 threads, macOS,
+> aarch64) against OpenCV 5.1.0 (Homebrew build with the KleidiCV 26.09 and carotene HALs, TBB). The load average was
+> 4 at the start of the run and 19 at the end. Nothing here is measured on x86_64.
 
-## OpenCV-style kernels (`imgproc`)
+**Short version: OpenCV is still faster on most of what was measured.** Of 26 rows with comparable timings (the
+ORB row is excluded, `find_contours` was not measured), oxipix is within 1.05x of OpenCV or faster on **7 on one
+thread** and **6 on all threads**; it is slower on 19 and 20. In the size sweep it is within 1.05x or faster in 5 of 24
+cells on one thread and 2 of 24 on all threads. Some of these rows are `not checked`. The largest gaps are the median
+filter (7x to 14x on one or all threads, 27x on the small photograph), FAST corners (4.8x), the distance transform
+(4x), bilateral filtering, erosion, `pyrDown` and, on all threads, the unthreaded `convert_scale` (5.3x).
 
-Fast 8-bit kernels written so the compiler can vectorise them, with the same results as `imageproc`:
-`imgproc::template::match_template` (FFT, all four `imageproc` scores), `imgproc::morph` (erode, dilate, open, close,
-top-hat, black-hat, gradient) and `imgproc::median::median_blur`, plus `blur`, `pyramid`, `gradient` (Sobel, Laplacian), `canny`, `bilateral` and
-`filter2d`. On a 451 x 300 photograph, a 40 x 40 template takes
-2.3 ms against 120 ms for `imageproc`, a 5 x 5 median over RGB takes 3.2 ms against 17 ms, and a 5 x 5 erosion of a
-303 x 384 mask takes 33 us against 89 us; a Gaussian blur of an RGB photograph takes 0.26 ms against 1.7 ms and
-Canny 1.1 ms against 4.9 ms (`cargo bench --bench imgproc_vs_imageproc`, Apple M-series, one thread).
-With the `parallel` feature the blur, pyrDown, median, bilateral, warp and `filter2d` kernels split large pictures into row bands on the rayon pool (about a quarter of a megapixel and up; smaller pictures stay on the calling thread because threads cost more than they save). Run inside `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)` to choose the thread count.
-The [rust-cv-guide performance queue](https://github.com/yasuomaidana/rust-cv-guide/blob/main/PERF_QUEUE.md) tracks
-the remaining gaps to OpenCV 5.1.0.
+Times are median wall-clock milliseconds, without image decoding. `ratio` is oxipix time divided by OpenCV time:
+below 1 oxipix is faster, above 1 it is slower. **One thread** is oxipix in a one-thread rayon pool against
+`cv::setNumThreads(1)`, both allocating a fresh output on every call. **All threads** is oxipix with `parallel` on the
+default rayon pool against OpenCV's default 8 threads; there OpenCV reuses its output buffer and oxipix allocates one.
+Kernels without a threaded path, and outputs under 262,144 elements, run on one thread in both columns. The measured
+oxipix source is commit `fdb620e`, whose files are identical to `95f1727` on `main`.
 
-## Measured performance
+**Output check** compares only the output size and mean value (within 2 grey levels or 5 %), or the element count
+(within 25 %; 35 % for matches). `match` is therefore not pixel-for-pixel parity. `not checked` means the harness has
+no fingerprint for that result (a float map, a list, a number, or an `Option` wrapper), so equal work is not confirmed.
 
-`cargo bench --features gpu --bench gpu_vs_cpu`, Apple M3 (Metal), 1600 x 1200 RGBA, criterion median, **including
-upload and readback**:
+### Tutorial-sized inputs (ms)
 
-| Operation | GPU | CPU reference | `imageproc` |
-|---|---|---|---|
-| 3x3 filter | 4.2 ms | 25.8 ms | 15.1 ms (RGB only) |
-| Perspective warp | 4.7 ms | 19.9 ms | n/a |
+| Operation (oxipix / OpenCV) | Input | 1 thread: oxipix | OpenCV | ratio | All threads: oxipix | OpenCV | ratio | Output check |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `arith::add_weighted` / `addWeighted` | 320x240 RGB | 0.064 | 0.038 | 1.68 | 0.065 | 0.018 | 3.61 | not checked (a) |
+| `arith::convert_scale` / `convertTo` | 600x400 RGB | 0.137 | 0.064 | 2.14 | 0.137 | 0.026 | 5.27 | match |
+| `quality::psnr` / PSNR | 868x600 grey | 0.022 | 0.146 | 0.15 | 0.022 | 0.089 | 0.25 | not checked (a, b) |
+| `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.763 | 3.097 | 1.86 | 5.557 | 3.038 | 1.83 | not checked (a, b) |
+| `features::fast9` + non-max / `FAST` | 868x600 grey | 2.691 | 0.564 | 4.77 | 2.724 | 0.565 | 4.82 | match (c) |
+| FAST + `features::strongest` / `ORB` | 868x600 grey | 2.489 | 6.597 | 0.38 | 2.477 | 6.555 | 0.38 | different work (d) |
+| FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 7.433 | 2.369 | 3.14 | 7.189 | 2.308 | 3.11 | match (e) |
+| `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.884 | 0.586 | 1.51 | 0.277 | 0.152 | 1.82 | match |
+| `otsu_level` + `threshold_binary` / `THRESH_OTSU` | 384x303 grey | 0.036 | 0.030 | 1.20 | 0.037 | 0.032 | 1.16 | match |
+| `threshold::in_range_hsv` / `cvtColor` + `inRange` | 320x240 RGB | 0.260 | 0.124 | 2.10 | 0.261 | 0.124 | 2.10 | match |
+| `equalize::equalize_hist` / `equalizeHist` | 868x600 grey | 0.319 | 0.254 | 1.26 | 0.320 | 0.567 | 0.56 | match |
+| `morph::erode` 5x5 / `erode` | 384x303 grey | 0.038 | 0.010 | 3.80 | 0.038 | 0.010 | 3.80 | match |
+| `morph::top_hat` 7x7 / `morphologyEx` | 384x303 grey | 0.070 | 0.028 | 2.50 | 0.070 | 0.028 | 2.50 | match |
+| `distance::euclidean` / `distanceTransform` | 384x303 mask | 0.995 | 0.249 | 4.00 | 0.980 | 0.250 | 3.92 | not checked (a, f) |
+| `contours::find_contours` / `findContours` | 560x420 mask | not measured | 0.158 | - | not measured | 0.132 | - | - |
+| `blur::box_blur` 5x5 / `blur` | 451x300 RGB | 0.229 | 0.239 | 0.96 | 0.108 | 0.239 | 0.45 | match |
+| `blur::gaussian_blur` 1.1 / `GaussianBlur` | 451x300 RGB | 0.271 | 0.198 | 1.37 | 0.128 | 0.081 | 1.58 | match (g) |
+| `median::median_blur` 5x5 / `medianBlur` | 451x300 RGB | 3.221 | 0.435 | 7.40 | 3.228 | 0.118 | 27.36 | match |
+| `bilateral::bilateral_filter` d=5 / `bilateralFilter` | 451x300 RGB | 3.416 | 0.806 | 4.24 | 0.854 | 0.437 | 1.95 | match (h) |
+| `filter2d::filter2d` 5x5 / `filter2D` | 451x300 RGB | 0.862 | 0.662 | 1.30 | 0.444 | 0.662 | 0.67 | match |
+| Gaussian + `gradient::laplacian` / `Laplacian` | 868x600 grey | 0.896 | 0.746 | 1.20 | 0.650 | 0.514 | 1.26 | match (i) |
+| `gradient::sobel_x` + `scale_abs` / `Sobel` | 868x600 grey | 0.098 | 0.144 | 0.68 | 0.102 | 0.148 | 0.69 | match |
+| `canny::canny` / `GaussianBlur` + `Canny` | 868x600 grey | 1.752 | 2.214 | 0.79 | 1.631 | 0.754 | 2.16 | match |
+| Canny + `hough::hough_lines` / `HoughLines` | 868x600 grey | 5.944 | 6.727 | 0.88 | 5.846 | 2.368 | 2.47 | match |
+| `hough::hough_circles` / `HoughCircles` | 384x303 grey | 0.899 | 3.944 | 0.23 | 0.899 | 1.405 | 0.64 | not checked (a, j) |
+| `pyramid::pyr_down` x3 / `pyrDown` | 451x300 RGB | 0.136 | 0.045 | 3.02 | 0.137 | 0.037 | 3.70 | match |
+| `warp::warp_affine` / `warpAffine` | 512x512 RGB | 0.632 | 0.264 | 2.39 | 0.203 | 0.075 | 2.71 | match |
+| `template::match_template` SSE / `TM_SQDIFF` | 451x300 vs 40x40 grey | 1.061 | 1.635 | 0.65 | 1.058 | 0.878 | 1.21 | not checked (a) |
 
-Small images are faster on the CPU because of transfer overhead; measure at your own sizes before enabling `gpu`. The
-CPU reference is a single-threaded specification the shaders must match, not an optimised kernel. Methodology and
-fairness rules: [`docs/04_BENCHMARK_METHODOLOGY.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/04_BENCHMARK_METHODOLOGY.md).
+Notes:
 
-## Compared with the `opencv` crate
+- (a) No comparable fingerprint on one or both sides.
+- (b) The OpenCV side is the PSNR or SSIM formula written with OpenCV primitives, not a dedicated OpenCV function, and
+  the second input is blurred by each side's own library. The PSNR figure is not stable: an optimised build of the same
+  code (fat LTO, `target-cpu=native`) measured 0.160 ms instead of 0.022 ms.
+- (c) The harness flags this row `mismatch` because another library it measures finds fewer corners; oxipix (2097
+  corners) and OpenCV (2091) agree.
+- (d) **Not like for like.** The oxipix side is FAST-9 plus keeping the 250 strongest; OpenCV runs full ORB
+  (multi-scale, orientation, descriptors). oxipix has no ORB.
+- (e) Compares the number of matches that agree with the known shift; the BRIEF test patterns differ.
+- (f) oxipix computes the exact Euclidean transform; OpenCV's `DIST_L2` with a 3x3 mask is an approximation.
+- (g) oxipix uses a 7x7 window here (`ceil(2 sigma)` taps a side), OpenCV was given 5x5: oxipix does more work.
+- (h) The spatial sigma differs: 2 for oxipix, 30 for OpenCV.
+- (i) The Laplacian apertures differ: oxipix has the `ksize = 1` stencil, OpenCV was run with `ksize = 3`.
+- (j) The circle thresholds do not mean exactly the same in both implementations.
 
-|  | oxipix | [`opencv`](https://crates.io/crates/opencv) |
-|---|---|---|
-| Build requirements | `cargo add`; a Rust toolchain | A system OpenCV 4.x/5.x, libclang and a C++ compiler |
-| GPU | wgpu: Metal, Vulkan, DX12 | CUDA modules or OpenCL, depending on how OpenCV was built |
-| Scope | Document capture: unwarp, overlap, stitch, vectorize, GPU filter and warp | All of OpenCV |
-| Image type | `image::ImageBuffer` | `core::Mat` (BGR by default) |
-| Output | Includes SVG | Raster only |
+### Size sweep, one thread (ms)
 
-OpenCV is far larger; oxipix covers one slice of it, without a native toolchain. A function-by-function mapping and a
-reproducible head-to-head benchmark are planned: see
-[`docs/plans/OPENCV_STYLE_DOCS_PLAN.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/plans/OPENCV_STYLE_DOCS_PLAN.md). Until it lands, no speed claim against
-OpenCV is made here.
+| Operation | 640x480: oxipix / OpenCV (ratio) | 1920x1080 | 3840x2160 |
+|---|---:|---:|---:|
+| Gaussian blur 1.1, RGB (g) | 0.586 / 0.435 (1.35) | 3.921 / 2.908 (1.35) | 16.527 / 11.586 (1.43) |
+| Sobel x, grey | 0.059 / 0.087 (0.68) | 0.365 / 0.541 (0.67) | 2.019 / 2.266 (0.89) |
+| Canny with blur, grey | 1.003 / 1.443 (0.70) | 5.868 / 6.622 (0.89) | 21.297 / 19.122 (1.11) |
+| Median 5x5, RGB | 7.113 / 0.925 (7.69) | 47.944 / 5.560 (8.62) | 194.575 / 21.635 (8.99) |
+| Erode 5x5, grey | 0.076 / 0.026 (2.92) | 0.457 / 0.168 (2.72) | 2.015 / 0.657 (3.07) |
+| Bilateral d=5, RGB (h) | 7.076 / 1.817 (3.89) | 48.512 / 12.405 (3.91) | 188.994 / 50.008 (3.78) |
+| Warp affine, RGB | 0.736 / 0.310 (2.37) | 4.926 / 2.009 (2.45) | 20.904 / 8.879 (2.35) |
+| pyrDown, RGB | 0.217 / 0.071 (3.06) | 1.457 / 0.471 (3.09) | 6.418 / 2.402 (2.67) |
+
+### Size sweep, all threads (ms)
+
+| Operation | 640x480: oxipix / OpenCV (ratio) | 1920x1080 | 3840x2160 |
+|---|---:|---:|---:|
+| Gaussian blur 1.1, RGB (g) | 0.233 / 0.162 (1.44) | 1.098 / 0.813 (1.35) | 3.870 / 3.054 (1.27) |
+| Sobel x, grey | 0.059 / 0.087 (0.68) | 0.380 / 0.389 (0.98) | 2.069 / 1.658 (1.25) |
+| Canny with blur, grey | 0.981 / 0.457 (2.15) | 4.991 / 1.784 (2.80) | 17.455 / 4.929 (3.54) |
+| Median 5x5, RGB | 2.431 / 0.218 (11.15) | 14.792 / 1.312 (11.27) | 61.534 / 4.536 (13.57) |
+| Erode 5x5, grey | 0.078 / 0.026 (3.00) | 0.457 / 0.168 (2.72) | 2.004 / 0.663 (3.02) |
+| Bilateral d=5, RGB (h) | 1.593 / 0.669 (2.38) | 11.968 / 3.188 (3.75) | 42.716 / 11.134 (3.84) |
+| Warp affine, RGB | 0.229 / 0.086 (2.66) | 1.176 / 0.469 (2.51) | 4.783 / 2.196 (2.18) |
+| pyrDown, RGB | 0.220 / 0.029 (7.59) | 0.437 / 0.139 (3.14) | 1.472 / 0.584 (2.52) |
+
+The sweep scales two photographs to each size; the two sides use their own resize filters. Notes (g) and (h) apply.
+All sweep rows pass the output check.
+
+Operations in the inventory above that have no row here are **not measured** against OpenCV, among them
+`find_contours`, `approx_poly_dp`, CLAHE, sharpening, `undistort`, `remap`, connected components, perceptual hashes,
+phase correlation, dilation and the other compound morphology, and everything in `mosaic` and `vectorize`.
+
+The harness is `comparisons/opencv` in [rust-cv-guide](https://github.com/yasuomaidana/rust-cv-guide); how to
+reproduce is in [`docs/04_BENCHMARK_METHODOLOGY.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/04_BENCHMARK_METHODOLOGY.md).
+
+### GPU against the threaded CPU kernels
+
+Measured 2026-12-02 on an Apple M3 (Metal, unified memory) at load average 9.4 to 7.2, RGBA 3x3 filter, milliseconds
+including upload and readback. It compares oxipix with itself, not with OpenCV.
+
+| Operations in the chain | 640x480: CPU all threads / GPU | 1920x1080 | 3840x2160 |
+|---|---:|---:|---:|
+| 1 | 0.35 / 0.87 | 2.26 / 3.21 | 9.26 / 15.53 |
+| 4 | 1.33 / 1.14 | 8.79 / 7.37 | 31.88 / 21.09 |
+| 16 | 5.74 / 2.50 | 34.86 / 12.96 | 138.40 / 52.03 |
+
+For one operation the threaded CPU kernel wins; the GPU pays off for long chains. The chain API used here
+(`GpuContext::chain`) is hidden and experimental: each `GpuImageExt` call uploads and reads back on its own, and calling
+the GPU once per operation never beat the threads. The warp figures of that study predate the current CPU warp kernel
+and are not repeated here. Details:
+[`07_GPU_CHAINS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/07_GPU_CHAINS.md).
 
 ## Known limitations
 
+- Only part of OpenCV is covered, and most measured operations are slower than OpenCV (above). Nothing has passed the
+  proposed adoption gate as a release result.
+- Kernels take 8-bit `image` buffers (RGB channel order, no `Mat`, no region-of-interest views). Several are
+  greyscale only: morphology, Canny, contours, components, Hough, CLAHE, quality metrics, phase correlation.
+- Parameters are fewer than in OpenCV: morphology has rectangular windows only, `canny` fixes its blur,
+  `hough_lines` fixes its resolution. Invalid arguments such as a non-positive sigma, an oversized blur
+  radius or an even `filter2d` side panic.
+- `parallel` is off by default.
+- `gpu` takes RGBA8 only. A buffer over the device's storage binding limit, like a missing adapter, falls back to the
+  single-threaded CPU reference, not to the `imgproc` kernels.
 - With `gpu`, `unwarp_quad_rgba` fills pixels outside the source with white; the CPU warp leaves them transparent black.
-- `estimate_orthogonal_drift_ecc` (the name is historical; it uses phase correlation) measures the cross-axis shift in
-  a window of at most 512 x 128 pixels from the middle of the overlap, and ignores drifts of a quarter of the cross
-  extent or more.
-- `auto_dewarp_dominant_quad` finds the largest outer contour of an Otsu mask (outlined or filled, bright on dark or
-  dark on bright) and crops to its bounding box; it does not estimate a perspective quad.
-- The Moore tracer stops a contour after 1000 steps.
-
-Details and what is planned: [`docs/01_ARCHITECTURE.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/01_ARCHITECTURE.md) §5 and
-[`docs/03_ROADMAP.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/03_ROADMAP.md).
+- `estimate_orthogonal_drift_ecc` (a historical name; it uses phase correlation) compares a window of at most 512 x 128
+  pixels from the middle of the overlap. It returns 0 for overlaps under 4 px, for a weak correlation peak, and for
+  drifts of a quarter of the cross extent or more.
+- `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
+- `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
+  perspective quad.
+- The `vectorize` Moore tracer stops a contour after 1000 steps. (`imgproc::contours` is a separate implementation.)
+- `vectorize::otsu_threshold` and `imgproc::threshold::otsu_level` are separate functions.
+- CI tests Linux x86_64, Linux arm64 and macOS arm64. wasm32, iOS and Android builds are not checked.
 
 ## Relationship to upstream
 
-CPU-side improvements (SIMD colour conversion, barcode binarizer speed-ups) are developed as opt-in features on forks
-of `image` and `rxing` and proposed upstream. See [`docs/FORKS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/FORKS.md). The earlier plan to replace those
-crates is archived in [`docs/archive`](https://github.com/yasuomaidana/oxipix/tree/main/docs/archive).
+CPU improvements to `image` and `rxing` themselves are developed as opt-in features on forks and proposed upstream; see
+[`docs/FORKS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/FORKS.md). oxipix does not replace either crate.
 
 ## Documentation
 
