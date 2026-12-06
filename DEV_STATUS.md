@@ -1,11 +1,12 @@
 # oxipix development status
 
-## Direction (2026-10)
+## Direction (2026-12)
 
-oxipix no longer replaces `image` / `rxing`. It is a single crate holding only what cannot live
-upstream: wgpu acceleration and generic document-capture CV (mosaic, vectorize). CPU improvements
-go to forks of `image` and `rxing` as opt-in features, then upstream as PRs. See
-[`docs/adr/0001-single-crate-on-top-of-image.md`](docs/adr/0001-single-crate-on-top-of-image.md).
+oxipix is a workspace of pure-Rust OpenCV-style image processing kernels on `image` buffers (`oxipix-imgproc`), with
+`oxipix-gpu`, `oxipix-mosaic`, `oxipix-vectorize` and `oxipix-core` behind the `oxipix` facade
+([ADR-0007](docs/adr/0007-workspace-split.md)). It does not replace `image` or `rxing`. OpenCV parity is a goal that is
+not reached; its scope and speed gate ([ADR-0005](docs/adr/0005-opencv-parity-scope.md),
+[ADR-0006](docs/adr/0006-adoption-gate.md)) are still proposed.
 
 ## Done
 
@@ -33,8 +34,4 @@ go to forks of `image` and `rxing` as opt-in features, then upstream as PRs. See
 
 ## Known limitations
 
-- `mosaic` GPU warp fills uncovered pixels white; the `oximedia-cv` CPU warp edge-clamps.
-- The Moore tracer caps each contour at 1000 steps.
-- `estimate_orthogonal_drift_ecc` returned 0 for strips shifted by 1 to 3 px (RM-ECC).
-- `auto_dewarp_dominant_quad` finds an outlined page and crops to its bounding box (RM-QUAD).
-- Building for wasm32, iOS and Android is not checked in CI and `oximedia-cv` has not been tried there.
+The current list is in the [README](README.md#known-limitations).

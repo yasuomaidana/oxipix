@@ -1,9 +1,17 @@
 # oxipix-gpu
 
-Optional wgpu acceleration for `image` buffers: 3x3 convolution, perspective warp and undistortion, with a CPU
-fallback.
+Optional wgpu (Metal, Vulkan, DX12) acceleration for RGBA8 [`image`](https://crates.io/crates/image) buffers: 3x3
+convolution, perspective warp and lens undistortion, with a CPU fallback. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is
+`oxipix::gpu` (feature `gpu`). The published `oxipix` 0.1.0 has the filter and warp only.
 
-Also available as `oxipix::gpu` through the [`oxipix`](https://crates.io/crates/oxipix) crate (feature `gpu`).
+Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
+[`oxipix`](https://github.com/yasuomaidana/oxipix#install):
+
+```toml
+[dependencies]
+oxipix-gpu = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+image = "0.25"
+```
 
 | Feature | Default | Effect |
 |---|---|---|
@@ -18,5 +26,49 @@ background outside the image; undistortion uses bilinear sampling with transpare
 
 The dispatch and uniform layouts in `src/context.rs` must match the bindings and structures in the
 corresponding WGSL files. Update both sides together when changing a shader interface.
+
+## Example
+
+```rust
+use oxipix_gpu::GpuImageExt;
+
+let page = image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 20, 30, 255]));
+let sharpened = page.gpu_laplacian_sharpen(0.5);
+assert_eq!(sharpened.dimensions(), (32, 32));
+```
+
+## Exports
+
+| oxipix | What it does |
+|---|---|
+| `GpuImageExt::{gpu_filter3x3, gpu_blur3x3, gpu_laplacian_sharpen}` | 3x3 convolution |
+| `GpuImageExt::gpu_warp_perspective` | bilinear perspective warp, white outside the source |
+| `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
+| `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
+| `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
+| `shaders` | the WGSL sources |
+
+wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL modules.
+
+Each `GpuImageExt` call uploads and reads back once. The fallback is the single-threaded `cpu` reference.
+
+## Measured
+
+Measured 2026-12-02 on an Apple M3 (Metal, unified memory) at load average 9.4 to 7.2, RGBA 3x3 filter, milliseconds
+including upload and readback. It compares oxipix with itself, not with OpenCV.
+
+| Operations in the chain | 640x480: CPU all threads / GPU | 1920x1080 | 3840x2160 |
+|---|---:|---:|---:|
+| 1 | 0.35 / 0.87 | 2.26 / 3.21 | 9.26 / 15.53 |
+| 4 | 1.33 / 1.14 | 8.79 / 7.37 | 31.88 / 21.09 |
+| 16 | 5.74 / 2.50 | 34.86 / 12.96 | 138.40 / 52.03 |
+
+For one operation the threaded CPU kernel wins; the GPU pays off for long chains. The chain API used here
+(`GpuContext::chain`) is hidden and experimental: each `GpuImageExt` call uploads and reads back on its own, and calling
+the GPU once per operation never beat the threads. The warp figures of that study predate the current CPU warp kernel
+and are not repeated here. Details:
+[`07_GPU_CHAINS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/07_GPU_CHAINS.md).
+
+None of these operations has a measured comparison with OpenCV on the GPU.
 
 Licensed under MIT OR Apache-2.0, at your option.

@@ -28,12 +28,12 @@ name = "oxipix"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Document-capture toolkit on top of `image`: optional wgpu acceleration, perspective unwarping, mosaic stitching and raster-to-vector tracing"
+description = "Pure-Rust OpenCV-style image processing kernels on `image` buffers, with optional wgpu, mosaic stitching and vectorization"
 license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/oxipix"
 readme = "README.md"
-keywords = ["image", "gpu", "wgpu", "document-scanning", "computer-vision"]
+keywords = ["image", "computer-vision", "opencv", "imgproc", "image-processing"]
 categories = ["multimedia::images", "computer-vision", "graphics"]
 include = [
     "/src/**/*.rs",

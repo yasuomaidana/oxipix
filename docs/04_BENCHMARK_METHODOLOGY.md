@@ -46,8 +46,37 @@ Reading the table:
    compilation is excluded.
 6. **Report losses.** Cases where another library is faster are published with the same prominence.
 
-## 3. Planned: comparison with the `opencv` crate
+## 3. Comparison with OpenCV
 
-Specified in [`plans/OPENCV_STYLE_DOCS_PLAN.md`](plans/OPENCV_STYLE_DOCS_PLAN.md) §4 and decided in
-[ADR-0003](adr/0003-opencv-comparison-in-its-own-workspace.md). It runs from a separate workspace so that libopencv and
-libclang never touch this crate.
+The comparison decided in [ADR-0003](adr/0003-opencv-comparison-in-its-own-workspace.md) runs from a separate
+workspace, `comparisons/opencv` of [rust-cv-guide](https://github.com/yasuomaidana/rust-cv-guide), so libopencv and
+libclang never touch this repository. The tables in the README come from its `catalog/benchmarks.json` of 2026-12-05
+(Apple M3, OpenCV 5.1.0, oxipix `fdb620e`, whose files are identical to `95f1727`). The load average rose from 4 to 19
+during the run, so they are **indicative**, not release-gate results. That catalog and its source pin were not yet
+committed to the rust-cv-guide repository when the tables were written.
+
+To reproduce (needs `brew install opencv` and LLVM; see the harness README):
+
+```bash
+git clone https://github.com/yasuomaidana/rust-cv-guide
+cd rust-cv-guide/comparisons/opencv
+# In Cargo.toml set the `rev` of the `oxipix_next` dependency to the oxipix commit to measure.
+uptime        # use a quiet machine
+./run.sh      # writes ../../catalog/benchmarks.json
+```
+
+| README column | Catalog field |
+|---|---|
+| 1 thread, oxipix | `oxipix_next_ms`: one-thread rayon pool, default release profile |
+| 1 thread, OpenCV | `opencv_fresh_ms`: `cv::setNumThreads(1)`, output released before each call |
+| All threads, oxipix | `oxipix_next_mt_ms`: default rayon pool, `parallel` on |
+| All threads, OpenCV | `opencv_mt_ms`: default threads, output buffer **reused** |
+| Size sweep | the same fields of `size_sweep`: 640x480, 1920x1080, 3840x2160 |
+
+The catalog's `parity` field is folded over every backend of a row, so the README applies the same digest rule
+(size and mean within 2 grey levels or 5 %, counts within 25 %, match counts within 35 %) to oxipix and OpenCV alone.
+Some input labels in the catalog say 640x480 for the 868x600 `building.jpg`; the README gives the real size.
+
+These timings do not follow every rule of section 2 (the parity check is coarse and conversion cost is not shown).
+The stricter release gate proposed in [ADR-0006](adr/0006-adoption-gate.md) is `./run.sh gate`, which at the time of
+writing is in rust-cv-guide pull request 74, not on its `main`.

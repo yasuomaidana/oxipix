@@ -4,6 +4,11 @@
 
 #![deny(missing_docs)]
 
+// Compiles the examples of the README as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub mod luma;
 /// Row-level helpers shared by the kernels. Internal to the `oxipix` crates: no stability promise.
 #[doc(hidden)]
