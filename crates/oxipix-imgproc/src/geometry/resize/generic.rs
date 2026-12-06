@@ -1,0 +1,153 @@
+//! OpenCV's generic bilinear resize of 8-bit pictures (the `Portable` mode): `f32` positions, 11-bit weights
+//! and a horizontal pass kept at 11 fractional bits, before the vertical blend.
+//!
+//! The horizontal pass stores `h >> 4` (the vertical blend only reads that), which fits in 16 bits, so both
+//! passes work on 16-bit values.
+
+use super::simd;
+use super::{Picture, RowCache, Size};
+use crate::rows::for_each_band;
+
+/// Weight resolution: 1 << 11 is one.
+const SCALE: f32 = 2048.0;
+
+/// Source pixels and the two weights of one destination column or row.
+#[derive(Clone, Copy)]
+pub(crate) struct Tap {
+    /// Index of the first source (unclamped for rows: may be -1 or `size`).
+    index: i32,
+    first: i32,
+    second: i32,
+}
+
+/// The taps of an axis resized from `source` to `target` pixels. `edge` clamps positions to the picture
+/// (columns); rows keep their out-of-range index and are clamped when read.
+pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
+    let scale = 1.0 / (target as f64 / source as f64);
+    (0..target)
+        .map(|x| {
+            let position = ((x as f64 + 0.5) * scale - 0.5) as f32;
+            let mut index = position.floor() as i32;
+            let mut fraction = position - index as f32;
+            if edge && index < 0 {
+                (index, fraction) = (0, 0.0);
+            }
+            if edge && index >= source as i32 - 1 {
+                (index, fraction) = (source as i32 - 1, 0.0);
+            }
+            Tap {
+                index,
+                first: ((1.0 - fraction) * SCALE).round_ties_even() as i32,
+                second: (fraction * SCALE).round_ties_even() as i32,
+            }
+        })
+        .collect()
+}
+
+/// Resizes `source` into `out` with OpenCV's generic code.
+pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
+    let run: fn(Picture, &mut [u8], Size) = match source.channels {
+        1 => run::<1>,
+        2 => run::<2>,
+        3 => run::<3>,
+        _ => run::<4>,
+    };
+    run(source, out, target);
+}
+
+fn run<const C: usize>(source: Picture, out: &mut [u8], target: Size) {
+    let columns = taps(source.size.width, target.width, true);
+    let rows = taps(source.size.height, target.height, false);
+    let stride = source.size.width * C;
+    let last = source.size.height as i32 - 1;
+    let row_len = target.width * C;
+    for_each_band(out, row_len, |first, band| {
+        let mut cache = RowCache::<i16>::new(row_len);
+        for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let tap = rows[first + k];
+            let at = |r: i32| r.clamp(0, last) as usize;
+            let fill = |index: usize, buffer: &mut [i16]| {
+                let line = &source.data[index * stride..][..stride];
+                horizontal::<C>(line, &columns, buffer);
+            };
+            let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
+            simd::blend_generic(top, bottom, (tap.first, tap.second), row);
+        }
+    });
+}
+
+/// One source row resampled to `columns.len()` pixels: `(left * w0 + right * w1) >> 4`.
+fn horizontal<const C: usize>(line: &[u8], columns: &[Tap], out: &mut [i16]) {
+    let pixels = line.as_chunks::<C>().0;
+    let last = pixels.len() - 1;
+    for (o, tap) in out.as_chunks_mut::<C>().0.iter_mut().zip(columns) {
+        let left = pixels[tap.index as usize];
+        let right = pixels[(tap.index as usize + 1).min(last)];
+        for c in 0..C {
+            o[c] =
+                ((i32::from(left[c]) * tap.first + i32::from(right[c]) * tap.second) >> 4) as i16;
+        }
+    }
+}
+
+/// The scalar definition of [`simd::blend_generic`]:
+/// `(((b0 * top) >> 16) + ((b1 * bottom) >> 16) + 2) >> 2`, saturated to 8 bits.
+pub(crate) fn blend_scalar(top: &[i16], bottom: &[i16], (b0, b1): (i32, i32), out: &mut [u8]) {
+    for (o, (t, b)) in out.iter_mut().zip(top.iter().zip(bottom)) {
+        let sum = ((b0 * i32::from(*t)) >> 16) + ((b1 * i32::from(*b)) >> 16);
+        *o = ((sum + 2) >> 2).clamp(0, 255) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Blend = fn(&[i16], &[i16], (i32, i32), &mut [u8]);
+
+    #[test]
+    fn column_taps_clamp_at_both_ends() {
+        let t = taps(10, 20, true);
+        assert_eq!((t[0].index, t[0].first, t[0].second), (0, 2048, 0));
+        assert_eq!((t[19].index, t[19].first, t[19].second), (9, 2048, 0));
+        // Destination 5 sits at source position 2.25: weights 0.75 and 0.25.
+        assert_eq!((t[5].index, t[5].first, t[5].second), (2, 1536, 512));
+    }
+
+    #[test]
+    fn row_taps_keep_their_out_of_range_index() {
+        let t = taps(10, 20, false);
+        assert_eq!((t[0].index, t[0].first, t[0].second), (-1, 512, 1536));
+        assert_eq!(t[19].index, 9);
+        assert_eq!(t[19].first + t[19].second, 2048);
+    }
+
+    #[test]
+    fn the_generic_blend_matches_between_scalar_and_vector_code() {
+        let rows = |len: usize, step: usize| -> Vec<i16> {
+            (0..len).map(|i| (i * step % 32641) as i16).collect()
+        };
+        for len in (0..70).chain([777]) {
+            let (top, bottom) = (rows(len, 4999), rows(len, 7919));
+            let blend = |f: Blend, weights| {
+                let mut out = vec![0; len];
+                f(&top, &bottom, weights, &mut out);
+                out
+            };
+            for weights in [(2048, 0), (0, 2048), (1024, 1024), (700, 1348), (1, 2047)] {
+                assert_eq!(
+                    blend(simd::blend_generic, weights),
+                    blend(blend_scalar, weights),
+                    "{len} {weights:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_scale_blend_saturates_to_white() {
+        let mut out = [0u8; 1];
+        blend_scalar(&[32640], &[32640], (2048, 2048), &mut out);
+        assert_eq!(out, [255]);
+    }
+}

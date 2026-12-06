@@ -1,5 +1,6 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
+use super::geometry::resize::{ResizeCompat, resize};
 use super::undistort::{Distortion, Intrinsics};
 use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
 use crate::rows::with_min_elements;
@@ -80,6 +81,27 @@ fn lens(image: &RgbImage) -> Vec<u8> {
     undistort::undistort(image, &camera, &distortion).into_raw()
 }
 
+fn kleidi_down(image: &RgbImage) -> Vec<u8> {
+    resize(image, 70, 43, ResizeCompat::KleidiCv).into_raw()
+}
+
+fn kleidi_up(image: &RgbImage) -> Vec<u8> {
+    resize(image, 150, 90, ResizeCompat::KleidiCv).into_raw()
+}
+
+fn portable_down(image: &RgbImage) -> Vec<u8> {
+    resize(image, 70, 43, ResizeCompat::Portable).into_raw()
+}
+
+fn portable_up(image: &RgbImage) -> Vec<u8> {
+    resize(image, 150, 90, ResizeCompat::Portable).into_raw()
+}
+
+fn carotene_down(image: &RgbImage) -> Vec<u8> {
+    let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
+    resize(&grey, 30, 20, ResizeCompat::KleidiCv).into_raw()
+}
+
 fn unsharp(image: &RgbImage) -> Vec<u8> {
     sharpen::unsharp_mask(image, 1.3, 1.5, 2).into_raw()
 }
@@ -101,6 +123,11 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(remapped)]
 #[case(convolution)]
 #[case(lens)]
+#[case(kleidi_down)]
+#[case(kleidi_up)]
+#[case(portable_down)]
+#[case(portable_up)]
+#[case(carotene_down)]
 #[case(unsharp)]
 #[case(laplacian)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
