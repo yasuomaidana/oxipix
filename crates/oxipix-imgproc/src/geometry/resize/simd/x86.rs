@@ -284,10 +284,7 @@ unsafe fn blend_lanes(line: *const u8, at: [usize; 2], pair: __m256i, spread: __
         let low = _mm_loadu_si128(line.add(at[0]).cast());
         let high = _mm_loadu_si128(line.add(at[1]).cast());
         let both = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high);
-        _mm256_srai_epi32::<4>(_mm256_madd_epi16(
-            _mm256_shuffle_epi8(both, spread),
-            pair,
-        ))
+        _mm256_srai_epi32::<4>(_mm256_madd_epi16(_mm256_shuffle_epi8(both, spread), pair))
     }
 }
 
@@ -352,8 +349,8 @@ fn horizontal_rgb_avx2(line: &[u8], columns: &Columns, out: &mut [i16]) {
     let writable = out.len().saturating_sub(2) / 12;
     let groups = readable_groups(line, columns, 3).min(writable);
     let spread = _mm256_setr_epi8(
-        0, -1, 3, -1, 1, -1, 4, -1, 2, -1, 5, -1, -1, -1, -1, -1, 0, -1, 3, -1, 1, -1, 4, -1, 2, -1,
-        5, -1, -1, -1, -1, -1,
+        0, -1, 3, -1, 1, -1, 4, -1, 2, -1, 5, -1, -1, -1, -1, -1, 0, -1, 3, -1, 1, -1, 4, -1, 2,
+        -1, 5, -1, -1, -1, -1, -1,
     );
     let compact = _mm256_setr_epi8(
         0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12,
@@ -417,8 +414,8 @@ fn horizontal_double_avx2(line: &[u8], channels: usize, out: &mut [i16]) {
     let (shuffle, weights) = if channels == 3 {
         (
             _mm256_setr_epi8(
-                0, 3, 1, 4, 2, 5, 3, 6, 4, 7, 5, 8, -1, -1, -1, -1, 0, 3, 1, 4, 2, 5, 3, 6, 4, 7, 5,
-                8, -1, -1, -1, -1,
+                0, 3, 1, 4, 2, 5, 3, 6, 4, 7, 5, 8, -1, -1, -1, -1, 0, 3, 1, 4, 2, 5, 3, 6, 4, 7,
+                5, 8, -1, -1, -1, -1,
             ),
             _mm256_setr_epi8(
                 32, 96, 32, 96, 32, 96, 96, 32, 96, 32, 96, 32, 0, 0, 0, 0, 32, 96, 32, 96, 32, 96,
@@ -428,8 +425,8 @@ fn horizontal_double_avx2(line: &[u8], channels: usize, out: &mut [i16]) {
     } else {
         (
             _mm256_setr_epi8(
-                0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 5, 9, 6, 10, 7, 11, 0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 5, 9,
-                6, 10, 7, 11,
+                0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 5, 9, 6, 10, 7, 11, 0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 5,
+                9, 6, 10, 7, 11,
             ),
             _mm256_setr_epi8(
                 32, 96, 32, 96, 32, 96, 32, 96, 96, 32, 96, 32, 96, 32, 96, 32, 32, 96, 32, 96, 32,
@@ -441,7 +438,7 @@ fn horizontal_double_avx2(line: &[u8], channels: usize, out: &mut [i16]) {
     // at itself, and the stores of 8 values (the destination pixels of `p` and then `p + 1`) must fit.
     let stores = ((2 * channels * width).saturating_sub(8) / (2 * channels)).saturating_sub(1);
     let loads = (channels * width).saturating_sub(16) / channels;
-    let pairs = (stores.min(loads) + 1) / 2;
+    let pairs = stores.min(loads).div_ceil(2);
     generic::double_scalar(line, channels, 0..width.min(1), out);
     for g in 0..pairs {
         let p = 1 + 2 * g;
@@ -477,5 +474,26 @@ mod tests {
         horizontal_gray(&line, &columns, &mut fast);
         horizontal_gray_scalar(&line, &columns, &mut slow);
         assert_eq!(fast, slow);
+    }
+
+    #[test]
+    fn the_scalar_fallbacks_of_the_colour_kernels_match_the_vector_ones() {
+        for channels in [3usize, 4] {
+            let columns = Columns::new(&taps(61, 50, true), 61);
+            let line = crate::testing::noise(61 * channels as u32, 1, 9).into_raw();
+            let (mut fast, mut slow) = (vec![0; 50 * channels], vec![0; 50 * channels]);
+            if channels == 3 {
+                horizontal_rgb(&line, &columns, &mut fast);
+                horizontal_rgb_scalar(&line, &columns, &mut slow);
+            } else {
+                horizontal_rgba(&line, &columns, &mut fast);
+                horizontal_rgba_scalar(&line, &columns, &mut slow);
+            }
+            assert_eq!(fast, slow, "{channels} channels");
+            let (mut fast, mut slow) = (vec![0; 122 * channels], vec![1; 122 * channels]);
+            horizontal_double(&line, channels, &mut fast);
+            horizontal_double_scalar(&line, channels, &mut slow);
+            assert_eq!(fast, slow, "{channels} channels doubled");
+        }
     }
 }

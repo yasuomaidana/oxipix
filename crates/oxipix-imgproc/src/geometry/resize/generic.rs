@@ -5,9 +5,9 @@
 //! passes work on 16-bit values.
 
 use super::for_each_band;
-use std::ops::Range;
 use super::simd;
 use super::{Picture, RowCache, Size};
+use std::ops::Range;
 
 /// Weight resolution: 1 << 11 is one.
 const SCALE: f32 = 2048.0;
