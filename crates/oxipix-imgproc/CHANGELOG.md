@@ -15,3 +15,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `pyramid::pyr_down` mirrors the border (`BORDER_REFLECT_101`) instead of replicating it, and is now bit-exact with
   `cv::pyrDown` (default arguments). Results change near the border only (OXI-130).
+- `features::fast(image, threshold, non_max_suppression)`: `cv::FAST` (`TYPE_9_16`) exactly (corners, responses
+  and order), at least as fast as OpenCV 5.1.0 on the measured pictures and threaded with `parallel` (OXI-132). Uses
+  the `wide` crate; no `unsafe`.
+
+### Changed
+
+- **FAST behaviour** (OXI-132): `Corner::score` is now OpenCV's response (the largest threshold at which the pixel
+  is still a corner), not the sum of the ring differences above the threshold, so `strongest` may pick other
+  corners. `fast9` also lists corners whose score is 0 (only possible at threshold 0).
+- `features::suppress_non_max` keeps a corner only when its score is strictly above all eight neighbours': equal
+  neighbours now remove each other (they used to be resolved by position), and score 0 is always dropped.
+- `features::brief` is faster; its output is unchanged.
+

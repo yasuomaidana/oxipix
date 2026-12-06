@@ -5,9 +5,7 @@
 use super::error::MosaicError;
 use image::{GrayImage, Luma, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
-use oxipix_imgproc::features::{
-    Descriptor, MARGIN, Pair, brief, fast9, match_nearest, strongest, suppress_non_max,
-};
+use oxipix_imgproc::features::{Descriptor, MARGIN, Pair, brief, fast, match_nearest, strongest};
 use oxipix_imgproc::warp::{solve8, warp_perspective};
 
 /// A row-major 3x3 matrix.
@@ -55,7 +53,7 @@ fn test_pattern() -> Vec<Pair> {
 }
 
 fn features(gray: &GrayImage, pattern: &[Pair]) -> Features {
-    let corners = suppress_non_max(&fast9(gray, 20), gray.width(), gray.height());
+    let corners = fast(gray, 20, true);
     let points: Vec<(u32, u32)> = strongest(corners, MAX_CORNERS * 4)
         .into_iter()
         .filter(|c| {
@@ -274,7 +272,7 @@ fn blend(
 
 /// Stitches overlapping frames, given in order with each overlapping the one before, into one picture.
 ///
-/// Corners ([`fast9`]) are matched between consecutive frames with BRIEF descriptors, a RANSAC homography maps
+/// Corners ([`fast`]) are matched between consecutive frames with BRIEF descriptors, a RANSAC homography maps
 /// each frame onto the previous one, and the warped frames are blended with weights that fall towards their
 /// edges (see [`super::stitch_frames_feathered`] for pure translations). The first frame keeps its pixels and
 /// the others are warped into its plane; uncovered canvas is white and the result is opaque. One frame is
