@@ -124,6 +124,23 @@ pub(crate) fn horizontal(line: &[u8], columns: &Columns, channels: usize, out: &
     );
 }
 
+/// [`horizontal`] for a row resampled to twice its width, whose weights are fixed (see
+/// [`generic::double_scalar`]): `out` holds `2 * line.len()` values.
+///
+/// # Panics
+///
+/// If `channels` is not 3 or 4, or `out` is not twice as long as `line`.
+pub(crate) fn horizontal_double(line: &[u8], channels: usize, out: &mut [i16]) {
+    assert!(
+        matches!(channels, 3 | 4) && out.len() == 2 * line.len() && !line.is_empty(),
+        "doubling is for three or four channels and a destination row twice the source row"
+    );
+    #[cfg(target_arch = "x86_64")]
+    arch::horizontal_double(line, channels, out);
+    #[cfg(not(target_arch = "x86_64"))]
+    super::generic::double_scalar(line, channels, 0..line.len() / channels, out);
+}
+
 /// A vector of `len` bytes that `fill` writes completely, without zeroing the allocation first.
 ///
 /// Every kernel of the resize writes each byte of its output exactly once and never reads it, so the zero
