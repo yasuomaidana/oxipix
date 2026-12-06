@@ -84,8 +84,10 @@ where
     {
         use rayon::prelude::*;
         if row_len > 0 && out.len() >= min_elements {
+            static BM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let bm = *BM.get_or_init(|| std::env::var("OXI_BM").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
             let per_band = (out.len() / row_len)
-                .div_ceil(rayon::current_num_threads() * 4)
+                .div_ceil(rayon::current_num_threads() * bm)
                 .max(1);
             out.par_chunks_mut(per_band * row_len)
                 .enumerate()

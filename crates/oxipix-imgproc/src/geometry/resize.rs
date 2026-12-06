@@ -49,12 +49,9 @@ where
     #[cfg(test)]
     let floor = FLOOR.get();
     #[cfg(not(test))]
-    let floor = PARALLEL_MIN_ELEMENTS;
-    if out.len() < floor {
-        work(0, out);
-    } else {
-        crate::rows::for_each_band(out, row_len, work);
-    }
+    static PM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let floor = *PM.get_or_init(|| std::env::var("OXI_RZMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(PARALLEL_MIN_ELEMENTS));
+    crate::rows::for_each_band_from(floor, out, row_len, work);
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
