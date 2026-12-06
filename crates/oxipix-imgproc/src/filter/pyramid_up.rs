@@ -8,6 +8,7 @@
 //! At the borders OpenCV mirrors without repeating the edge before the first pixel (`p` of the first pixel
 //! is the second one) and repeats the edge after the last one (`r` of the last pixel is itself).
 
+use super::simd::pyramid_up as simd;
 use crate::rows::for_each_band;
 use image::{ImageBuffer, Pixel};
 
@@ -88,11 +89,11 @@ fn doubled((w, h): (u32, u32)) -> (u32, u32) {
 #[inline(always)]
 fn double(raw: &[u8], size: (usize, usize), channels: u8, out: &mut [u8]) {
     match channels {
-        1 => filter::<1>(raw, size, out, direct::<1>),
-        2 => filter::<2>(raw, size, out, split::<2>),
-        3 => filter::<3>(raw, size, out, direct::<3>),
+        1 => filter::<1>(raw, size, out, simd::gray, direct::<1>),
+        2 => filter::<2>(raw, size, out, simd::gray_alpha, split::<2>),
+        3 => filter::<3>(raw, size, out, simd::rgb, direct::<3>),
         // `image` pixels have 1 to 4 channels.
-        _ => filter::<4>(raw, size, out, split::<4>),
+        _ => filter::<4>(raw, size, out, simd::rgba, split::<4>),
     }
 }
 
@@ -101,6 +102,8 @@ fn filter<const C: usize>(
     raw: &[u8],
     (width, height): (usize, usize),
     out: &mut [u8],
+    // Writes a prefix of an output row and returns its lanes; `horizontal` does the rest.
+    prefix: fn(&[u16], &mut [u8]) -> usize,
     // Generic, so that each kernel is called directly and can be inlined.
     horizontal: impl Fn(&[u16], &mut [u8], &mut [u8]) + Sync,
 ) {
@@ -127,7 +130,8 @@ fn filter<const C: usize>(
                 for (to, from) in borders {
                     sums.copy_within(from..from + C, to);
                 }
-                horizontal(sums, &mut halves, dst);
+                let done = prefix(sums, dst);
+                horizontal(&sums[done..], &mut halves, &mut dst[2 * done..]);
             }
         }
     });
@@ -136,6 +140,14 @@ fn filter<const C: usize>(
 /// `upper = a + 6 b + c` and `lower = 4 (b + c)`, element by element.
 #[inline]
 fn vertical([a, b, c]: [&[u8]; 3], upper: &mut [u16], lower: &mut [u16]) {
+    let done = simd::vertical([a, b, c], upper, lower);
+    let [a, b, c] = [a, b, c].map(|row| &row[done..]);
+    scalar_vertical([a, b, c], &mut upper[done..], &mut lower[done..]);
+}
+
+/// [`vertical`] without explicit SIMD.
+#[inline]
+fn scalar_vertical([a, b, c]: [&[u8]; 3], upper: &mut [u16], lower: &mut [u16]) {
     let n = upper.len();
     let (a, b, c, lower) = (&a[..n], &b[..n], &c[..n], &mut lower[..n]);
     for i in 0..n {
@@ -261,6 +273,67 @@ mod tests {
             rgba.repeat(2)
         );
         assert_eq!(pyr_up(&golden_input::<Luma<u8>>(1, 1)).into_raw(), [5; 4]);
+    }
+
+    /// A pseudo-random `u8` sequence of `len` elements.
+    fn bytes(len: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as u8
+            })
+            .collect()
+    }
+
+    /// The explicit SIMD prefix and the scalar rest give the same row as the scalar code alone, for the
+    /// vertical and the horizontal pass, on every size around the steps of the kernels.
+    #[rstest]
+    #[case::gray(1, simd::gray, direct::<1>)]
+    #[case::gray_alpha(2, simd::gray_alpha, split::<2>)]
+    #[case::rgb(3, simd::rgb, direct::<3>)]
+    #[case::rgba(4, simd::rgba, split::<4>)]
+    fn simd_prefix_equals_the_scalar_code(
+        #[case] c: usize,
+        #[case] prefix: fn(&[u16], &mut [u8]) -> usize,
+        #[case] rest: fn(&[u16], &mut [u8], &mut [u8]),
+    ) {
+        for width in 1..=80 {
+            let lanes = width * c;
+            let rows: Vec<Vec<u8>> = (0..3).map(|k| bytes(lanes, 7 * width as u64 + k)).collect();
+            let rows = [&rows[0][..], &rows[1], &rows[2]];
+            let (mut sums, mut lower) = (vec![0u16; lanes + 2 * c], vec![0u16; lanes]);
+            let (mut want_sums, mut want_lower) = (sums.clone(), lower.clone());
+            let done = simd::vertical(rows, &mut sums[c..][..lanes], &mut lower);
+            assert!(done <= lanes && done.is_multiple_of(16), "width {width}");
+            let [a, b, c_] = rows.map(|row| &row[done..]);
+            scalar_vertical(
+                [a, b, c_],
+                &mut sums[c + done..][..lanes - done],
+                &mut lower[done..],
+            );
+            scalar_vertical(rows, &mut want_sums[c..][..lanes], &mut want_lower);
+            assert_eq!((&sums, &lower), (&want_sums, &want_lower), "width {width}");
+
+            let (mut halves, mut got) = (vec![0u8; 2 * lanes], vec![0u8; 2 * lanes]);
+            let mut want = got.clone();
+            let done = prefix(&want_sums, &mut got);
+            assert!(done <= lanes && done.is_multiple_of(c), "width {width}");
+            rest(&want_sums[done..], &mut halves, &mut got[2 * done..]);
+            rest(&want_sums, &mut halves, &mut want);
+            assert_eq!(got, want, "{c} channels, width {width}");
+        }
+    }
+
+    /// Row lengths that are not a multiple of any step, with extreme values.
+    #[test]
+    fn extreme_values_do_not_overflow() {
+        for value in [0, 255] {
+            let image = RgbImage::from_pixel(37, 5, Rgb([value; 3]));
+            assert!(pyr_up(&image).iter().all(|&v| v == value));
+        }
     }
 
     #[test]
