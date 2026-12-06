@@ -1128,6 +1128,7 @@ dependencies = [
  "oxipix-core",
  "rayon",
  "rstest",
+ "wide",
  "zaft",
 ]
 
