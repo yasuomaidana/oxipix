@@ -10,9 +10,8 @@
 //! vertical pass and the horizontal pass of one and four channels do. The results equal the scalar code's.
 
 use super::simd::pyramid as simd;
-use crate::bands::for_each_band;
+use crate::bands::{OutBuf, filled, for_each_band};
 use image::{ImageBuffer, Pixel};
-use std::mem::MaybeUninit;
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
 /// arguments (`BORDER_REFLECT_101`).
@@ -31,8 +30,8 @@ where
     let (width, height) = (w as usize, h as usize);
     let (out_w, out_h) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
     let raw = &image.as_raw()[..width * channels * height];
-    let out = simd::filled(out_w * channels * out_h, |out| {
-        halve(raw, (width, height), P::CHANNEL_COUNT, out);
+    let out = filled(out_w * channels * out_h, |out| {
+        halve(raw, (width, height), P::CHANNEL_COUNT, out)
     });
     ImageBuffer::from_raw(out_w as u32, out_h as u32, out).expect("out_w * out_h * channels bytes")
 }
@@ -66,7 +65,12 @@ fn reflect_101(i: isize, len: usize) -> usize {
 
 /// [`filter`] for the channel count of the picture. A constant count lets the compiler work on whole pixels.
 #[inline(always)]
-fn halve(raw: &[u8], (width, height): (usize, usize), channels: u8, out: &mut [MaybeUninit<u8>]) {
+fn halve<'a>(
+    raw: &[u8],
+    (width, height): (usize, usize),
+    channels: u8,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
     match channels {
         1 => filter::<1>(raw, width, height, out, simd::gray),
         2 => filter::<2>(raw, width, height, out, simd::gray_alpha),
@@ -77,14 +81,19 @@ fn halve(raw: &[u8], (width, height): (usize, usize), channels: u8, out: &mut [M
 }
 
 /// Filters a `width` x `height` picture of `C` channels into `out`, one band of output rows at a time.
-fn filter<const C: usize>(
+fn filter<'a, const C: usize>(
     raw: &[u8],
     width: usize,
     height: usize,
-    out: &mut [MaybeUninit<u8>],
+    out: OutBuf<'a>,
     // Generic, so that each kernel is called directly and can be inlined.
-    vectored: impl Fn(&[u16], &mut [MaybeUninit<u8>]) -> usize + Sync,
-) {
+    vectored: impl for<'b> Fn(
+        &[u16],
+        OutBuf<'b>,
+        &dyn for<'c> Fn(&[u16], OutBuf<'c>) -> &'c mut [u8],
+    ) -> &'b mut [u8]
+    + Sync,
+) -> &'a mut [u8] {
     let row_len = width * C;
     let out_row = width.div_ceil(2) * C;
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
@@ -94,7 +103,7 @@ fn filter<const C: usize>(
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];
-        for (k, dst) in band.chunks_exact_mut(out_row).enumerate() {
+        band.write_rows(out_row, |k, dst| {
             let y = 2 * (first + k) as isize;
             let rows = std::array::from_fn(|t| {
                 let row = reflect_101(y + t as isize - 2, height);
@@ -108,10 +117,9 @@ fn filter<const C: usize>(
                     sums[to + c] = sums[from + c];
                 }
             }
-            let done = vectored(&sums, dst);
-            horizontal::<C>(&sums[2 * done * C..], &mut dst[done * C..]);
-        }
-    });
+            vectored(&sums, dst, &horizontal::<C>)
+        })
+    })
 }
 
 /// `out = a + 4 b + 6 c + 4 d + e`, element by element.
@@ -129,18 +137,18 @@ fn vertical([a, b, c, d, e]: [&[u8]; 5], out: &mut [u16]) {
 
 /// Output pixel `x` is `[1 4 6 4 1]` over pixels `2x..2x + 5` of `sums`, rounded and divided by 256.
 #[inline]
-fn horizontal<const C: usize>(sums: &[u16], out: &mut [MaybeUninit<u8>]) {
-    let (pixels, _) = sums.as_chunks::<C>();
-    let (out, _) = out.as_chunks_mut::<C>();
+fn horizontal<'a, const C: usize>(sums: &[u16], out: OutBuf<'a>) -> &'a mut [u8] {
+    let pixels = sums.as_chunks::<C>().0;
     let first = pixels.as_chunks::<2>().0;
     let middle = pixels[2..].as_chunks::<2>().0;
     let last = pixels[4..].as_chunks::<2>().0;
-    for (((o, f), m), l) in out.iter_mut().zip(first).zip(middle).zip(last) {
+    out.fill_chunks::<C>(|x, o| {
+        let (f, m, l) = (&first[x], &middle[x], &last[x]);
         for k in 0..C {
             let sum = f[0][k] + l[0][k] + 4 * (f[1][k] + m[1][k]) + 6 * m[0][k];
-            o[k].write(((sum + 128) >> 8) as u8);
+            o[k] = ((sum + 128) >> 8) as u8;
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -250,19 +258,23 @@ mod tests {
             for full in [false, true] {
                 let out_w = width.div_ceil(2);
                 let sums = sums_row((width + 4 + SPARE) * C, full);
-                let scalar = simd::filled(out_w * C, |buf| horizontal::<C>(&sums, buf));
-                let mixed = simd::filled(out_w * C, |buf| {
-                    let done = vectored_pass(&sums, buf);
-                    assert!(done <= out_w);
-                    // Whole steps only (none without a SIMD pass).
-                    let step = vector_step::<C>();
-                    assert_eq!(
-                        done,
-                        out_w / step * step * usize::from(step < usize::MAX),
-                        "{C}, width {width}"
-                    );
-                    horizontal::<C>(&sums[2 * done * C..], &mut buf[done * C..]);
+                let scalar = filled(out_w * C, |buf| horizontal::<C>(&sums, buf));
+                let tail_bytes = std::cell::Cell::new(0usize);
+                let mixed = filled(out_w * C, |buf| {
+                    vectored_pass(&sums, buf, &|rem_sums, rem_out| {
+                        tail_bytes.set(rem_out.len());
+                        horizontal::<C>(rem_sums, rem_out)
+                    })
                 });
+                let done = out_w - tail_bytes.get() / C;
+                assert!(done <= out_w);
+                // Whole steps only (none without a SIMD pass).
+                let step = vector_step::<C>();
+                assert_eq!(
+                    done,
+                    out_w / step * step * usize::from(step < usize::MAX),
+                    "{C}, width {width}"
+                );
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
         }

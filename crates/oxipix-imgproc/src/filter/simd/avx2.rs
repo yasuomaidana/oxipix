@@ -6,8 +6,8 @@
 //!
 //! The sums are at most 255 * 16 = 4080, so they also fit the signed 16-bit lanes of `madd`.
 
+use crate::bands::OutBuf;
 use core::arch::x86_64::*;
-use std::mem::MaybeUninit;
 
 /// Runs `kernel` when the CPU has AVX2, otherwise claims no work done.
 #[inline]
@@ -18,7 +18,7 @@ fn detected(kernel: impl FnOnce() -> usize) -> usize {
 }
 
 /// The channel counts without an AVX2 kernel: the scalar code does it all.
-pub(super) fn scalar_only(_: &[u16], _: &mut [MaybeUninit<u8>]) -> usize {
+pub(super) fn scalar_only(_: &[u16], _: &mut OutBuf<'_>) -> usize {
     0
 }
 
@@ -63,7 +63,7 @@ fn vertical_avx2(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
 }
 
 /// One channel: sixteen output pixels per step. See [`super::Horizontal`](super).
-pub(super) fn gray(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
+pub(super) fn gray(sums: &[u16], out: &mut OutBuf<'_>) -> usize {
     // SAFETY: AVX2 was detected; the kernel checks the lengths of both slices.
     detected(|| unsafe { gray_avx2(sums, out) })
 }
@@ -92,31 +92,26 @@ fn gray_eight(sums: &[u16; 20]) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn gray_avx2(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
+fn gray_avx2(sums: &[u16], out: &mut OutBuf<'_>) -> usize {
     // A step of 16 outputs reads 36 lanes of sums, 32 on from the previous step.
-    let steps = sums.len().saturating_sub(4) / 32;
-    let mut done = 0;
-    for (dst, at) in out
-        .as_chunks_mut::<16>()
-        .0
-        .iter_mut()
-        .zip((0..steps).map(|s| s * 32))
-    {
+    let steps = (out.len() / 16).min(sums.len().saturating_sub(4) / 32);
+    let dst = out.as_mut_ptr();
+    for s in 0..steps {
+        let at = s * 32;
         let low = gray_eight(sums[at..][..20].try_into().expect("20 lanes"));
         let high = gray_eight(sums[at + 16..][..20].try_into().expect("20 lanes"));
         // 8 + 8 values of at most 255 in 32 bits, to 16 bytes in order.
         let words = _mm256_packus_epi32(low, high);
         let bytes = _mm256_packus_epi16(words, words);
         let ordered = _mm256_permutevar8x32_epi32(bytes, _mm256_setr_epi32(0, 4, 1, 5, 0, 0, 0, 0));
-        // SAFETY: `dst` is 16 bytes, which is what the store of the low half writes.
-        unsafe { _mm_storeu_si128(dst.as_mut_ptr().cast(), _mm256_castsi256_si128(ordered)) };
-        done += 16;
+        // SAFETY: `s < steps <= out.len() / 16`, so 16 bytes at `dst.add(s * 16)` are within `out`.
+        unsafe { _mm_storeu_si128(dst.add(s * 16).cast(), _mm256_castsi256_si128(ordered)) };
     }
-    done
+    steps * 16
 }
 
 /// Four channels: eight output pixels per step.
-pub(super) fn rgba(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
+pub(super) fn rgba(sums: &[u16], out: &mut OutBuf<'_>) -> usize {
     // SAFETY: AVX2 was detected; the kernel checks the lengths of both slices.
     detected(|| unsafe { rgba_avx2(sums, out) })
 }
@@ -141,17 +136,13 @@ fn rgba_four(src: &[u16; 32]) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn rgba_avx2(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
+fn rgba_avx2(sums: &[u16], out: &mut OutBuf<'_>) -> usize {
     // A step of 8 outputs, 16 pixels of 4 lanes, reads 80 lanes of sums, 64 on from the previous step.
-    let steps = sums.len().saturating_sub(16) / 64;
+    let steps = (out.len() / 32).min(sums.len().saturating_sub(16) / 64);
     let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-    let mut done = 0;
-    for (dst, at) in out
-        .as_chunks_mut::<32>()
-        .0
-        .iter_mut()
-        .zip((0..steps).map(|s| s * 64))
-    {
+    let dst = out.as_mut_ptr();
+    for s in 0..steps {
+        let at = s * 64;
         let four = |k: usize| rgba_four(sums[at + 16 * k..][..32].try_into().expect("32 lanes"));
         // Bytes of the pixels 0 1 4 5 | 2 3 6 7 and 8 9 12 13 | 10 11 14 15.
         let a = _mm256_packus_epi16(four(0), four(1));
@@ -160,9 +151,8 @@ fn rgba_avx2(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
         let even =
             _mm256_shuffle_ps::<0b10_00_10_00>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b));
         let ordered = _mm256_permutevar8x32_epi32(_mm256_castps_si256(even), order);
-        // SAFETY: `dst` is 32 bytes, which is what the store writes.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), ordered) };
-        done += 8;
+        // SAFETY: `s < steps <= out.len() / 32`, so 32 bytes at `dst.add(s * 32)` are within `out`.
+        unsafe { _mm256_storeu_si256(dst.add(s * 32).cast(), ordered) };
     }
-    done
+    steps * 8
 }
