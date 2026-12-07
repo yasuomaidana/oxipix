@@ -4,13 +4,19 @@ use crate::geometry::resize::average_scalar;
 use crate::geometry::resize::generic;
 use crate::geometry::resize::kleidi::upscale_column;
 use core::arch::aarch64::*;
+use std::mem::MaybeUninit;
 
 pub(crate) use super::neon_gather::{
     blend_rows, gather_and_blend, gather_pair_and_blend, gather_row,
 };
 
 /// NEON [`super::average_rows`].
-pub(crate) fn average_rows(top: &[u8], bottom: &[u8], channels: usize, out: &mut [u8]) {
+pub(crate) fn average_rows(
+    top: &[u8],
+    bottom: &[u8],
+    channels: usize,
+    out: &mut [MaybeUninit<u8>],
+) {
     match channels {
         1 => average_gray(top, bottom, out),
         2 => average_planes::<Two2>(top, bottom, out),
@@ -27,7 +33,7 @@ pub(crate) fn average_rows(top: &[u8], bottom: &[u8], channels: usize, out: &mut
 fn average_blocks(
     (top, bottom): (&[u8], &[u8]),
     channels: usize,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
     half: impl Fn(uint8x16_t, uint8x16_t) -> uint8x8_t,
 ) {
     let mut done = 0;
@@ -39,7 +45,7 @@ fn average_blocks(
                 vcombine_u8(half(t.0, b.0), half(t.1, b.1)),
                 vcombine_u8(half(t.2, b.2), half(t.3, b.3)),
             );
-            vst1q_u8_x2(o.as_mut_ptr(), uint8x16x2_t(a, c));
+            vst1q_u8_x2(o.as_mut_ptr().cast::<u8>(), uint8x16x2_t(a, c));
         }
         done += 32;
     }
@@ -54,7 +60,7 @@ fn average_blocks(
 }
 
 /// Single-channel rows: neighbouring bytes are the pixels to add.
-fn average_gray(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+fn average_gray(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     // SAFETY: register arithmetic only.
     average_blocks((top, bottom), 1, out, |a, b| unsafe { average8(a, b) });
 }
@@ -101,7 +107,7 @@ impl Planes for Three3 {
 }
 
 /// Eight output pixels per step, from 16 source pixels read as planes.
-fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     let (src, dst) = (16 * P::CHANNELS, 8 * P::CHANNELS);
     let mut done = 0;
     for (o, (t, b)) in out
@@ -109,7 +115,7 @@ fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
         .zip(top.chunks_exact(src).zip(bottom.chunks_exact(src)))
     {
         // SAFETY: `t` and `b` hold `16 * CHANNELS` bytes and `o` `8 * CHANNELS`.
-        unsafe { P::average(t.as_ptr(), b.as_ptr(), o.as_mut_ptr()) };
+        unsafe { P::average(t.as_ptr(), b.as_ptr(), o.as_mut_ptr().cast::<u8>()) };
         done += dst;
     }
     if done < out.len() {
@@ -125,7 +131,7 @@ fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
 /// Four-channel pixels, eight output pixels per two steps of 16 bytes: the channels stay interleaved (loading
 /// them as planes costs more than the arithmetic), and the sums of the rows are split into the two pixels of
 /// each pair as 64-bit halves.
-fn average_four(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+fn average_four(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     // SAFETY: register arithmetic only.
     average_blocks((top, bottom), 4, out, |a, b| unsafe { average_pairs(a, b) });
 }
@@ -162,7 +168,7 @@ pub(crate) fn upscale_row(
     weights: (u16, u16),
     factor: usize,
     scratch: &mut [u16],
-    out: &mut [u8],
+    out: super::Out<'_>,
 ) {
     let width = top.len();
     if factor != 2 || width < 16 {
@@ -213,7 +219,7 @@ pub(crate) fn upscale_row(
         let after = vertical(8 * k + 8);
         let ahead = sums(near, after);
         // SAFETY: `o` holds the 16 bytes stored.
-        columns(ahead, behind, near, o.as_mut_ptr());
+        columns(ahead, behind, near, o.as_mut_ptr().cast::<u8>());
         (near, behind) = (after, ahead);
     }
     // The last eight sources: the neighbour of the last one is itself.
@@ -224,19 +230,29 @@ pub(crate) fn upscale_row(
         let (middle, end) = (vertical(start - 8), vertical(start));
         let o = &mut out[2 * start - 16..][..16];
         // SAFETY: `o` holds the 16 bytes stored.
-        columns(sums(middle, end), before(start - 8), middle, o.as_mut_ptr());
+        columns(
+            sums(middle, end),
+            before(start - 8),
+            middle,
+            o.as_mut_ptr().cast::<u8>(),
+        );
         (near, behind) = (end, before(start));
     }
     // SAFETY: register arithmetic; `o` holds the 16 bytes stored.
     unsafe {
         let repeat = vdupq_laneq_u16::<7>(near);
         let o = &mut out[2 * start..][..16];
-        columns(sums(near, repeat), behind, near, o.as_mut_ptr());
+        columns(
+            sums(near, repeat),
+            behind,
+            near,
+            o.as_mut_ptr().cast::<u8>(),
+        );
     }
 }
 
 /// NEON [`super::upscale_columns`].
-pub(crate) fn upscale_columns(v: &[u16], factor: usize, out: &mut [u8]) {
+pub(crate) fn upscale_columns(v: &[u16], factor: usize, out: &mut [MaybeUninit<u8>]) {
     // Output `factor * k + factor / 2 + j` blends `v[k]` and `v[k + 1]` with weights `(unit - a, a)`,
     // `a = 2j + 1`. Eight sources `k..k + 8` need `v[k + 8]`.
     let run = v.len().saturating_sub(1) / 8 * 8;
@@ -247,7 +263,7 @@ pub(crate) fn upscale_columns(v: &[u16], factor: usize, out: &mut [u8]) {
         // SAFETY: `near` and `far` are 8 elements each; `chunk` holds the `8 * factor` bytes stored.
         unsafe {
             let (near, far) = (vld1q_u16(near.as_ptr()), vld1q_u16(far.as_ptr()));
-            let o = chunk.as_mut_ptr();
+            let o = chunk.as_mut_ptr().cast::<u8>();
             if factor == 2 {
                 // `3 * near + far` is `near + far + 2 * near`, and the rounding shift adds the 8.
                 let sum = vaddq_u16(near, far);
@@ -268,7 +284,7 @@ pub(crate) fn upscale_columns(v: &[u16], factor: usize, out: &mut [u8]) {
         }
     }
     for i in (0..start).chain(start + factor * run..out.len()) {
-        out[i] = upscale_column(v, factor, i);
+        out[i].write(upscale_column(v, factor, i));
     }
 }
 
@@ -286,7 +302,7 @@ unsafe fn column<const NEAR: u16, const FAR: u16, const SHIFT: i32>(
 }
 
 /// [`super::blend_generic`]: the scalar loop is already vector code on NEON.
-pub(crate) fn blend_generic(top: &[i16], bottom: &[i16], weights: (i32, i32), out: &mut [u8]) {
+pub(crate) fn blend_generic(top: &[i16], bottom: &[i16], weights: (i32, i32), out: super::Out<'_>) {
     generic::blend_scalar(top, bottom, weights, out);
 }
 

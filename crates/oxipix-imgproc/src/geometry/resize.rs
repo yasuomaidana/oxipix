@@ -21,6 +21,7 @@ mod plan;
 mod simd;
 
 use image::{ImageBuffer, Pixel};
+use std::mem::MaybeUninit;
 
 /// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
 /// microseconds for a megapixel), but a picture of this size already takes OpenCV's threads a fraction of
@@ -28,9 +29,9 @@ use image::{ImageBuffer, Pixel};
 const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
 
 /// [`crate::bands::for_each_band`] for the resize kernels.
-pub(crate) fn for_each_band<F>(out: &mut [u8], row_len: usize, work: F)
+pub(crate) fn for_each_band<F>(out: &mut [MaybeUninit<u8>], row_len: usize, work: F)
 where
-    F: Fn(usize, &mut [u8]) + Sync,
+    F: Fn(usize, &mut [MaybeUninit<u8>]) + Sync,
 {
     crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
 }
@@ -114,7 +115,7 @@ pub fn resize_into<P>(
     P: Pixel<Subpixel = u8>,
 {
     let (source, target) = checked(image, (out.width(), out.height()));
-    resize_raw(source, out, target, compat);
+    simd::write_into(out, |buf| resize_raw(source, buf, target, compat));
 }
 
 /// The source picture and the destination size, after the checks of the entry points.
@@ -193,9 +194,18 @@ pub(crate) fn route(channels: usize, s: Size, d: Size, compat: ResizeCompat) -> 
 }
 
 /// Resizes `source` into `out`, `target` pixels of the same channel count.
-pub(crate) fn resize_raw(source: Picture, out: &mut [u8], target: Size, compat: ResizeCompat) {
+pub(crate) fn resize_raw(
+    source: Picture,
+    out: &mut [MaybeUninit<u8>],
+    target: Size,
+    compat: ResizeCompat,
+) {
     match route(source.channels, source.size, target, compat) {
-        Route::Copy => out.copy_from_slice(source.data),
+        Route::Copy => {
+            for (d, &s) in out.iter_mut().zip(source.data) {
+                d.write(s);
+            }
+        }
         Route::Half => average_2x2(source, out),
         Route::Upscale => kleidi::exact_upscale_into(source, out, target),
         Route::Kleidi => kleidi::resize_into(source, out, target),
@@ -205,7 +215,7 @@ pub(crate) fn resize_raw(source: Picture, out: &mut [u8], target: Size, compat: 
 }
 
 /// Exact shrink by two: `(p00 + p01 + p10 + p11 + 2) >> 2` per channel.
-fn average_2x2(source: Picture, out: &mut [u8]) {
+fn average_2x2(source: Picture, out: &mut [MaybeUninit<u8>]) {
     let row_len = source.size.width / 2 * source.channels;
     let stride = source.size.width * source.channels;
     for_each_band(out, row_len, |first, band| {
@@ -218,7 +228,12 @@ fn average_2x2(source: Picture, out: &mut [u8]) {
 }
 
 /// The scalar definition of [`simd::average_rows`]: one output row of [`average_2x2`] from two source rows.
-pub(crate) fn average_scalar(top: &[u8], bottom: &[u8], channels: usize, row: &mut [u8]) {
+pub(crate) fn average_scalar(
+    top: &[u8],
+    bottom: &[u8],
+    channels: usize,
+    row: &mut [MaybeUninit<u8>],
+) {
     match channels {
         1 => average_pixels::<1>(top, bottom, row),
         2 => average_pixels::<2>(top, bottom, row),
@@ -227,7 +242,7 @@ pub(crate) fn average_scalar(top: &[u8], bottom: &[u8], channels: usize, row: &m
     }
 }
 
-fn average_pixels<const C: usize>(top: &[u8], bottom: &[u8], row: &mut [u8]) {
+fn average_pixels<const C: usize>(top: &[u8], bottom: &[u8], row: &mut [MaybeUninit<u8>]) {
     let top = top.as_chunks::<C>().0.as_chunks::<2>().0;
     let bottom = bottom.as_chunks::<C>().0.as_chunks::<2>().0;
     let out = row.as_chunks_mut::<C>().0;
@@ -235,7 +250,7 @@ fn average_pixels<const C: usize>(top: &[u8], bottom: &[u8], row: &mut [u8]) {
         for c in 0..C {
             let sum =
                 u16::from(t[0][c]) + u16::from(t[1][c]) + u16::from(b[0][c]) + u16::from(b[1][c]);
-            o[c] = ((sum + 2) >> 2) as u8;
+            o[c].write(((sum + 2) >> 2) as u8);
         }
     }
 }
@@ -328,13 +343,14 @@ mod tests {
     fn halving_averages_blocks_in_every_channel_count() {
         for channels in 1..=4usize {
             let data: Vec<u8> = (0..4 * 2 * channels).map(|i| (i * 7) as u8).collect();
-            let mut out = vec![0u8; 2 * channels];
             let source = Picture {
                 data: &data,
                 size: size(4, 2),
                 channels,
             };
-            resize_raw(source, &mut out, size(2, 1), ResizeCompat::Portable);
+            let out = simd::filled(2 * channels, |buf| {
+                resize_raw(source, buf, size(2, 1), ResizeCompat::Portable);
+            });
             let at = |x: usize, y: usize, c: usize| u16::from(data[(y * 4 + x) * channels + c]);
             for (i, v) in out.iter().enumerate() {
                 let (x, c) = (i / channels, i % channels);
@@ -354,8 +370,12 @@ mod tests {
                 };
                 let (top, bottom) = (noise(1), noise(2));
                 let (mut fast, mut slow) = (vec![0; pixels * channels], vec![1; pixels * channels]);
-                simd::average_rows(&top, &bottom, channels, &mut fast);
-                average_scalar(&top, &bottom, channels, &mut slow);
+                simd::write_into(&mut fast, |buf| {
+                    simd::average_rows(&top, &bottom, channels, buf);
+                });
+                simd::write_into(&mut slow, |buf| {
+                    average_scalar(&top, &bottom, channels, buf);
+                });
                 assert_eq!(fast, slow, "{channels} channels {pixels} pixels");
             }
         }
@@ -374,13 +394,14 @@ mod tests {
             for channels in 1..=4usize {
                 for (sw, sh, dw, dh) in sizes {
                     let data = vec![123u8; sw * sh * channels];
-                    let mut out = vec![0u8; dw * dh * channels];
                     let source = Picture {
                         data: &data,
                         size: size(sw, sh),
                         channels,
                     };
-                    resize_raw(source, &mut out, size(dw, dh), compat);
+                    let out = simd::filled(dw * dh * channels, |buf| {
+                        resize_raw(source, buf, size(dw, dh), compat);
+                    });
                     assert!(
                         out.iter().all(|v| *v == 123),
                         "{compat:?} {channels} {sw}x{sh} -> {dw}x{dh}"

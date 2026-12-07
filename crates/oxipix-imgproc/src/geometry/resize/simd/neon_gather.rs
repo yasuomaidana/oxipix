@@ -3,6 +3,7 @@
 use crate::geometry::resize::kleidi::{blend_scalar, loose_block, loose_bytes};
 use crate::geometry::resize::plan::{Plan, Segment, Table};
 use core::arch::aarch64::*;
+use std::mem::MaybeUninit;
 
 /// How a block looks its bytes up in a window of source bytes.
 trait Window {
@@ -171,7 +172,7 @@ fn loose_blend(
     b: &crate::geometry::resize::plan::Block,
     cache: &mut [u8],
     w: u16,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let mut stack = [0u8; 16];
     let top_bytes = if let Some(row0) = src0 {
@@ -209,7 +210,7 @@ macro_rules! blend_op {
             $a: &'a [u8],
             $b: &'a [u8],
             cache: &'a mut [u8],
-            out: &'a mut [u8],
+            out: &'a mut [MaybeUninit<u8>],
             w: u16,
         }
         impl BlendOp for $name<'_> {
@@ -235,7 +236,7 @@ macro_rules! blend_op {
                     self.$a.as_ptr(),
                     self.$b.as_ptr(),
                     self.cache.as_mut_ptr(),
-                    self.out.as_mut_ptr(),
+                    self.out.as_mut_ptr().cast::<u8>(),
                     vw,
                     tables,
                     cn,
@@ -304,7 +305,7 @@ pub(crate) fn gather_and_blend(
     top: &[u8],
     cache: &mut [u8],
     w: u16,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     run_blend(
         plan,
@@ -325,7 +326,7 @@ pub(crate) fn gather_pair_and_blend(
     plan: &Plan,
     (_cache0, cache1): (&mut [u8], &mut [u8]),
     w: u16,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     run_blend(
         plan,
@@ -402,13 +403,14 @@ fn tables_pair_blend<W: Window, S: Store>(
 }
 
 /// NEON [`super::blend_rows`].
-pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
+pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>]) {
     let len = out.len().min(a.len()).min(b.len());
     if len < 16 {
         return blend_scalar(&a[..len], &b[..len], w, &mut out[..len]);
     }
     let weight = i16::try_from(w).unwrap_or(i16::MAX);
     let vector_len = len / 16 * 16;
+    let op = out.as_mut_ptr().cast::<u8>();
     // SAFETY: `a`, `b`, and `out` have at least `len >= 16` bytes; every 16-byte step and the final
     // overlapping 16-byte tail at `len - 16` lie within `0..len`.
     unsafe {
@@ -420,7 +422,7 @@ pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
                 vw,
                 vw,
             );
-            vst1q_u8(out.as_mut_ptr().add(offset), v);
+            vst1q_u8(op.add(offset), v);
         }
         if vector_len < len {
             let tail = len - 16;
@@ -430,7 +432,7 @@ pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
                 vw,
                 vw,
             );
-            vst1q_u8(out.as_mut_ptr().add(tail), v);
+            vst1q_u8(op.add(tail), v);
         }
     }
 }

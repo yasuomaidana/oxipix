@@ -7,6 +7,7 @@
 use super::for_each_band;
 use super::simd;
 use super::{Picture, RowCache, Size};
+use std::mem::MaybeUninit;
 use std::ops::Range;
 
 /// Weight resolution: 1 << 11 is one.
@@ -79,7 +80,7 @@ impl Columns {
 }
 
 /// Resizes `source` into `out` with OpenCV's generic code.
-pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
+pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
     let columns = Columns::new(
         &taps(source.size.width, target.width, true),
         source.size.width,
@@ -163,10 +164,15 @@ pub(crate) fn double_scalar(line: &[u8], channels: usize, pixels: Range<usize>, 
 
 /// The scalar definition of [`simd::blend_generic`]:
 /// `(((b0 * top) >> 16) + ((b1 * bottom) >> 16) + 2) >> 2`, saturated to 8 bits.
-pub(crate) fn blend_scalar(top: &[i16], bottom: &[i16], (b0, b1): (i32, i32), out: &mut [u8]) {
+pub(crate) fn blend_scalar(
+    top: &[i16],
+    bottom: &[i16],
+    (b0, b1): (i32, i32),
+    out: &mut [MaybeUninit<u8>],
+) {
     for (o, (t, b)) in out.iter_mut().zip(top.iter().zip(bottom)) {
         let sum = ((b0 * i32::from(*t)) >> 16) + ((b1 * i32::from(*b)) >> 16);
-        *o = ((sum + 2) >> 2).clamp(0, 255) as u8;
+        o.write(((sum + 2) >> 2).clamp(0, 255) as u8);
     }
 }
 
@@ -174,7 +180,7 @@ pub(crate) fn blend_scalar(top: &[i16], bottom: &[i16], (b0, b1): (i32, i32), ou
 mod tests {
     use super::*;
 
-    type Blend = fn(&[i16], &[i16], (i32, i32), &mut [u8]);
+    type Blend = fn(&[i16], &[i16], (i32, i32), &mut [MaybeUninit<u8>]);
 
     #[test]
     fn column_taps_clamp_at_both_ends() {
@@ -200,11 +206,7 @@ mod tests {
         };
         for len in (0..70).chain([777]) {
             let (top, bottom) = (rows(len, 4999), rows(len, 7919));
-            let blend = |f: Blend, weights| {
-                let mut out = vec![0; len];
-                f(&top, &bottom, weights, &mut out);
-                out
-            };
+            let blend = |f: Blend, weights| simd::filled(len, |buf| f(&top, &bottom, weights, buf));
             for weights in [(2048, 0), (0, 2048), (1024, 1024), (700, 1348), (1, 2047)] {
                 assert_eq!(
                     blend(simd::blend_generic, weights),
@@ -270,8 +272,7 @@ mod tests {
 
     #[test]
     fn a_full_scale_blend_saturates_to_white() {
-        let mut out = [0u8; 1];
-        blend_scalar(&[32640], &[32640], (2048, 2048), &mut out);
+        let out = simd::filled(1, |buf| blend_scalar(&[32640], &[32640], (2048, 2048), buf));
         assert_eq!(out, [255]);
     }
 }

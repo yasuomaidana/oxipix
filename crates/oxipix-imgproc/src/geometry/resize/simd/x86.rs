@@ -9,6 +9,7 @@ use crate::geometry::resize::generic::{self, Columns};
 use crate::geometry::resize::kleidi::{blend_scalar, gather_scalar, upscale_columns_scalar};
 use crate::geometry::resize::plan::Plan;
 use core::arch::x86_64::*;
+use std::mem::MaybeUninit;
 
 /// Whether the CPU runs AVX2.
 fn avx2() -> bool {
@@ -40,11 +41,11 @@ macro_rules! with_avx2 {
 
 with_avx2!(
     /// AVX2 [`super::blend_rows`].
-    blend_rows, blend_rows_avx2, blend_scalar, (a: &[u8], b: &[u8], w: u16, out: &mut [u8])
+    blend_rows, blend_rows_avx2, blend_scalar, (a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>])
 );
 with_avx2!(
     /// AVX2 [`super::upscale_columns`].
-    upscale_columns, upscale_columns_avx2, upscale_columns_scalar, (v: &[u16], factor: usize, out: &mut [u8])
+    upscale_columns, upscale_columns_avx2, upscale_columns_scalar, (v: &[u16], factor: usize, out: &mut [MaybeUninit<u8>])
 );
 with_avx2!(
     /// AVX2 [`super::gather_row`].
@@ -55,16 +56,16 @@ pub(crate) use super::upscale_row_two_pass as upscale_row;
 
 dispatch!(
     /// AVX2 [`super::average_rows`].
-    average_rows, average_rows_avx2, average_scalar, (top: &[u8], bottom: &[u8], channels: usize, out: &mut [u8])
+    average_rows, average_rows_avx2, average_scalar, (top: &[u8], bottom: &[u8], channels: usize, out: &mut [MaybeUninit<u8>])
 );
 dispatch!(
     /// AVX2 [`super::blend_generic`].
-    blend_generic, blend_generic_avx2, generic::blend_scalar, (top: &[i16], bottom: &[i16], weights: (i32, i32), out: &mut [u8])
+    blend_generic, blend_generic_avx2, generic::blend_scalar, (top: &[i16], bottom: &[i16], weights: (i32, i32), out: &mut [MaybeUninit<u8>])
 );
 
 /// [`super::average_rows`] for the channel count of the rows.
 #[target_feature(enable = "avx2")]
-fn average_rows_avx2(top: &[u8], bottom: &[u8], channels: usize, out: &mut [u8]) {
+fn average_rows_avx2(top: &[u8], bottom: &[u8], channels: usize, out: &mut [MaybeUninit<u8>]) {
     match channels {
         1 => average_gray(top, bottom, out),
         3 => average_rgb(top, bottom, out),
@@ -86,7 +87,7 @@ fn quarter(sum_a: __m256i, sum_b: __m256i) -> __m256i {
 
 /// Thirty-two output pixels from 64 source pixels of each row: adjacent bytes are added with `maddubs`.
 #[target_feature(enable = "avx2")]
-fn average_gray(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+fn average_gray(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     let ones = _mm256_set1_epi8(1);
     let mut done = 0;
     for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), out) {
@@ -109,7 +110,7 @@ fn average_gray(top: &[u8], bottom: &[u8], out: &mut [u8]) {
 /// Sixteen output pixels from 32 source pixels of each row (four-byte pixels): the even and the odd pixels of
 /// each 128-bit lane are moved to its two halves, widened and added.
 #[target_feature(enable = "avx2")]
-fn average_rgba(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+fn average_rgba(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     // Pixel order inside a lane: 0 2 1 3.
     let pick = _mm256_setr_epi8(
         0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 12, 13, 14, 15, 0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7,
@@ -139,7 +140,7 @@ fn average_rgba(top: &[u8], bottom: &[u8], out: &mut [u8]) {
 /// that each read 16 bytes (4 pixels). The two stores of 8 bytes overlap: the second replaces the first's
 /// two spare bytes.
 #[target_feature(enable = "avx2")]
-fn average_rgb(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+fn average_rgb(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     // Pixels 0 and 2 to the low half of the lane, 1 and 3 to the high half (two spare bytes in each).
     let pick = _mm256_setr_epi8(
         0, 1, 2, 6, 7, 8, -1, -1, 3, 4, 5, 9, 10, 11, -1, -1, 0, 1, 2, 6, 7, 8, -1, -1, 3, 4, 5, 9,
@@ -186,7 +187,12 @@ fn average_rgb(top: &[u8], bottom: &[u8], out: &mut [u8]) {
 
 /// [`super::blend_generic`] on 32 values per step: `mulhi` is `(w * v) >> 16` for weights of at most 2048.
 #[target_feature(enable = "avx2")]
-fn blend_generic_avx2(top: &[i16], bottom: &[i16], (b0, b1): (i32, i32), out: &mut [u8]) {
+fn blend_generic_avx2(
+    top: &[i16],
+    bottom: &[i16],
+    (b0, b1): (i32, i32),
+    out: &mut [MaybeUninit<u8>],
+) {
     let (w0, w1) = (_mm256_set1_epi16(b0 as i16), _mm256_set1_epi16(b1 as i16));
     let two = _mm256_set1_epi16(2);
     let mut done = 0;

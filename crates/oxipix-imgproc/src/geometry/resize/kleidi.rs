@@ -11,6 +11,7 @@ use super::plan::Plan;
 use super::plan::{Block, VerticalIter};
 use super::simd;
 use super::{Picture, Size};
+use std::mem::MaybeUninit;
 
 /// Whether KleidiCV takes a resize of `channels`-channel pictures (other than copies).
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {
@@ -43,7 +44,7 @@ pub(crate) fn exact_upscale(channels: usize, s: Size, d: Size) -> bool {
 ///
 /// Both blends are in units of `1 / unit` with `unit = 2 * factor`: a row of vertical blends is made first
 /// (`v = (unit - b) * top + b * bottom`, at most 255 * 8), then each output column blends two of its entries.
-pub(crate) fn exact_upscale_into(source: Picture, out: &mut [u8], target: Size) {
+pub(crate) fn exact_upscale_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
     let factor = target.width / source.size.width;
     let unit = 2 * factor as u32;
     let (shift, half_unit) = (unit.trailing_zeros(), i64::from(unit) / 2);
@@ -107,9 +108,9 @@ pub(crate) fn upscale_column(v: &[u16], factor: usize, i: usize) -> u8 {
 
 #[cfg(any(test, not(target_arch = "aarch64")))]
 /// The scalar definition of [`simd::upscale_columns`]: every output byte of a row of vertical blends `v`.
-pub(crate) fn upscale_columns_scalar(v: &[u16], factor: usize, out: &mut [u8]) {
+pub(crate) fn upscale_columns_scalar(v: &[u16], factor: usize, out: &mut [MaybeUninit<u8>]) {
     for (i, o) in out.iter_mut().enumerate() {
-        *o = upscale_column(v, factor, i);
+        o.write(upscale_column(v, factor, i));
     }
 }
 
@@ -157,9 +158,9 @@ pub(crate) fn loose_block(row: &[u8], block: &Block, out: &mut [u8]) {
 }
 
 /// The scalar definition of [`simd::blend_rows`]: `lerp(a, b, w)` of two rows.
-pub(crate) fn blend_scalar(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
+pub(crate) fn blend_scalar(a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>]) {
     for (o, (a, b)) in out.iter_mut().zip(a.iter().zip(b)) {
-        *o = lerp(*a, *b, w);
+        o.write(lerp(*a, *b, w));
     }
 }
 
@@ -171,7 +172,7 @@ fn copy_single_row(
     r0: usize,
     (s0, s1): (&mut [u8], &mut [u8]),
     ids: &mut [usize; 2],
-    row: &mut [u8],
+    row: &mut [MaybeUninit<u8>],
 ) {
     let idx = if let Some(p) = ids.iter().position(|&id| id == r0) {
         p
@@ -180,7 +181,10 @@ fn copy_single_row(
         ids[0] = r0;
         0
     };
-    row.copy_from_slice(if idx == 0 { s0 } else { s1 });
+    let cached = if idx == 0 { s0 } else { s1 };
+    for (d, &s) in row.iter_mut().zip(cached.iter()) {
+        d.write(s);
+    }
 }
 
 /// Produces one output row `row` from `(r0, r1, w)` using the two-row cache `(s0, s1)`.
@@ -193,7 +197,7 @@ fn step_row(
     (r0, r1, w): (usize, usize, u16),
     (s0, s1): (&mut [u8], &mut [u8]),
     ids: &mut [usize; 2],
-    row: &mut [u8],
+    row: &mut [MaybeUninit<u8>],
 ) {
     let src = |r: usize| &source.data[r * stride..][..stride];
     if r0 == r1 {
@@ -214,7 +218,7 @@ fn step_row(
 }
 
 /// Resizes `source` into `out` the way KleidiCV does.
-pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
+pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
     let row_len = target.width * source.channels;
     let stride = source.size.width * source.channels;
     let plan = super::cache::plan(source.channels, source.size.width, target.width);
@@ -335,8 +339,9 @@ mod tests {
                 size: size(w, h),
                 channels: 1,
             };
-            let mut out = vec![0; w * h * factor * factor];
-            exact_upscale_into(source, &mut out, size(w * factor, h * factor));
+            let out = simd::filled(w * h * factor * factor, |buf| {
+                exact_upscale_into(source, buf, size(w * factor, h * factor));
+            });
             assert_eq!(
                 out,
                 reference_upscale(&data, (w, h), factor),
@@ -350,9 +355,8 @@ mod tests {
         for factor in [2, 4] {
             for len in 1..40 {
                 let v: Vec<u16> = (0..len).map(|i| (i * 977 % 2041) as u16).collect();
-                let (mut fast, mut slow) = (vec![0; len * factor], vec![0; len * factor]);
-                simd::upscale_columns(&v, factor, &mut fast);
-                upscale_columns_scalar(&v, factor, &mut slow);
+                let fast = simd::filled(len * factor, |b| simd::upscale_columns(&v, factor, b));
+                let slow = simd::filled(len * factor, |b| upscale_columns_scalar(&v, factor, b));
                 assert_eq!(fast, slow, "factor {factor} len {len}");
             }
         }
@@ -363,9 +367,8 @@ mod tests {
         for len in (0..70).chain([1000]) {
             let (a, b) = (bytes(len, 1), bytes(len, 2));
             for w in [0, 1, 255, 16383, 16384, 20000, 32767] {
-                let (mut fast, mut slow) = (vec![0; len], vec![0; len]);
-                simd::blend_rows(&a, &b, w, &mut fast);
-                blend_scalar(&a, &b, w, &mut slow);
+                let fast = simd::filled(len, |buf| simd::blend_rows(&a, &b, w, buf));
+                let slow = simd::filled(len, |buf| blend_scalar(&a, &b, w, buf));
                 assert_eq!(fast, slow, "len {len} weight {w}");
             }
         }
@@ -403,31 +406,24 @@ mod tests {
                 gather_scalar(&row0, &plan, &mut slow);
                 assert_eq!(fast, slow, "{channels} channels {sw} -> {dw}");
 
-                let (mut s0, mut s1, mut out_gb, mut out_pb) = (
-                    vec![0; dw * channels],
-                    vec![0; dw * channels],
-                    vec![0; dw * channels],
-                    vec![0; dw * channels],
-                );
+                let (mut s0, mut s1) = (vec![0; dw * channels], vec![0; dw * channels]);
                 let mut slow1 = vec![0; dw * channels];
                 gather_scalar(&row1, &plan, &mut slow1);
-                let mut ref_blend = vec![0; dw * channels];
-                blend_scalar(&slow, &slow1, 12345, &mut ref_blend);
+                let ref_blend =
+                    simd::filled(dw * channels, |b| blend_scalar(&slow, &slow1, 12345, b));
 
-                simd::gather_and_blend(&row1, &plan, &slow, &mut s1, 12345, &mut out_gb);
+                let mut out_gb = vec![0; dw * channels];
+                simd::write_into(&mut out_gb, |b| {
+                    simd::gather_and_blend(&row1, &plan, &slow, &mut s1, 12345, b);
+                });
                 assert_eq!(s1, slow1, "gb cache {channels} {sw}->{dw}");
                 assert_eq!(out_gb, ref_blend, "gb out {channels} {sw}->{dw}");
 
                 s1.fill(0);
-                simd::gather_pair_and_blend(
-                    &row0,
-                    &row1,
-                    &plan,
-                    &mut s0,
-                    &mut s1,
-                    12345,
-                    &mut out_pb,
-                );
+                let mut out_pb = vec![0; dw * channels];
+                simd::write_into(&mut out_pb, |b| {
+                    simd::gather_pair_and_blend(&row0, &row1, &plan, &mut s0, &mut s1, 12345, b);
+                });
                 assert_eq!(s1, slow1, "pb cache {channels} {sw}->{dw}");
                 assert_eq!(out_pb, ref_blend, "pb out {channels} {sw}->{dw}");
                 checked += 1;
@@ -438,32 +434,25 @@ mod tests {
 
     #[test]
     fn kleidi_resize_covers_single_row_and_wide_heap_buffers() {
+        let check = |src: Size, dst: Size, channels: usize, fill: u8| {
+            let data = vec![fill; src.width * src.height * channels];
+            let out = simd::filled(dst.width * dst.height * channels, |b| {
+                resize_into(
+                    Picture {
+                        data: &data,
+                        size: src,
+                        channels,
+                    },
+                    b,
+                    dst,
+                );
+            });
+            assert!(out.iter().all(|&v| v == fill));
+        };
         // sh = 1 exercises the uncached `r0 == r1` branch.
-        let one = vec![42u8; 20 * 3];
-        let mut out_one = vec![0u8; 16 * 3];
-        resize_into(
-            Picture {
-                data: &one,
-                size: size(20, 1),
-                channels: 3,
-            },
-            &mut out_one,
-            size(16, 2),
-        );
-        assert!(out_one.iter().all(|&b| b == 42));
+        check(size(20, 1), size(16, 2), 3, 42);
         // Wide row (`row_len > 1024`) exercises the heap-allocated PairBuf branch.
-        let wide = vec![99u8; 1200 * 4];
-        let mut out_wide = vec![0u8; 1100 * 3];
-        resize_into(
-            Picture {
-                data: &wide,
-                size: size(1200, 4),
-                channels: 1,
-            },
-            &mut out_wide,
-            size(1100, 3),
-        );
-        assert!(out_wide.iter().all(|&b| b == 99));
+        check(size(1200, 4), size(1100, 3), 1, 99);
     }
 
     #[test]

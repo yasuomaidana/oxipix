@@ -3,6 +3,7 @@
 
 use super::for_each_band;
 use super::{Picture, Size};
+use std::mem::MaybeUninit;
 
 /// Whether the Carotene kernel takes a resize that KleidiCV declined.
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {
@@ -55,7 +56,7 @@ fn horizontal_taps(source: usize, target: usize) -> Vec<(usize, usize, i32)> {
 }
 
 /// Resizes `source` into `out` with the Carotene kernels.
-pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
+pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
     if source.channels == 1 {
         run::<1>(source, out, target);
     } else {
@@ -63,7 +64,7 @@ pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
     }
 }
 
-fn run<const C: usize>(source: Picture, out: &mut [u8], target: Size) {
+fn run<const C: usize>(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
     let columns = horizontal_taps(source.size.width, target.width);
     let rows = vertical_taps(source.size.height, target.height);
     let stride = source.size.width * C;
@@ -81,7 +82,7 @@ fn run<const C: usize>(source: Picture, out: &mut [u8], target: Size) {
             for (o, &(lo, hi, w)) in row.as_chunks_mut::<C>().0.iter_mut().zip(&columns) {
                 for c in 0..C {
                     let sum = i32::from(pixels[lo][c]) * w + i32::from(pixels[hi][c]) * (128 - w);
-                    o[c] = ((sum + 64) >> 7) as u8;
+                    o[c].write(((sum + 64) >> 7) as u8);
                 }
             }
         }
@@ -139,8 +140,9 @@ mod tests {
                 size: size(31, 29),
                 channels,
             };
-            let mut out = vec![0; 11 * 17 * channels];
-            resize_into(source, &mut out, size(11, 17));
+            let out = super::super::simd::filled(11 * 17 * channels, |buf| {
+                resize_into(source, buf, size(11, 17));
+            });
             assert!(out.iter().all(|v| *v == 200));
         }
     }
