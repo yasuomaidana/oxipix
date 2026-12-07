@@ -187,8 +187,9 @@ pub(crate) fn upscale_row(
     // SAFETY: register arithmetic and the 16-byte store to `o`, whose extent the callers give.
     let columns = |ahead: uint16x8_t, behind: uint16x8_t, near: uint16x8_t, o: *mut u8| unsafe {
         let left = vextq_u16::<7>(behind, ahead);
-        let even = vrshrq_n_u16::<4>(vmlaq_n_u16(left, near, 2));
-        let odd = vrshrq_n_u16::<4>(vmlaq_n_u16(ahead, near, 2));
+        let two_near = vaddq_u16(near, near);
+        let even = vrshrq_n_u16::<4>(vaddq_u16(left, two_near));
+        let odd = vrshrq_n_u16::<4>(vaddq_u16(ahead, two_near));
         vst1q_u8(o, vreinterpretq_u8_u16(vsliq_n_u16::<8>(even, odd)));
     };
     // The sums with the next source of the eight sources `near`, given the eight after them.

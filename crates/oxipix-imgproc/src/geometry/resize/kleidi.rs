@@ -46,12 +46,18 @@ pub(crate) fn exact_upscale(channels: usize, s: Size, d: Size) -> bool {
 pub(crate) fn exact_upscale_into(source: Picture, out: &mut [u8], target: Size) {
     let factor = target.width / source.size.width;
     let unit = 2 * factor as u32;
-    let ys = upscale_axis(source.size.height, target.height, unit);
+    let (shift, half_unit) = (unit.trailing_zeros(), i64::from(unit) / 2);
+    let last = source.size.height as i64 - 1;
     let width = source.size.width;
+    let needs_scratch = !(cfg!(target_arch = "aarch64") && factor == 2 && width >= 16);
     for_each_band(out, target.width, |first, band| {
-        let mut vertical = vec![0u16; width];
+        let mut vertical = if needs_scratch {
+            vec![0u16; width]
+        } else {
+            Vec::new()
+        };
         for (k, row) in band.chunks_exact_mut(target.width).enumerate() {
-            let (y0, y1, b) = ys[first + k];
+            let (y0, y1, b) = upscale_tap(first + k, last, shift, half_unit, unit);
             let top = &source.data[y0 * width..][..width];
             let bottom = &source.data[y1 * width..][..width];
             let weights = ((unit - b) as u16, b as u16);
@@ -76,24 +82,16 @@ pub(crate) fn vertical_blend(
     }
 }
 
-/// For each output row: the two source rows and the weight of the second in units of `1 / unit`.
-///
-/// `unit` is a power of two (4 or 8), so a position splits into row and weight with a shift and a mask, which
-/// a 512-row picture saves a few microseconds over divisions.
-fn upscale_axis(source: usize, target: usize, unit: u32) -> Vec<(usize, usize, u32)> {
-    let (shift, factor) = (unit.trailing_zeros(), i64::from(unit) / 2);
-    let last = source as i64 - 1;
-    (0..target as i64)
-        .map(|i| {
-            let p = (2 * i + 1 - factor).clamp(0, last << shift) as u64;
-            let first = (p >> shift) as usize;
-            (
-                first,
-                (first + 1).min(last as usize),
-                (p as u32) & (unit - 1),
-            )
-        })
-        .collect()
+/// Source row pair and second-row weight in units of `1 / unit` for output row `i`.
+#[inline(always)]
+fn upscale_tap(i: usize, last: i64, shift: u32, factor: i64, unit: u32) -> (usize, usize, u32) {
+    let p = (2 * i as i64 + 1 - factor).clamp(0, last << shift) as u64;
+    let first = (p >> shift) as usize;
+    (
+        first,
+        (first + 1).min(last as usize),
+        (p as u32) & (unit - 1),
+    )
 }
 
 /// Output byte `i` of [`upscale_columns_scalar`].
