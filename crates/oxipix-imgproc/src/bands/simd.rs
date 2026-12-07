@@ -1,16 +1,141 @@
-//! Spinning-then-parking worker pool for macOS/Apple row bands.
+#![deny(unsafe_op_in_unsafe_fn)]
 
-use std::any::Any;
-use std::cell::Cell;
 use std::mem::MaybeUninit;
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError, TryLockError};
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+use std::{any::Any, cell::Cell, time::Duration, time::Instant};
 
+fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
+    let (ptr, len) = (slice.as_ptr().cast::<u8>(), slice.len());
+    let done = fill(OutBuf(slice));
+    assert_eq!(done.len(), len);
+    assert_eq!(done.as_ptr(), ptr);
+}
+
+/// Write-only destination buffer backed by potentially uninitialised bytes.
+///
+/// The inner slice is private so safe callers can only turn it into `&mut [u8]`
+/// by filling rows/chunks through checked methods or by letting `simd/` modules
+/// hand over a verified SIMD-written prefix and scalar tail.
+pub(crate) struct OutBuf<'a>(&'a mut [MaybeUninit<u8>]);
+
+impl<'a> OutBuf<'a> {
+    /// Creates an [`OutBuf`] over `ptr[..len]`.
+    ///
+    /// # Safety
+    /// `ptr` must be valid for non-overlapping mutable writes of `len` bytes for `'a`.
+    pub(crate) unsafe fn from_raw_parts_mut(ptr: *mut u8, len: usize) -> Self {
+        // SAFETY: the caller guarantees `ptr[..len]` is exclusively borrowed and writable for `'a`.
+        Self(unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), len) })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr().cast()
+    }
+
+    /// Marks the buffer as completely initialised.
+    ///
+    /// # Safety
+    /// Every byte of `self` must already have been initialised.
+    pub(crate) unsafe fn assume_init(self) -> &'a mut [u8] {
+        // SAFETY: `MaybeUninit<u8>` has identical layout to `u8` and the caller guarantees all
+        // `self.0.len()` bytes are initialised.
+        unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast::<u8>(), self.0.len()) }
+    }
+
+    /// Accepts `written` already-initialised leading bytes, fills any remaining bytes via `tail`,
+    /// verifies `tail` wrote its exact slice, and returns the complete initialised buffer.
+    ///
+    /// # Safety
+    /// `written <= self.len()` and the first `written` bytes of `self` must already be initialised.
+    pub(crate) unsafe fn assume_prefix_and_fill_tail(
+        self,
+        written: usize,
+        tail: impl FnOnce(OutBuf<'_>) -> &mut [u8],
+    ) -> &'a mut [u8] {
+        assert!(written <= self.0.len());
+        if written < self.0.len() {
+            check_slice(&mut self.0[written..], tail);
+        }
+        // SAFETY: `0..written` is guaranteed initialised and `written..` was filled by `tail`.
+        unsafe { self.assume_init() }
+    }
+
+    /// Writes the buffer one `row_len`-byte chunk at a time, verifying every row's returned slice.
+    pub(crate) fn write_rows(
+        self,
+        row_len: usize,
+        mut write: impl FnMut(usize, OutBuf<'_>) -> &mut [u8],
+    ) -> &'a mut [u8] {
+        for (y, row) in self.0.chunks_mut(row_len).enumerate() {
+            check_slice(row, |buf| write(y, buf));
+        }
+        // SAFETY: every chunk of `self.0` was passed to `write` and verified in pointer and length.
+        unsafe { self.assume_init() }
+    }
+
+    /// Fills the buffer one `C`-byte chunk at a time via `write`, returning the initialised slice.
+    pub(crate) fn fill_chunks<const C: usize>(
+        self,
+        mut write: impl FnMut(usize, &mut [u8; C]),
+    ) -> &'a mut [u8] {
+        let (chunks, rem) = self.0.as_chunks_mut::<C>();
+        assert!(rem.is_empty());
+        let mut tmp = [0u8; C];
+        for (i, dst) in chunks.iter_mut().enumerate() {
+            write(i, &mut tmp);
+            for (slot, &val) in dst.iter_mut().zip(tmp.iter()) {
+                slot.write(val);
+            }
+        }
+        // SAFETY: `rem` is empty and every element of every chunk was written via `MaybeUninit::write`.
+        unsafe { self.assume_init() }
+    }
+}
+
+/// Allocates `len` bytes without zeroing, fills them via `fill`, and returns the initialised `Vec`.
+pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    // SAFETY: `out.as_mut_ptr()` owns `len` spare bytes exclusively until the borrow ends.
+    let done = fill(unsafe { OutBuf::from_raw_parts_mut(out.as_mut_ptr(), len) });
+    assert_eq!(done.len(), len);
+    assert_eq!(done.as_ptr(), out.as_ptr());
+    // SAFETY: `done` proves all `len` bytes at `out.as_ptr()` were initialised.
+    unsafe { out.set_len(len) };
+    out
+}
+
+pub(super) fn run_rows<'a>(
+    out: OutBuf<'a>,
+    #[cfg_attr(test, allow(unused_variables))] threshold: usize,
+    row_len: usize,
+    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
+) -> &'a mut [u8] {
+    let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
+        check_slice(band, |buf| work(first, buf));
+    };
+    #[cfg(test)]
+    crate::rows::for_each_band(&mut *out.0, row_len, adapter);
+    #[cfg(not(test))]
+    crate::rows::for_each_band_with(threshold, &mut *out.0, row_len, adapter);
+    // SAFETY: `for_each_band*` executed `adapter` across all rows and verified every band's slice.
+    unsafe { out.assume_init() }
+}
+
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 #[repr(align(64))]
 struct CachePadded(AtomicUsize);
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 #[derive(Clone, Copy)]
 struct BandLayout {
     out_ptr: *mut u8,
@@ -20,8 +145,10 @@ struct BandLayout {
     count: usize,
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 type BandWork<'a> = &'a (dyn Fn(usize, *mut u8, usize) + Sync);
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 struct Job {
     active: AtomicBool,
     out_ptr: AtomicPtr<u8>,
@@ -36,6 +163,7 @@ struct Job {
     done: CachePadded,
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 impl Job {
     const fn new() -> Self {
         Self {
@@ -54,6 +182,7 @@ impl Job {
     }
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 struct Pool {
     pool_lock: Mutex<()>,
     epoch: CachePadded,
@@ -63,12 +192,15 @@ struct Pool {
     job: Job,
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 thread_local! {
     static IN_POOL: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 static POOL: OnceLock<&'static Pool> = OnceLock::new();
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 fn get_pool() -> &'static Pool {
     POOL.get_or_init(|| {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
@@ -90,13 +222,17 @@ fn get_pool() -> &'static Pool {
     })
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 fn spin_while(mut cond: impl FnMut() -> bool) {
     while cond() {
         std::hint::spin_loop();
     }
 }
 
-fn run_inline(layout: BandLayout, work: BandWork<'_>) {
+/// # Safety
+/// `layout.out_ptr[..layout.out_len]` must be exclusively valid for disjoint band writes.
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+unsafe fn run_inline(layout: BandLayout, work: BandWork<'_>) {
     for idx in 0..layout.count {
         let start = idx * layout.per_band_bytes;
         let len = (layout.out_len - start).min(layout.per_band_bytes);
@@ -105,8 +241,12 @@ fn run_inline(layout: BandLayout, work: BandWork<'_>) {
     }
 }
 
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
 impl Pool {
-    fn work_bands(&self, layout: BandLayout, work: BandWork<'_>) {
+    /// # Safety
+    /// `layout.out_ptr[..layout.out_len]` and `work` must stay valid until every thread in
+    /// `work_bands` returns.
+    unsafe fn work_bands(&self, layout: BandLayout, work: BandWork<'_>) {
         IN_POOL.set(true);
         let mut panicked: Option<Box<dyn Any + Send>> = None;
         let mut completed = 0usize;
@@ -169,8 +309,8 @@ impl Pool {
                             per_band_rows: self.job.per_band_rows.load(Ordering::Acquire),
                             count: self.job.count.load(Ordering::Acquire),
                         };
-                        // SAFETY: `work_ptr` points to the stack local `&dyn Fn(...)` of `Pool::run`, valid
-                        // until `workers_in_flight` drops to zero.
+                        // SAFETY: `work_ptr` points to the stack local `&dyn Fn(...)` of `Pool::run`,
+                        // valid until `workers_in_flight` drops to zero.
                         let work = unsafe {
                             *self
                                 .job
@@ -178,7 +318,9 @@ impl Pool {
                                 .load(Ordering::Acquire)
                                 .cast::<BandWork<'_>>()
                         };
-                        self.work_bands(layout, work);
+                        // SAFETY: `active` is true so `Pool::run`'s `out_ptr` and `work` remain alive
+                        // until after `workers_in_flight` decrements to zero below.
+                        unsafe { self.work_bands(layout, work) };
                     }
                     self.job.workers_in_flight.0.fetch_sub(1, Ordering::Release);
                     break;
@@ -192,7 +334,9 @@ impl Pool {
         }
     }
 
-    fn run(
+    /// # Safety
+    /// `out_ptr[..out_len]` must be valid for disjoint mutable writes matching `per_band_bytes`.
+    unsafe fn run(
         out_ptr: *mut u8,
         out_len: usize,
         per_band_bytes: usize,
@@ -208,11 +352,21 @@ impl Pool {
             count,
         };
         if IN_POOL.get() || count <= 1 {
-            return run_inline(layout, work);
+            // SAFETY: caller grants exclusive mutable access to `out_ptr[..out_len]`.
+            return unsafe { run_inline(layout, work) };
         }
         let pool = get_pool();
-        let Ok(_guard) = pool.pool_lock.try_lock() else {
-            return run_inline(layout, work);
+        let _guard = match pool.pool_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => {
+                // Recover after an earlier band panic so MT stays enabled on subsequent calls.
+                pool.pool_lock.clear_poison();
+                err.into_inner()
+            }
+            Err(TryLockError::WouldBlock) => {
+                // SAFETY: caller grants exclusive mutable access to `out_ptr[..out_len]`.
+                return unsafe { run_inline(layout, work) };
+            }
         };
         pool.job.out_ptr.store(out_ptr, Ordering::Relaxed);
         pool.job.out_len.store(out_len, Ordering::Relaxed);
@@ -242,7 +396,8 @@ impl Pool {
                 .unwrap_or_else(PoisonError::into_inner);
             pool.park_cv.notify_all();
         }
-        pool.work_bands(layout, work);
+        // SAFETY: `layout.out_ptr` and `work` stay live on this stack frame until workers drain.
+        unsafe { pool.work_bands(layout, work) };
         spin_while(|| pool.job.done.0.load(Ordering::Acquire) < count);
         pool.job.active.store(false, Ordering::SeqCst);
         spin_while(|| pool.job.workers_in_flight.0.load(Ordering::SeqCst) > 0);
@@ -258,32 +413,23 @@ impl Pool {
     }
 }
 
-pub(super) fn apply_bands(
-    out: &mut [MaybeUninit<u8>],
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+pub(super) fn apply_bands<'a>(
+    mut out: OutBuf<'a>,
     row_len: usize,
     per_band_rows: usize,
-    work: &(dyn Fn(usize, &mut [MaybeUninit<u8>]) + Sync),
-) {
+    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
+) -> &'a mut [u8] {
     let adapter = |first: usize, ptr: *mut u8, len: usize| {
         // SAFETY: `Pool::run` passes a disjoint mutable byte subslice for each band.
-        let band = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), len) };
-        work(first, band);
+        let done = work(first, unsafe { OutBuf::from_raw_parts_mut(ptr, len) });
+        assert_eq!(done.len(), len);
+        assert_eq!(done.as_ptr(), ptr);
     };
-    Pool::run(
-        out.as_mut_ptr().cast(),
-        out.len(),
-        per_band_rows * row_len,
-        per_band_rows,
-        &adapter,
-    );
-}
-
-#[cfg(test)]
-pub(super) fn write_bytes(out: &mut [u8], fill: impl FnOnce(&mut [MaybeUninit<u8>])) {
-    // SAFETY: `MaybeUninit<u8>` has identical layout to `u8`, `out` is already initialised, and tests only
-    // write initialised bytes into the slice.
-    let buf = unsafe {
-        std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<MaybeUninit<u8>>(), out.len())
-    };
-    fill(buf);
+    let len = out.len();
+    let ptr = out.as_mut_ptr();
+    // SAFETY: `out[..len]` is exclusively borrowed and every band verifies full initialisation.
+    unsafe { Pool::run(ptr, len, per_band_rows * row_len, per_band_rows, &adapter) };
+    // SAFETY: `Pool::run` completed all bands without unwinding, so `out` is initialised.
+    unsafe { out.assume_init() }
 }

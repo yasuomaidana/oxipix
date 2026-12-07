@@ -9,9 +9,8 @@ use super::for_each_band;
 #[cfg(any(test, not(target_arch = "aarch64")))]
 use super::plan::Plan;
 use super::plan::{Block, VerticalIter};
-use super::simd;
+use super::simd::{self, OutBuf};
 use super::{Picture, Size};
-use std::mem::MaybeUninit;
 
 /// Whether KleidiCV takes a resize of `channels`-channel pictures (other than copies).
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {
@@ -44,7 +43,11 @@ pub(crate) fn exact_upscale(channels: usize, s: Size, d: Size) -> bool {
 ///
 /// Both blends are in units of `1 / unit` with `unit = 2 * factor`: a row of vertical blends is made first
 /// (`v = (unit - b) * top + b * bottom`, at most 255 * 8), then each output column blends two of its entries.
-pub(crate) fn exact_upscale_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
+pub(crate) fn exact_upscale_into<'a>(
+    source: Picture,
+    out: OutBuf<'a>,
+    target: Size,
+) -> &'a mut [u8] {
     let factor = target.width / source.size.width;
     let unit = 2 * factor as u32;
     let (shift, half_unit) = (unit.trailing_zeros(), i64::from(unit) / 2);
@@ -57,14 +60,14 @@ pub(crate) fn exact_upscale_into(source: Picture, out: &mut [MaybeUninit<u8>], t
         } else {
             Vec::new()
         };
-        for (k, row) in band.chunks_exact_mut(target.width).enumerate() {
+        band.write_rows(target.width, |k, row| {
             let (y0, y1, b) = upscale_tap(first + k, last, shift, half_unit, unit);
             let top = &source.data[y0 * width..][..width];
             let bottom = &source.data[y1 * width..][..width];
             let weights = ((unit - b) as u16, b as u16);
-            simd::upscale_row(top, bottom, weights, factor, &mut vertical, row);
-        }
-    });
+            simd::upscale_row(top, bottom, weights, factor, &mut vertical, row)
+        })
+    })
 }
 
 /// `v[x] = w0 * top[x] + w1 * bottom[x]` for the columns `range`: the row of vertical blends of an enlargement.
@@ -108,10 +111,12 @@ pub(crate) fn upscale_column(v: &[u16], factor: usize, i: usize) -> u8 {
 
 #[cfg(any(test, not(target_arch = "aarch64")))]
 /// The scalar definition of [`simd::upscale_columns`]: every output byte of a row of vertical blends `v`.
-pub(crate) fn upscale_columns_scalar(v: &[u16], factor: usize, out: &mut [MaybeUninit<u8>]) {
-    for (i, o) in out.iter_mut().enumerate() {
-        o.write(upscale_column(v, factor, i));
-    }
+pub(crate) fn upscale_columns_scalar<'a>(
+    v: &[u16],
+    factor: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    out.fill_chunks::<1>(|i, o| o[0] = upscale_column(v, factor, i))
 }
 
 /// `a + (((b - a) * w + 16384) >> 15)`.
@@ -158,22 +163,21 @@ pub(crate) fn loose_block(row: &[u8], block: &Block, out: &mut [u8]) {
 }
 
 /// The scalar definition of [`simd::blend_rows`]: `lerp(a, b, w)` of two rows.
-pub(crate) fn blend_scalar(a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>]) {
-    for (o, (a, b)) in out.iter_mut().zip(a.iter().zip(b)) {
-        o.write(lerp(*a, *b, w));
-    }
+pub(crate) fn blend_scalar<'a>(a: &[u8], b: &[u8], w: u16, out: OutBuf<'a>) -> &'a mut [u8] {
+    let (a, b) = (&a[..out.len()], &b[..out.len()]);
+    out.fill_chunks::<1>(|i, o| o[0] = lerp(a[i], b[i], w))
 }
 
 /// Copies a single duplicated source row `r0 == r1` into `row`, gathering it if not yet cached.
 #[inline(always)]
-fn copy_single_row(
+fn copy_single_row<'a>(
     src: &[u8],
     plan: &super::plan::Plan,
     r0: usize,
     (s0, s1): (&mut [u8], &mut [u8]),
     ids: &mut [usize; 2],
-    row: &mut [MaybeUninit<u8>],
-) {
+    row: OutBuf<'a>,
+) -> &'a mut [u8] {
     let idx = if let Some(p) = ids.iter().position(|&id| id == r0) {
         p
     } else {
@@ -182,43 +186,42 @@ fn copy_single_row(
         0
     };
     let cached = if idx == 0 { s0 } else { s1 };
-    for (d, &s) in row.iter_mut().zip(cached.iter()) {
-        d.write(s);
-    }
+    simd::copy_from_slice(row, cached)
 }
 
 /// Produces one output row `row` from `(r0, r1, w)` using the two-row cache `(s0, s1)`.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn step_row(
+fn step_row<'a>(
     source: Picture,
     stride: usize,
     plan: &super::plan::Plan,
     (r0, r1, w): (usize, usize, u16),
     (s0, s1): (&mut [u8], &mut [u8]),
     ids: &mut [usize; 2],
-    row: &mut [MaybeUninit<u8>],
-) {
+    row: OutBuf<'a>,
+) -> &'a mut [u8] {
     let src = |r: usize| &source.data[r * stride..][..stride];
     if r0 == r1 {
         return copy_single_row(src(r0), plan, r0, (s0, s1), ids, row);
     }
     let Some(a) = ids.iter().position(|&id| id == r0) else {
-        simd::gather_pair_and_blend(src(r0), src(r1), plan, s0, s1, w, row);
+        let out = simd::gather_pair_and_blend(src(r0), src(r1), plan, s0, s1, w, row);
         *ids = [usize::MAX, r1];
-        return;
+        return out;
     };
     let (top, bot) = if a == 0 { (s0, s1) } else { (s1, s0) };
     if ids[1 - a] == r1 {
-        simd::blend_rows(top, bot, w, row);
+        simd::blend_rows(top, bot, w, row)
     } else {
-        simd::gather_and_blend(src(r1), plan, top, bot, w, row);
+        let out = simd::gather_and_blend(src(r1), plan, top, bot, w, row);
         ids[1 - a] = r1;
+        out
     }
 }
 
 /// Resizes `source` into `out` the way KleidiCV does.
-pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
+pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
     let row_len = target.width * source.channels;
     let stride = source.size.width * source.channels;
     let plan = super::cache::plan(source.channels, source.size.width, target.width);
@@ -237,12 +240,12 @@ pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: 
         };
         let (s0, s1) = buf.split_at_mut(row_len);
         let mut ids = [usize::MAX; 2];
-        for (tap, row) in VerticalIter::new(source.size.height, target.height, first, rows)
-            .zip(band.chunks_exact_mut(row_len))
-        {
-            step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row);
-        }
-    });
+        let mut viter = VerticalIter::new(source.size.height, target.height, first, rows);
+        band.write_rows(row_len, |_, row| {
+            let tap = viter.next().expect("row tap");
+            step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -340,7 +343,7 @@ mod tests {
                 channels: 1,
             };
             let out = simd::filled(w * h * factor * factor, |buf| {
-                exact_upscale_into(source, buf, size(w * factor, h * factor));
+                exact_upscale_into(source, buf, size(w * factor, h * factor))
             });
             assert_eq!(
                 out,
@@ -414,7 +417,7 @@ mod tests {
 
                 let mut out_gb = vec![0; dw * channels];
                 simd::write_into(&mut out_gb, |b| {
-                    simd::gather_and_blend(&row1, &plan, &slow, &mut s1, 12345, b);
+                    simd::gather_and_blend(&row1, &plan, &slow, &mut s1, 12345, b)
                 });
                 assert_eq!(s1, slow1, "gb cache {channels} {sw}->{dw}");
                 assert_eq!(out_gb, ref_blend, "gb out {channels} {sw}->{dw}");
@@ -422,7 +425,7 @@ mod tests {
                 s1.fill(0);
                 let mut out_pb = vec![0; dw * channels];
                 simd::write_into(&mut out_pb, |b| {
-                    simd::gather_pair_and_blend(&row0, &row1, &plan, &mut s0, &mut s1, 12345, b);
+                    simd::gather_pair_and_blend(&row0, &row1, &plan, &mut s0, &mut s1, 12345, b)
                 });
                 assert_eq!(s1, slow1, "pb cache {channels} {sw}->{dw}");
                 assert_eq!(out_pb, ref_blend, "pb out {channels} {sw}->{dw}");
@@ -445,7 +448,7 @@ mod tests {
                     },
                     b,
                     dst,
-                );
+                )
             });
             assert!(out.iter().all(|&v| v == fill));
         };

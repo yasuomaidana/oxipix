@@ -4,12 +4,12 @@
 //! mode and of the shrink by two are written with intrinsics: SSE2 (the x86_64 baseline) where that is enough,
 //! AVX2 where a gather or 256-bit integer shuffles pay.
 
+use super::OutBuf;
 use crate::geometry::resize::average_scalar;
 use crate::geometry::resize::generic::{self, Columns};
 use crate::geometry::resize::kleidi::{blend_scalar, gather_scalar, upscale_columns_scalar};
 use crate::geometry::resize::plan::Plan;
 use core::arch::x86_64::*;
-use std::mem::MaybeUninit;
 
 /// Whether the CPU runs AVX2.
 fn avx2() -> bool {
@@ -26,6 +26,14 @@ macro_rules! dispatch {
             run($($arg),*)
         }
     };
+    ($(#[$doc:meta])* $name:ident <$lt:lifetime>, $avx2:path, $scalar:path, ($($arg:ident: $ty:ty),*) -> $ret:ty) => {
+        $(#[$doc])*
+        pub(crate) fn $name<$lt>($($arg: $ty),*) -> $ret {
+            // SAFETY: the AVX2 version is only chosen when the CPU reports AVX2.
+            let run: fn($($ty),*) -> $ret = if avx2() { |$($arg),*| unsafe { $avx2($($arg),*) } } else { $scalar };
+            run($($arg),*)
+        }
+    };
 }
 
 /// Defines a safe function that runs `$scalar` compiled for AVX2 when the CPU has it.
@@ -37,15 +45,22 @@ macro_rules! with_avx2 {
         }
         dispatch!($(#[$doc])* $name, $inner, $scalar, ($($arg: $ty),*));
     };
+    ($(#[$doc:meta])* $name:ident <$lt:lifetime>, $inner:ident, $scalar:path, ($($arg:ident: $ty:ty),*) -> $ret:ty) => {
+        #[target_feature(enable = "avx2")]
+        fn $inner<$lt>($($arg: $ty),*) -> $ret {
+            $scalar($($arg),*)
+        }
+        dispatch!($(#[$doc])* $name <$lt>, $inner, $scalar, ($($arg: $ty),*) -> $ret);
+    };
 }
 
 with_avx2!(
     /// AVX2 [`super::blend_rows`].
-    blend_rows, blend_rows_avx2, blend_scalar, (a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>])
+    blend_rows <'a>, blend_rows_avx2, blend_scalar, (a: &[u8], b: &[u8], w: u16, out: OutBuf<'a>) -> &'a mut [u8]
 );
 with_avx2!(
     /// AVX2 [`super::upscale_columns`].
-    upscale_columns, upscale_columns_avx2, upscale_columns_scalar, (v: &[u16], factor: usize, out: &mut [MaybeUninit<u8>])
+    upscale_columns <'a>, upscale_columns_avx2, upscale_columns_scalar, (v: &[u16], factor: usize, out: OutBuf<'a>) -> &'a mut [u8]
 );
 with_avx2!(
     /// AVX2 [`super::gather_row`].
@@ -56,16 +71,21 @@ pub(crate) use super::upscale_row_two_pass as upscale_row;
 
 dispatch!(
     /// AVX2 [`super::average_rows`].
-    average_rows, average_rows_avx2, average_scalar, (top: &[u8], bottom: &[u8], channels: usize, out: &mut [MaybeUninit<u8>])
+    average_rows <'a>, average_rows_avx2, average_scalar, (top: &[u8], bottom: &[u8], channels: usize, out: OutBuf<'a>) -> &'a mut [u8]
 );
 dispatch!(
     /// AVX2 [`super::blend_generic`].
-    blend_generic, blend_generic_avx2, generic::blend_scalar, (top: &[i16], bottom: &[i16], weights: (i32, i32), out: &mut [MaybeUninit<u8>])
+    blend_generic <'a>, blend_generic_avx2, generic::blend_scalar, (top: &[i16], bottom: &[i16], weights: (i32, i32), out: OutBuf<'a>) -> &'a mut [u8]
 );
 
 /// [`super::average_rows`] for the channel count of the rows.
 #[target_feature(enable = "avx2")]
-fn average_rows_avx2(top: &[u8], bottom: &[u8], channels: usize, out: &mut [MaybeUninit<u8>]) {
+fn average_rows_avx2<'a>(
+    top: &[u8],
+    bottom: &[u8],
+    channels: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
     match channels {
         1 => average_gray(top, bottom, out),
         3 => average_rgb(top, bottom, out),
@@ -87,10 +107,10 @@ fn quarter(sum_a: __m256i, sum_b: __m256i) -> __m256i {
 
 /// Thirty-two output pixels from 64 source pixels of each row: adjacent bytes are added with `maddubs`.
 #[target_feature(enable = "avx2")]
-fn average_gray(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
+fn average_gray<'a>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>) -> &'a mut [u8] {
     let ones = _mm256_set1_epi8(1);
     let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), out) {
+    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), &mut out) {
         // SAFETY: `t` and `b` are 64 bytes (two unaligned 32-byte loads each) and `o` is 32 bytes.
         unsafe {
             let load = |p: &[u8; 64], at: usize| _mm256_loadu_si256(p.as_ptr().add(at).cast());
@@ -100,24 +120,29 @@ fn average_gray(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
                     _mm256_maddubs_epi16(load(b, at), ones),
                 )
             };
-            _mm256_storeu_si256(o.as_mut_ptr().cast(), quarter(sum(0), sum(32)));
+            _mm256_storeu_si256(o.cast(), quarter(sum(0), sum(32)));
         }
         done += 32;
     }
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 1, &mut out[done..]);
+    // SAFETY: the loop initialised `0..done` of `out`.
+    unsafe {
+        out.assume_prefix_and_fill_tail(done, |rem| {
+            average_scalar(&top[2 * done..], &bottom[2 * done..], 1, rem)
+        })
+    }
 }
 
 /// Sixteen output pixels from 32 source pixels of each row (four-byte pixels): the even and the odd pixels of
 /// each 128-bit lane are moved to its two halves, widened and added.
 #[target_feature(enable = "avx2")]
-fn average_rgba(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
+fn average_rgba<'a>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>) -> &'a mut [u8] {
     // Pixel order inside a lane: 0 2 1 3.
     let pick = _mm256_setr_epi8(
         0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 12, 13, 14, 15, 0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7,
         12, 13, 14, 15,
     );
     let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), out) {
+    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), &mut out) {
         // SAFETY: `t` and `b` are 64 bytes (two unaligned 32-byte loads each) and `o` is 32 bytes.
         unsafe {
             let zero = _mm256_setzero_si256();
@@ -129,18 +154,23 @@ fn average_rgba(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
                 };
                 _mm256_add_epi16(widen(t), widen(b))
             };
-            _mm256_storeu_si256(o.as_mut_ptr().cast(), quarter(sum(0), sum(32)));
+            _mm256_storeu_si256(o.cast(), quarter(sum(0), sum(32)));
         }
         done += 32;
     }
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 4, &mut out[done..]);
+    // SAFETY: the loop initialised `0..done` of `out`.
+    unsafe {
+        out.assume_prefix_and_fill_tail(done, |rem| {
+            average_scalar(&top[2 * done..], &bottom[2 * done..], 4, rem)
+        })
+    }
 }
 
 /// Four output pixels (12 bytes) per step from 8 source pixels (24 bytes) of each row, as two 128-bit lanes
 /// that each read 16 bytes (4 pixels). The two stores of 8 bytes overlap: the second replaces the first's
 /// two spare bytes.
 #[target_feature(enable = "avx2")]
-fn average_rgb(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
+fn average_rgb<'a>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>) -> &'a mut [u8] {
     // Pixels 0 and 2 to the low half of the lane, 1 and 3 to the high half (two spare bytes in each).
     let pick = _mm256_setr_epi8(
         0, 1, 2, 6, 7, 8, -1, -1, 3, 4, 5, 9, 10, 11, -1, -1, 0, 1, 2, 6, 7, 8, -1, -1, 3, 4, 5, 9,
@@ -153,15 +183,12 @@ fn average_rgb(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
     let count = steps(out.len(), 14, 12)
         .min(steps(top.len(), 28, 24))
         .min(steps(bottom.len(), 28, 24));
+    let op = out.as_mut_ptr();
     for i in 0..count {
-        let (o, t, b) = (
-            &mut out[12 * i..][..14],
-            &top[24 * i..][..28],
-            &bottom[24 * i..][..28],
-        );
-        // SAFETY: `t` and `b` hold the 28 bytes loaded (two unaligned 16-byte loads, 12 bytes apart) and `o`
-        // the 14 bytes of the two stores (6 bytes apart, 8 bytes each).
+        let (t, b) = (&top[24 * i..][..28], &bottom[24 * i..][..28]);
+        // SAFETY: `t` and `b` hold the 28 bytes loaded and `o` points to 14 writable bytes within `out`.
         unsafe {
+            let o = op.add(12 * i);
             let zero = _mm256_setzero_si256();
             let widen = |p: &[u8]| {
                 let lanes = _mm256_inserti128_si256::<1>(
@@ -174,29 +201,31 @@ fn average_rgb(top: &[u8], bottom: &[u8], out: &mut [MaybeUninit<u8>]) {
             let two = _mm256_set1_epi16(2);
             let sum = _mm256_add_epi16(_mm256_add_epi16(widen(t), widen(b)), two);
             let bytes = _mm256_packus_epi16(_mm256_srli_epi16::<2>(sum), zero);
-            _mm_storel_epi64(o.as_mut_ptr().cast(), _mm256_castsi256_si128(bytes));
-            _mm_storel_epi64(
-                o.as_mut_ptr().add(6).cast(),
-                _mm256_extracti128_si256::<1>(bytes),
-            );
+            _mm_storel_epi64(o.cast(), _mm256_castsi256_si128(bytes));
+            _mm_storel_epi64(o.add(6).cast(), _mm256_extracti128_si256::<1>(bytes));
         }
     }
     let done = 12 * count;
-    average_scalar(&top[2 * done..], &bottom[2 * done..], 3, &mut out[done..]);
+    // SAFETY: the loop initialised `0..done` of `out`.
+    unsafe {
+        out.assume_prefix_and_fill_tail(done, |rem| {
+            average_scalar(&top[2 * done..], &bottom[2 * done..], 3, rem)
+        })
+    }
 }
 
 /// [`super::blend_generic`] on 32 values per step: `mulhi` is `(w * v) >> 16` for weights of at most 2048.
 #[target_feature(enable = "avx2")]
-fn blend_generic_avx2(
+fn blend_generic_avx2<'a>(
     top: &[i16],
     bottom: &[i16],
     (b0, b1): (i32, i32),
-    out: &mut [MaybeUninit<u8>],
-) {
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
     let (w0, w1) = (_mm256_set1_epi16(b0 as i16), _mm256_set1_epi16(b1 as i16));
     let two = _mm256_set1_epi16(2);
     let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 32, 32>((top, bottom), out) {
+    for (o, t, b) in super::blocks::<_, 32, 32>((top, bottom), &mut out) {
         // SAFETY: `t` and `b` are 32 values (64 bytes: two unaligned 32-byte loads each) and `o` 32 bytes.
         unsafe {
             let half = |at: usize| {
@@ -208,14 +237,16 @@ fn blend_generic_avx2(
                 _mm256_srai_epi16::<2>(_mm256_add_epi16(sum, two))
             };
             let bytes = _mm256_packus_epi16(half(0), half(16));
-            _mm256_storeu_si256(
-                o.as_mut_ptr().cast(),
-                _mm256_permute4x64_epi64::<0xD8>(bytes),
-            );
+            _mm256_storeu_si256(o.cast(), _mm256_permute4x64_epi64::<0xD8>(bytes));
         }
         done += 32;
     }
-    generic::blend_scalar(&top[done..], &bottom[done..], (b0, b1), &mut out[done..]);
+    // SAFETY: the loop initialised `0..done` of `out`.
+    unsafe {
+        out.assume_prefix_and_fill_tail(done, |rem| {
+            generic::blend_scalar(&top[done..], &bottom[done..], (b0, b1), rem)
+        })
+    }
 }
 
 /// [`super::horizontal`]: SSE2 for three and four channels (one pixel per step), a gather for one.

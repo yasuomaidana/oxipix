@@ -5,9 +5,8 @@
 //! passes work on 16-bit values.
 
 use super::for_each_band;
-use super::simd;
+use super::simd::{self, OutBuf};
 use super::{Picture, RowCache, Size};
-use std::mem::MaybeUninit;
 use std::ops::Range;
 
 /// Weight resolution: 1 << 11 is one.
@@ -80,7 +79,7 @@ impl Columns {
 }
 
 /// Resizes `source` into `out` with OpenCV's generic code.
-pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
+pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
     let columns = Columns::new(
         &taps(source.size.width, target.width, true),
         source.size.width,
@@ -93,7 +92,7 @@ pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: 
     let doubling = target.width == 2 * source.size.width && channels > 2;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
-        for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
+        band.write_rows(row_len, |k, row| {
             let tap = rows[first + k];
             let at = |r: i32| r.clamp(0, last) as usize;
             let fill = |index: usize, buffer: &mut [i16]| {
@@ -105,9 +104,9 @@ pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: 
                 }
             };
             let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
-            simd::blend_generic(top, bottom, (tap.first, tap.second), row);
-        }
-    });
+            simd::blend_generic(top, bottom, (tap.first, tap.second), row)
+        })
+    })
 }
 
 /// The scalar definition of [`simd::horizontal`]: one source row resampled to `columns.len()` pixels,
@@ -164,23 +163,24 @@ pub(crate) fn double_scalar(line: &[u8], channels: usize, pixels: Range<usize>, 
 
 /// The scalar definition of [`simd::blend_generic`]:
 /// `(((b0 * top) >> 16) + ((b1 * bottom) >> 16) + 2) >> 2`, saturated to 8 bits.
-pub(crate) fn blend_scalar(
+pub(crate) fn blend_scalar<'a>(
     top: &[i16],
     bottom: &[i16],
     (b0, b1): (i32, i32),
-    out: &mut [MaybeUninit<u8>],
-) {
-    for (o, (t, b)) in out.iter_mut().zip(top.iter().zip(bottom)) {
-        let sum = ((b0 * i32::from(*t)) >> 16) + ((b1 * i32::from(*b)) >> 16);
-        o.write(((sum + 2) >> 2).clamp(0, 255) as u8);
-    }
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let (top, bottom) = (&top[..out.len()], &bottom[..out.len()]);
+    out.fill_chunks::<1>(|i, o| {
+        let sum = ((b0 * i32::from(top[i])) >> 16) + ((b1 * i32::from(bottom[i])) >> 16);
+        o[0] = ((sum + 2) >> 2).clamp(0, 255) as u8;
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    type Blend = fn(&[i16], &[i16], (i32, i32), &mut [MaybeUninit<u8>]);
+    type Blend = for<'a> fn(&[i16], &[i16], (i32, i32), OutBuf<'a>) -> &'a mut [u8];
 
     #[test]
     fn column_taps_clamp_at_both_ends() {

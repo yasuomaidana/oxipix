@@ -2,8 +2,8 @@
 //! fused multiply-adds, a vertical blend to 8 bits first and a horizontal one second, both with 7-bit weights.
 
 use super::for_each_band;
+use super::simd::OutBuf;
 use super::{Picture, Size};
-use std::mem::MaybeUninit;
 
 /// Whether the Carotene kernel takes a resize that KleidiCV declined.
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {
@@ -56,22 +56,22 @@ fn horizontal_taps(source: usize, target: usize) -> Vec<(usize, usize, i32)> {
 }
 
 /// Resizes `source` into `out` with the Carotene kernels.
-pub(crate) fn resize_into(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
+pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
     if source.channels == 1 {
-        run::<1>(source, out, target);
+        run::<1>(source, out, target)
     } else {
-        run::<4>(source, out, target);
+        run::<4>(source, out, target)
     }
 }
 
-fn run<const C: usize>(source: Picture, out: &mut [MaybeUninit<u8>], target: Size) {
+fn run<'a, const C: usize>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
     let columns = horizontal_taps(source.size.width, target.width);
     let rows = vertical_taps(source.size.height, target.height);
     let stride = source.size.width * C;
     let row_len = target.width * C;
     for_each_band(out, row_len, |first, band| {
         let mut blended = vec![0u8; stride];
-        for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
+        band.write_rows(row_len, |k, row| {
             let (low, high, weight) = rows[first + k];
             let top = &source.data[low * stride..][..stride];
             let bottom = &source.data[high * stride..][..stride];
@@ -79,14 +79,15 @@ fn run<const C: usize>(source: Picture, out: &mut [MaybeUninit<u8>], target: Siz
                 *v = ((i32::from(*t) * weight + i32::from(*b) * (128 - weight) + 64) >> 7) as u8;
             }
             let pixels = blended.as_chunks::<C>().0;
-            for (o, &(lo, hi, w)) in row.as_chunks_mut::<C>().0.iter_mut().zip(&columns) {
+            row.fill_chunks::<C>(|x, o| {
+                let &(lo, hi, w) = &columns[x];
                 for c in 0..C {
                     let sum = i32::from(pixels[lo][c]) * w + i32::from(pixels[hi][c]) * (128 - w);
-                    o[c].write(((sum + 64) >> 7) as u8);
+                    o[c] = ((sum + 64) >> 7) as u8;
                 }
-            }
-        }
-    });
+            })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -141,7 +142,7 @@ mod tests {
                 channels,
             };
             let out = super::super::simd::filled(11 * 17 * channels, |buf| {
-                resize_into(source, buf, size(11, 17));
+                resize_into(source, buf, size(11, 17))
             });
             assert!(out.iter().all(|v| *v == 200));
         }

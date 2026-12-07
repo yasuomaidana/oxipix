@@ -21,7 +21,7 @@ mod plan;
 mod simd;
 
 use image::{ImageBuffer, Pixel};
-use std::mem::MaybeUninit;
+use simd::OutBuf;
 
 /// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
 /// microseconds for a megapixel), but a picture of this size already takes OpenCV's threads a fraction of
@@ -29,11 +29,11 @@ use std::mem::MaybeUninit;
 const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
 
 /// [`crate::bands::for_each_band`] for the resize kernels.
-pub(crate) fn for_each_band<F>(out: &mut [MaybeUninit<u8>], row_len: usize, work: F)
+pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
-    F: Fn(usize, &mut [MaybeUninit<u8>]) + Sync,
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work)
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
@@ -84,7 +84,7 @@ where
 {
     let (source, target) = checked(image, (width, height));
     let data = simd::filled(target.width * target.height * source.channels, |out| {
-        resize_raw(source, out, target, compat);
+        resize_raw(source, out, target, compat)
     });
     ImageBuffer::from_raw(width, height, data).expect("the buffer holds width * height pixels")
 }
@@ -194,18 +194,14 @@ pub(crate) fn route(channels: usize, s: Size, d: Size, compat: ResizeCompat) -> 
 }
 
 /// Resizes `source` into `out`, `target` pixels of the same channel count.
-pub(crate) fn resize_raw(
+pub(crate) fn resize_raw<'a>(
     source: Picture,
-    out: &mut [MaybeUninit<u8>],
+    out: OutBuf<'a>,
     target: Size,
     compat: ResizeCompat,
-) {
+) -> &'a mut [u8] {
     match route(source.channels, source.size, target, compat) {
-        Route::Copy => {
-            for (d, &s) in out.iter_mut().zip(source.data) {
-                d.write(s);
-            }
-        }
+        Route::Copy => simd::copy_from_slice(out, source.data),
         Route::Half => average_2x2(source, out),
         Route::Upscale => kleidi::exact_upscale_into(source, out, target),
         Route::Kleidi => kleidi::resize_into(source, out, target),
@@ -215,25 +211,25 @@ pub(crate) fn resize_raw(
 }
 
 /// Exact shrink by two: `(p00 + p01 + p10 + p11 + 2) >> 2` per channel.
-fn average_2x2(source: Picture, out: &mut [MaybeUninit<u8>]) {
+fn average_2x2<'a>(source: Picture, out: OutBuf<'a>) -> &'a mut [u8] {
     let row_len = source.size.width / 2 * source.channels;
     let stride = source.size.width * source.channels;
     for_each_band(out, row_len, |first, band| {
-        for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
+        band.write_rows(row_len, |k, row| {
             let top = &source.data[2 * (first + k) * stride..][..stride];
             let bottom = &source.data[(2 * (first + k) + 1) * stride..][..stride];
-            simd::average_rows(top, bottom, source.channels, row);
-        }
-    });
+            simd::average_rows(top, bottom, source.channels, row)
+        })
+    })
 }
 
 /// The scalar definition of [`simd::average_rows`]: one output row of [`average_2x2`] from two source rows.
-pub(crate) fn average_scalar(
+pub(crate) fn average_scalar<'a>(
     top: &[u8],
     bottom: &[u8],
     channels: usize,
-    row: &mut [MaybeUninit<u8>],
-) {
+    row: OutBuf<'a>,
+) -> &'a mut [u8] {
     match channels {
         1 => average_pixels::<1>(top, bottom, row),
         2 => average_pixels::<2>(top, bottom, row),
@@ -242,17 +238,17 @@ pub(crate) fn average_scalar(
     }
 }
 
-fn average_pixels<const C: usize>(top: &[u8], bottom: &[u8], row: &mut [MaybeUninit<u8>]) {
+fn average_pixels<'a, const C: usize>(top: &[u8], bottom: &[u8], row: OutBuf<'a>) -> &'a mut [u8] {
     let top = top.as_chunks::<C>().0.as_chunks::<2>().0;
     let bottom = bottom.as_chunks::<C>().0.as_chunks::<2>().0;
-    let out = row.as_chunks_mut::<C>().0;
-    for ((t, b), o) in top.iter().zip(bottom).zip(out) {
+    row.fill_chunks::<C>(|x, o| {
+        let (t, b) = (&top[x], &bottom[x]);
         for c in 0..C {
             let sum =
                 u16::from(t[0][c]) + u16::from(t[1][c]) + u16::from(b[0][c]) + u16::from(b[1][c]);
-            o[c].write(((sum + 2) >> 2) as u8);
+            o[c] = ((sum + 2) >> 2) as u8;
         }
-    }
+    })
 }
 
 /// Reusable horizontally-resampled source rows: the two rows an output row blends, kept while the next output
@@ -349,7 +345,7 @@ mod tests {
                 channels,
             };
             let out = simd::filled(2 * channels, |buf| {
-                resize_raw(source, buf, size(2, 1), ResizeCompat::Portable);
+                resize_raw(source, buf, size(2, 1), ResizeCompat::Portable)
             });
             let at = |x: usize, y: usize, c: usize| u16::from(data[(y * 4 + x) * channels + c]);
             for (i, v) in out.iter().enumerate() {
@@ -371,10 +367,10 @@ mod tests {
                 let (top, bottom) = (noise(1), noise(2));
                 let (mut fast, mut slow) = (vec![0; pixels * channels], vec![1; pixels * channels]);
                 simd::write_into(&mut fast, |buf| {
-                    simd::average_rows(&top, &bottom, channels, buf);
+                    simd::average_rows(&top, &bottom, channels, buf)
                 });
                 simd::write_into(&mut slow, |buf| {
-                    average_scalar(&top, &bottom, channels, buf);
+                    average_scalar(&top, &bottom, channels, buf)
                 });
                 assert_eq!(fast, slow, "{channels} channels {pixels} pixels");
             }
@@ -400,7 +396,7 @@ mod tests {
                         channels,
                     };
                     let out = simd::filled(dw * dh * channels, |buf| {
-                        resize_raw(source, buf, size(dw, dh), compat);
+                        resize_raw(source, buf, size(dw, dh), compat)
                     });
                     assert!(
                         out.iter().all(|v| *v == 123),

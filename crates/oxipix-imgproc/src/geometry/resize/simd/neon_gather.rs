@@ -1,9 +1,9 @@
 //! NEON table-gather and vertical-blend row kernels for KleidiCV resize.
 
+use super::OutBuf;
 use crate::geometry::resize::kleidi::{blend_scalar, loose_block, loose_bytes};
 use crate::geometry::resize::plan::{Plan, Segment, Table};
 use core::arch::aarch64::*;
-use std::mem::MaybeUninit;
 
 /// How a block looks its bytes up in a window of source bytes.
 trait Window {
@@ -163,16 +163,20 @@ macro_rules! visit_segments {
     };
 }
 
+/// Blends one loose block into `out_ptr[b.out..b.out + b.len]`.
+///
+/// # Safety
+/// `out_ptr.add(b.out)` must be valid for non-overlapping mutable writes of `b.len` bytes.
 #[cold]
 #[inline(never)]
-fn loose_blend(
+unsafe fn loose_blend(
     src0: Option<&[u8]>,
     row: &[u8],
     top: &[u8],
     b: &crate::geometry::resize::plan::Block,
     cache: &mut [u8],
     w: u16,
-    out: &mut [MaybeUninit<u8>],
+    out_ptr: *mut u8,
 ) {
     let mut stack = [0u8; 16];
     let top_bytes = if let Some(row0) = src0 {
@@ -183,24 +187,33 @@ fn loose_blend(
     };
     loose_block(row, b, cache);
     let r = b.out..b.out + b.len;
-    blend_scalar(top_bytes, &cache[r.clone()], w, &mut out[r]);
+    // SAFETY: caller guarantees `out_ptr[b.out..b.out + b.len]` is exclusively writable.
+    let sub = unsafe { OutBuf::from_raw_parts_mut(out_ptr.add(b.out), b.len) };
+    let _ = blend_scalar(top_bytes, &cache[r], w, sub);
 }
 
 /// NEON [`super::gather_row`].
 pub(crate) fn gather_row(row: &[u8], plan: &Plan, out: &mut [u8]) {
-    // SAFETY: register splat only; `simd::gather_row` verified `row`/`out` lengths against `plan`.
-    let cn = unsafe { vdupq_n_u8(plan.channels) };
-    let (rp, op) = (row.as_ptr(), out.as_mut_ptr());
-    visit_segments!(
-        plan,
-        cn,
-        |b| loose_block(row, b, out),
-        tables_gather(rp, op)
-    );
+    // SAFETY: `simd::gather_row` verified `row`/`out` lengths against `plan`, and `Builder::lookup`
+    // guarantees every segment stays inside `0..plan.src_len` and `0..plan.dst_len`.
+    unsafe {
+        let cn = vdupq_n_u8(plan.channels);
+        let (rp, op) = (row.as_ptr(), out.as_mut_ptr());
+        visit_segments!(
+            plan,
+            cn,
+            |b| loose_block(row, b, out),
+            tables_gather(rp, op)
+        );
+    }
 }
 
 trait BlendOp {
-    fn loose(&mut self, block: &crate::geometry::resize::plan::Block);
+    /// # Safety
+    /// Caller's `out_ptr` must cover `0..plan.dst_len` with disjoint per-segment regions.
+    unsafe fn loose(&mut self, block: &crate::geometry::resize::plan::Block);
+    /// # Safety
+    /// Caller's buffers and `tables` must satisfy `plan` length guarantees for every table in `tables`.
     unsafe fn run<W: Window, S: Store>(&mut self, vw: int16x8_t, tables: &[Table], cn: uint8x16_t);
 }
 
@@ -210,20 +223,23 @@ macro_rules! blend_op {
             $a: &'a [u8],
             $b: &'a [u8],
             cache: &'a mut [u8],
-            out: &'a mut [MaybeUninit<u8>],
+            out_ptr: *mut u8,
             w: u16,
         }
         impl BlendOp for $name<'_> {
-            fn loose(&mut self, block: &crate::geometry::resize::plan::Block) {
-                loose_blend(
-                    $src0(self.$a),
-                    self.$row,
-                    $top(self.$b),
-                    block,
-                    self.cache,
-                    self.w,
-                    self.out,
-                );
+            unsafe fn loose(&mut self, block: &crate::geometry::resize::plan::Block) {
+                // SAFETY: caller guarantees `out_ptr` covers `block.out..block.out + block.len`.
+                unsafe {
+                    loose_blend(
+                        $src0(self.$a),
+                        self.$row,
+                        $top(self.$b),
+                        block,
+                        self.cache,
+                        self.w,
+                        self.out_ptr,
+                    );
+                }
             }
             #[inline(always)]
             unsafe fn run<W: Window, S: Store>(
@@ -232,15 +248,18 @@ macro_rules! blend_op {
                 tables: &[Table],
                 cn: uint8x16_t,
             ) {
-                $tables::<W, S>(
-                    self.$a.as_ptr(),
-                    self.$b.as_ptr(),
-                    self.cache.as_mut_ptr(),
-                    self.out.as_mut_ptr().cast::<u8>(),
-                    vw,
-                    tables,
-                    cn,
-                );
+                // SAFETY: caller verified all slices against `plan` bounds.
+                unsafe {
+                    $tables::<W, S>(
+                        self.$a.as_ptr(),
+                        self.$b.as_ptr(),
+                        self.cache.as_mut_ptr(),
+                        self.out_ptr,
+                        vw,
+                        tables,
+                        cn,
+                    );
+                }
             }
         }
     };
@@ -265,8 +284,10 @@ blend_op!(
     tables_pair_blend
 );
 
+/// # Safety
+/// Every buffer inside `op` and the output pointer must cover `plan.src_len` / `plan.dst_len`.
 #[inline(always)]
-fn run_blend<B: BlendOp>(plan: &Plan, w: u16, mut op: B) {
+unsafe fn run_blend<B: BlendOp>(plan: &Plan, w: u16, mut op: B) {
     let weight = i16::try_from(w).unwrap_or(i16::MAX);
     // SAFETY: register splats and table calls inside `op.run`, whose slices caller verified against `plan`.
     unsafe {
@@ -299,49 +320,61 @@ fn run_blend<B: BlendOp>(plan: &Plan, w: u16, mut op: B) {
 }
 
 /// Gathers `row` horizontally into `cache` and blends with `top` into `out` in one pass.
-pub(crate) fn gather_and_blend(
+pub(crate) fn gather_and_blend<'a>(
     row: &[u8],
     plan: &Plan,
     top: &[u8],
     cache: &mut [u8],
     w: u16,
-    out: &mut [MaybeUninit<u8>],
-) {
-    run_blend(
-        plan,
-        w,
-        GatherBlend {
-            row,
-            top,
-            cache,
-            out,
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let out_ptr = out.as_mut_ptr();
+    // SAFETY: `simd::gather_and_blend` verified lengths match `plan`, and `plan.segments` covers `0..out.len()`.
+    unsafe {
+        run_blend(
+            plan,
             w,
-        },
-    );
+            GatherBlend {
+                row,
+                top,
+                cache,
+                out_ptr,
+                w,
+            },
+        );
+        out.assume_init()
+    }
 }
 
 /// Gathers `row0` and `row1` horizontally, caches `row1` into `cache1`, and blends both into `out`.
-pub(crate) fn gather_pair_and_blend(
+pub(crate) fn gather_pair_and_blend<'a>(
     (row0, row1): (&[u8], &[u8]),
     plan: &Plan,
     (_cache0, cache1): (&mut [u8], &mut [u8]),
     w: u16,
-    out: &mut [MaybeUninit<u8>],
-) {
-    run_blend(
-        plan,
-        w,
-        PairBlend {
-            row0,
-            row1,
-            cache: cache1,
-            out,
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let out_ptr = out.as_mut_ptr();
+    // SAFETY: `simd::gather_pair_and_blend` verified lengths match `plan`, and `plan.segments` covers `0..out.len()`.
+    unsafe {
+        run_blend(
+            plan,
             w,
-        },
-    );
+            PairBlend {
+                row0,
+                row1,
+                cache: cache1,
+                out_ptr,
+                w,
+            },
+        );
+        out.assume_init()
+    }
 }
 
-fn tables_gather<W: Window, S: Store>(
+/// # Safety
+/// `row` and `out` must be valid for all offsets referenced by `tables` and window `W`.
+unsafe fn tables_gather<W: Window, S: Store>(
     row: *const u8,
     out: *mut u8,
     tables: &[Table],
@@ -358,7 +391,9 @@ fn tables_gather<W: Window, S: Store>(
     }
 }
 
-fn tables_gather_blend<W: Window, S: Store>(
+/// # Safety
+/// `row`, `top`, `cache`, and `out` must be valid for all offsets referenced by `tables` and window `W`.
+unsafe fn tables_gather_blend<W: Window, S: Store>(
     row: *const u8,
     top: *const u8,
     cache: *mut u8,
@@ -380,7 +415,9 @@ fn tables_gather_blend<W: Window, S: Store>(
     }
 }
 
-fn tables_pair_blend<W: Window, S: Store>(
+/// # Safety
+/// `row0`, `row1`, `cache1`, and `out` must be valid for all offsets referenced by `tables` and window `W`.
+unsafe fn tables_pair_blend<W: Window, S: Store>(
     row0: *const u8,
     row1: *const u8,
     cache1: *mut u8,
@@ -403,16 +440,17 @@ fn tables_pair_blend<W: Window, S: Store>(
 }
 
 /// NEON [`super::blend_rows`].
-pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>]) {
-    let len = out.len().min(a.len()).min(b.len());
+pub(crate) fn blend_rows<'a>(a: &[u8], b: &[u8], w: u16, mut out: OutBuf<'a>) -> &'a mut [u8] {
+    let len = out.len();
+    assert!(a.len() >= len && b.len() >= len);
     if len < 16 {
-        return blend_scalar(&a[..len], &b[..len], w, &mut out[..len]);
+        return blend_scalar(&a[..len], &b[..len], w, out);
     }
     let weight = i16::try_from(w).unwrap_or(i16::MAX);
     let vector_len = len / 16 * 16;
-    let op = out.as_mut_ptr().cast::<u8>();
+    let op = out.as_mut_ptr();
     // SAFETY: `a`, `b`, and `out` have at least `len >= 16` bytes; every 16-byte step and the final
-    // overlapping 16-byte tail at `len - 16` lie within `0..len`.
+    // overlapping 16-byte tail at `len - 16` cover all of `0..len`.
     unsafe {
         let vw = vdupq_n_s16(weight);
         for offset in (0..vector_len).step_by(16) {
@@ -434,5 +472,6 @@ pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [MaybeUninit<u8>]
             );
             vst1q_u8(op.add(tail), v);
         }
+        out.assume_init()
     }
 }
