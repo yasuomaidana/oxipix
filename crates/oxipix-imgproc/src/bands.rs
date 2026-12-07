@@ -3,6 +3,8 @@
 #[cfg(all(feature = "parallel", target_vendor = "apple"))]
 mod simd;
 
+use std::mem::MaybeUninit;
+
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
 /// cores) are used.
 const FINE_FROM: usize = 1 << 20;
@@ -28,9 +30,13 @@ fn effective(threshold: usize) -> usize {
 ///
 /// On Apple targets with `parallel`, bands run on a spinning-then-parking worker pool using ~64K-byte stripes.
 #[inline(always)]
-pub(crate) fn for_each_band<F>(threshold: usize, out: &mut [u8], row_len: usize, work: F)
-where
-    F: Fn(usize, &mut [u8]) + Sync,
+pub(crate) fn for_each_band<F>(
+    threshold: usize,
+    out: &mut [MaybeUninit<u8>],
+    row_len: usize,
+    work: F,
+) where
+    F: Fn(usize, &mut [MaybeUninit<u8>]) + Sync,
 {
     let threshold = effective(threshold);
     #[cfg(all(target_vendor = "apple", feature = "parallel", not(test)))]
@@ -42,7 +48,7 @@ where
         *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
     let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads);
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
-    let (row_len, work) = (row_len * per_band, |first, band: &mut [u8]| {
+    let (row_len, work) = (row_len * per_band, |first, band: &mut [MaybeUninit<u8>]| {
         work(first * per_band, band)
     });
     // The tests of the rows force the threshold through the shared function.
@@ -74,9 +80,9 @@ fn stripe_rows(len: usize, row_len: usize) -> usize {
 
 /// Runs the bands of `out` on the Apple spinning-then-parking pool.
 #[cfg(all(feature = "parallel", target_vendor = "apple"))]
-fn dispatch_bands<F>(out: &mut [u8], row_len: usize, work: F)
+fn dispatch_bands<F>(out: &mut [MaybeUninit<u8>], row_len: usize, work: F)
 where
-    F: Fn(usize, &mut [u8]) + Sync,
+    F: Fn(usize, &mut [MaybeUninit<u8>]) + Sync,
 {
     simd::apply_bands(out, row_len, stripe_rows(out.len(), row_len), &work);
 }
@@ -107,9 +113,12 @@ mod tests {
 
     /// Fills every row of the band with a value that depends on the number of the row.
     #[cfg(all(feature = "parallel", target_vendor = "apple"))]
-    fn stamp<const N: usize>(first: usize, band: &mut [u8]) {
+    fn stamp<const N: usize>(first: usize, band: &mut [MaybeUninit<u8>]) {
         for (k, row) in band.as_chunks_mut::<N>().0.iter_mut().enumerate() {
-            row.fill(((first + k) % 251) as u8 + 1);
+            let v = ((first + k) % 251) as u8 + 1;
+            for d in row.iter_mut() {
+                d.write(v);
+            }
         }
     }
 
@@ -123,7 +132,7 @@ mod tests {
     #[test]
     fn pool_claims_every_band_once() {
         let mut out = vec![0u8; 256 * 1024];
-        dispatch_bands(&mut out, 64, stamp::<64>);
+        simd::write_bytes(&mut out, |buf| dispatch_bands(buf, 64, stamp::<64>));
         assert_eq!(out, stamped::<64>(4096));
     }
 
@@ -132,8 +141,10 @@ mod tests {
     #[should_panic(expected = "band failed")]
     fn a_panic_in_a_dispatched_band_reaches_the_caller() {
         let mut out = vec![0u8; 256 * 1024];
-        dispatch_bands(&mut out, 64, |first, _| {
-            assert!(first == 0, "band failed");
+        simd::write_bytes(&mut out, |buf| {
+            dispatch_bands(buf, 64, |first, _| {
+                assert!(first == 0, "band failed");
+            });
         });
     }
 
@@ -141,15 +152,17 @@ mod tests {
     #[test]
     fn nested_and_single_band_calls_run_inline() {
         let mut tiny = vec![0u8; 64];
-        dispatch_bands(&mut tiny, 8, stamp::<8>);
+        simd::write_bytes(&mut tiny, |buf| dispatch_bands(buf, 8, stamp::<8>));
         assert_eq!(tiny, stamped::<8>(8));
 
         let mut outer = vec![0u8; 256 * 1024];
-        dispatch_bands(&mut outer, 64, |first, band| {
-            let mut inner = vec![0u8; 128];
-            dispatch_bands(&mut inner, 8, stamp::<8>);
-            assert_eq!(inner, stamped::<8>(16));
-            stamp::<64>(first, band);
+        simd::write_bytes(&mut outer, |buf| {
+            dispatch_bands(buf, 64, |first, band| {
+                let mut inner = vec![0u8; 128];
+                simd::write_bytes(&mut inner, |ibuf| dispatch_bands(ibuf, 8, stamp::<8>));
+                assert_eq!(inner, stamped::<8>(16));
+                stamp::<64>(first, band);
+            });
         });
         assert_eq!(outer, stamped::<64>(4096));
     }
@@ -158,7 +171,7 @@ mod tests {
     #[test]
     fn contended_caller_runs_inline_and_workers_wake_after_parking() {
         let mut warm = vec![0u8; 256 * 1024];
-        dispatch_bands(&mut warm, 64, stamp::<64>);
+        simd::write_bytes(&mut warm, |buf| dispatch_bands(buf, 64, stamp::<64>));
         std::thread::sleep(std::time::Duration::from_millis(2));
 
         let gate = std::sync::Barrier::new(2);
@@ -167,16 +180,18 @@ mod tests {
             let contender = s.spawn(|| {
                 gate.wait();
                 let mut inner = vec![0u8; 256 * 1024];
-                dispatch_bands(&mut inner, 64, stamp::<64>);
+                simd::write_bytes(&mut inner, |buf| dispatch_bands(buf, 64, stamp::<64>));
                 assert_eq!(inner, stamped::<64>(4096));
             });
-            dispatch_bands(&mut out, 64, |first, band| {
-                if first == 0 {
-                    gate.wait();
-                } else {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                stamp::<64>(first, band);
+            simd::write_bytes(&mut out, |buf| {
+                dispatch_bands(buf, 64, |first, band| {
+                    if first == 0 {
+                        gate.wait();
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    stamp::<64>(first, band);
+                });
             });
             contender.join().unwrap();
         });

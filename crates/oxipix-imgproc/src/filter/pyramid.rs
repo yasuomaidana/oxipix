@@ -12,6 +12,7 @@
 use super::simd::pyramid as simd;
 use crate::bands::for_each_band;
 use image::{ImageBuffer, Pixel};
+use std::mem::MaybeUninit;
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
 /// arguments (`BORDER_REFLECT_101`).
@@ -65,7 +66,7 @@ fn reflect_101(i: isize, len: usize) -> usize {
 
 /// [`filter`] for the channel count of the picture. A constant count lets the compiler work on whole pixels.
 #[inline(always)]
-fn halve(raw: &[u8], (width, height): (usize, usize), channels: u8, out: &mut [u8]) {
+fn halve(raw: &[u8], (width, height): (usize, usize), channels: u8, out: &mut [MaybeUninit<u8>]) {
     match channels {
         1 => filter::<1>(raw, width, height, out, simd::gray),
         2 => filter::<2>(raw, width, height, out, simd::gray_alpha),
@@ -80,9 +81,9 @@ fn filter<const C: usize>(
     raw: &[u8],
     width: usize,
     height: usize,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
     // Generic, so that each kernel is called directly and can be inlined.
-    vectored: impl Fn(&[u16], &mut [u8]) -> usize + Sync,
+    vectored: impl Fn(&[u16], &mut [MaybeUninit<u8>]) -> usize + Sync,
 ) {
     let row_len = width * C;
     let out_row = width.div_ceil(2) * C;
@@ -128,7 +129,7 @@ fn vertical([a, b, c, d, e]: [&[u8]; 5], out: &mut [u16]) {
 
 /// Output pixel `x` is `[1 4 6 4 1]` over pixels `2x..2x + 5` of `sums`, rounded and divided by 256.
 #[inline]
-fn horizontal<const C: usize>(sums: &[u16], out: &mut [u8]) {
+fn horizontal<const C: usize>(sums: &[u16], out: &mut [MaybeUninit<u8>]) {
     let (pixels, _) = sums.as_chunks::<C>();
     let (out, _) = out.as_chunks_mut::<C>();
     let first = pixels.as_chunks::<2>().0;
@@ -137,7 +138,7 @@ fn horizontal<const C: usize>(sums: &[u16], out: &mut [u8]) {
     for (((o, f), m), l) in out.iter_mut().zip(first).zip(middle).zip(last) {
         for k in 0..C {
             let sum = f[0][k] + l[0][k] + 4 * (f[1][k] + m[1][k]) + 6 * m[0][k];
-            o[k] = ((sum + 128) >> 8) as u8;
+            o[k].write(((sum + 128) >> 8) as u8);
         }
     }
 }
@@ -249,19 +250,19 @@ mod tests {
             for full in [false, true] {
                 let out_w = width.div_ceil(2);
                 let sums = sums_row((width + 4 + SPARE) * C, full);
-                let mut scalar = vec![0u8; out_w * C];
-                horizontal::<C>(&sums, &mut scalar);
-                let mut mixed = vec![0u8; out_w * C];
-                let done = vectored_pass(&sums, &mut mixed);
-                assert!(done <= out_w);
-                // Whole steps only (none without a SIMD pass).
-                let step = vector_step::<C>();
-                assert_eq!(
-                    done,
-                    out_w / step * step * usize::from(step < usize::MAX),
-                    "{C}, width {width}"
-                );
-                horizontal::<C>(&sums[2 * done * C..], &mut mixed[done * C..]);
+                let scalar = simd::filled(out_w * C, |buf| horizontal::<C>(&sums, buf));
+                let mixed = simd::filled(out_w * C, |buf| {
+                    let done = vectored_pass(&sums, buf);
+                    assert!(done <= out_w);
+                    // Whole steps only (none without a SIMD pass).
+                    let step = vector_step::<C>();
+                    assert_eq!(
+                        done,
+                        out_w / step * step * usize::from(step < usize::MAX),
+                        "{C}, width {width}"
+                    );
+                    horizontal::<C>(&sums[2 * done * C..], &mut buf[done * C..]);
+                });
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
         }

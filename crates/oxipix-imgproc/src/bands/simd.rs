@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
+use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
@@ -258,21 +259,31 @@ impl Pool {
 }
 
 pub(super) fn apply_bands(
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
     row_len: usize,
     per_band_rows: usize,
-    work: &(dyn Fn(usize, &mut [u8]) + Sync),
+    work: &(dyn Fn(usize, &mut [MaybeUninit<u8>]) + Sync),
 ) {
     let adapter = |first: usize, ptr: *mut u8, len: usize| {
         // SAFETY: `Pool::run` passes a disjoint mutable byte subslice for each band.
-        let band = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+        let band = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), len) };
         work(first, band);
     };
     Pool::run(
-        out.as_mut_ptr(),
+        out.as_mut_ptr().cast(),
         out.len(),
         per_band_rows * row_len,
         per_band_rows,
         &adapter,
     );
+}
+
+#[cfg(test)]
+pub(super) fn write_bytes(out: &mut [u8], fill: impl FnOnce(&mut [MaybeUninit<u8>])) {
+    // SAFETY: `MaybeUninit<u8>` has identical layout to `u8`, `out` is already initialised, and tests only
+    // write initialised bytes into the slice.
+    let buf = unsafe {
+        std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<MaybeUninit<u8>>(), out.len())
+    };
+    fill(buf);
 }

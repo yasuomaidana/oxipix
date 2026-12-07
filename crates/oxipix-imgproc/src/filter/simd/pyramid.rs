@@ -4,18 +4,17 @@
 //! from the odd pixels. NEON's structure loads do the former, `uzp` the latter. A four-channel pixel of
 //! sums is 64 bits, so there a 64-bit `zip` separates even from odd pixels and keeps the channels together.
 
+use std::mem::MaybeUninit;
+
 /// A vector of `len` bytes that `fill` writes completely, without zeroing the allocation first.
 ///
-/// The filter writes each byte of its output exactly once and never reads it, so the zero fill of a new
-/// picture would be a whole extra pass over memory (a tenth of the time of the fast kernels).
-pub(in crate::filter) fn filled(len: usize, fill: impl FnOnce(&mut [u8])) -> Vec<u8> {
+/// The filter writes each byte of its output once without reading it, so the zero fill of a new picture
+/// would be an extra pass over memory.
+pub(in crate::filter) fn filled(len: usize, fill: impl FnOnce(&mut [MaybeUninit<u8>])) -> Vec<u8> {
     let mut data = Vec::<u8>::with_capacity(len);
-    let spare = &mut data.spare_capacity_mut()[..len];
-    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`; `fill` only stores to the slice (the filter never
-    // reads its output) and writes all `len` bytes before `set_len` below makes them visible.
-    fill(unsafe { &mut *(std::ptr::from_mut(spare) as *mut [u8]) });
-    // SAFETY: `fill` returned, so all `len` bytes are initialised (a panic in `fill` unwinds past this line
-    // and drops the empty vector).
+    fill(&mut data.spare_capacity_mut()[..len]);
+    // SAFETY: `fill` writes every byte of the slice before returning; a panic unwinds past this line and
+    // drops the empty vector.
     unsafe { data.set_len(len) };
     data
 }
@@ -25,12 +24,12 @@ pub(in crate::filter) fn filled(len: usize, fill: impl FnOnce(&mut [u8])) -> Vec
 /// Output pixel `x` is `[1 4 6 4 1]` over pixels `2x..2x + 5` of `sums` (one lane per channel), plus 128,
 /// divided by 256. The weighted sum plus 128 must fit in 16 bits.
 #[cfg(test)]
-pub(in crate::filter) type Horizontal = fn(&[u16], &mut [u8]) -> usize;
+pub(in crate::filter) type Horizontal = fn(&[u16], &mut [MaybeUninit<u8>]) -> usize;
 
 /// One [`Horizontal`] per channel count, so that no kernel branches on the count.
 macro_rules! kernels {
     ($($name:ident => $neon:ident, $x86:ident),*) => {$(
-        pub(in crate::filter) fn $name(sums: &[u16], out: &mut [u8]) -> usize {
+        pub(in crate::filter) fn $name(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
             // No explicit SIMD on other architectures: the scalar code does every pixel.
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
             let done = {
@@ -72,6 +71,7 @@ pub(in crate::filter) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use core::arch::aarch64::*;
+    use std::mem::MaybeUninit;
 
     /// Output pixels per step.
     const STEP: usize = 8;
@@ -82,7 +82,7 @@ mod neon {
         /// Eight pixels of `C` interleaved lanes, one vector per channel.
         fn load(src: &[u16]) -> [uint16x8_t; C];
         /// Stores eight pixels of `C` channels, interleaving them.
-        fn store(dst: &mut [u8], v: [uint8x8_t; C]);
+        fn store(dst: &mut [MaybeUninit<u8>], v: [uint8x8_t; C]);
     }
 
     /// An [`Interleaved`] type for `$c` channels with the structure load `$ld` and store `$st`.
@@ -100,8 +100,8 @@ mod neon {
                 }
 
                 #[inline(always)]
-                fn store(dst: &mut [u8], $v: [uint8x8_t; $c]) {
-                    let $q = dst[..STEP * $c].as_mut_ptr();
+                fn store(dst: &mut [MaybeUninit<u8>], $v: [uint8x8_t; $c]) {
+                    let $q = dst[..STEP * $c].as_mut_ptr().cast::<u8>();
                     // SAFETY: the slice holds exactly the `8 * $c` bytes the store writes.
                     unsafe { $st }
                 }
@@ -141,24 +141,27 @@ mod neon {
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) fn gray(sums: &[u16], out: &mut [u8]) -> usize {
+    pub(super) fn gray(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
         horizontal::<1, One>(sums, out)
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) fn gray_alpha(sums: &[u16], out: &mut [u8]) -> usize {
+    pub(super) fn gray_alpha(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
         horizontal::<2, Two>(sums, out)
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) fn rgb(sums: &[u16], out: &mut [u8]) -> usize {
+    pub(super) fn rgb(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
         horizontal::<3, Three>(sums, out)
     }
 
     // Inlined into each entry point, so that `load` and `store` are direct calls.
     #[inline]
     #[target_feature(enable = "neon")]
-    fn horizontal<const C: usize, K: Interleaved<C>>(sums: &[u16], out: &mut [u8]) -> usize {
+    fn horizontal<const C: usize, K: Interleaved<C>>(
+        sums: &[u16],
+        out: &mut [MaybeUninit<u8>],
+    ) -> usize {
         // A step writes eight output pixels from the next sixteen of `sums` and the sixteen before them. The
         // chunks bound the steps, so the loop has no bounds checks.
         // The caller leaves spare room after the row, so there are always sixteen pixels of sums.
@@ -200,7 +203,7 @@ mod neon {
 
     /// [`horizontal`] for four channels, two output pixels per step.
     #[target_feature(enable = "neon")]
-    pub(super) fn horizontal_rgba(sums: &[u16], out: &mut [u8]) -> usize {
+    pub(super) fn horizontal_rgba(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
         // A step writes two output pixels from the next four of `sums` and the four before them.
         let (first, rest) = sums.split_at(16);
         let [mut even, mut odd] = split_rgba(first);
@@ -217,7 +220,7 @@ mod neon {
             let inner = vaddq_u16(odd, vextq_u16::<4>(odd, next_odd));
             let sum = vmlaq_n_u16(vmlaq_n_u16(outer, inner, 4), second, 6);
             // SAFETY: `dst` is 8 bytes, which is what the store writes.
-            unsafe { vst1_u8(dst.as_mut_ptr(), vrshrn_n_u16::<8>(sum)) };
+            unsafe { vst1_u8(dst.as_mut_ptr().cast::<u8>(), vrshrn_n_u16::<8>(sum)) };
             (even, odd) = (next_even, next_odd);
             done += 2;
         }

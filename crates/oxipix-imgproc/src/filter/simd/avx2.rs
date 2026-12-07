@@ -7,6 +7,7 @@
 //! The sums are at most 255 * 16 = 4080, so they also fit the signed 16-bit lanes of `madd`.
 
 use core::arch::x86_64::*;
+use std::mem::MaybeUninit;
 
 /// Runs `kernel` when the CPU has AVX2, otherwise claims no work done.
 #[inline]
@@ -17,7 +18,7 @@ fn detected(kernel: impl FnOnce() -> usize) -> usize {
 }
 
 /// The channel counts without an AVX2 kernel: the scalar code does it all.
-pub(super) fn scalar_only(_: &[u16], _: &mut [u8]) -> usize {
+pub(super) fn scalar_only(_: &[u16], _: &mut [MaybeUninit<u8>]) -> usize {
     0
 }
 
@@ -62,7 +63,7 @@ fn vertical_avx2(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
 }
 
 /// One channel: sixteen output pixels per step. See [`super::Horizontal`](super).
-pub(super) fn gray(sums: &[u16], out: &mut [u8]) -> usize {
+pub(super) fn gray(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
     // SAFETY: AVX2 was detected; the kernel checks the lengths of both slices.
     detected(|| unsafe { gray_avx2(sums, out) })
 }
@@ -91,7 +92,7 @@ fn gray_eight(sums: &[u16; 20]) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn gray_avx2(sums: &[u16], out: &mut [u8]) -> usize {
+fn gray_avx2(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
     // A step of 16 outputs reads 36 lanes of sums, 32 on from the previous step.
     let steps = sums.len().saturating_sub(4) / 32;
     let mut done = 0;
@@ -115,7 +116,7 @@ fn gray_avx2(sums: &[u16], out: &mut [u8]) -> usize {
 }
 
 /// Four channels: eight output pixels per step.
-pub(super) fn rgba(sums: &[u16], out: &mut [u8]) -> usize {
+pub(super) fn rgba(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
     // SAFETY: AVX2 was detected; the kernel checks the lengths of both slices.
     detected(|| unsafe { rgba_avx2(sums, out) })
 }
@@ -140,7 +141,7 @@ fn rgba_four(src: &[u16; 32]) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn rgba_avx2(sums: &[u16], out: &mut [u8]) -> usize {
+fn rgba_avx2(sums: &[u16], out: &mut [MaybeUninit<u8>]) -> usize {
     // A step of 8 outputs, 16 pixels of 4 lanes, reads 80 lanes of sums, 64 on from the previous step.
     let steps = sums.len().saturating_sub(16) / 64;
     let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
