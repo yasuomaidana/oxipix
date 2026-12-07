@@ -43,12 +43,14 @@ fn average_blocks(
         }
         done += 32;
     }
-    average_scalar(
-        &top[2 * done..],
-        &bottom[2 * done..],
-        channels,
-        &mut out[done..],
-    );
+    if done < out.len() {
+        average_scalar(
+            &top[2 * done..],
+            &bottom[2 * done..],
+            channels,
+            &mut out[done..],
+        );
+    }
 }
 
 /// Single-channel rows: neighbouring bytes are the pixels to add.
@@ -110,12 +112,14 @@ fn average_planes<P: Planes>(top: &[u8], bottom: &[u8], out: &mut [u8]) {
         unsafe { P::average(t.as_ptr(), b.as_ptr(), o.as_mut_ptr()) };
         done += dst;
     }
-    average_scalar(
-        &top[2 * done..],
-        &bottom[2 * done..],
-        P::CHANNELS,
-        &mut out[done..],
-    );
+    if done < out.len() {
+        average_scalar(
+            &top[2 * done..],
+            &bottom[2 * done..],
+            P::CHANNELS,
+            &mut out[done..],
+        );
+    }
 }
 
 /// Four-channel pixels, eight output pixels per two steps of 16 bytes: the channels stay interleaved (loading
@@ -174,17 +178,31 @@ pub(crate) fn upscale_row(
             vmlal_u8(vmull_u8(t, vdup_n_u8(w0 as u8)), b, vdup_n_u8(w1 as u8))
         }
     };
+    // Output pair `j` (bytes `2j` and `2j + 1`) is `(p + 3 * c + 8) >> 4` and `(3 * c + n + 8) >> 4` of the
+    // vertical blends `p`, `c`, `n` of the sources `j - 1`, `j`, `j + 1`, that is `2 * c` plus the sum of `c`
+    // with its neighbour on either side. `ahead` holds these sums with the next source for the eight sources
+    // of a step, `behind` those of the eight before (only its last lane is used, for the first source's
+    // neighbour on the left). Each pair is one 16-bit lane, the even byte low and the odd one inserted above
+    // it, and the 16-byte store at `o` is aligned whenever the row is.
     // SAFETY: register arithmetic and the 16-byte store to `o`, whose extent the callers give.
-    let columns = |near: uint16x8_t, far: uint16x8_t, o: *mut u8| unsafe {
-        // `3 * near + far` is `near + far + 2 * near`, and the rounding shift adds the 8.
-        let sum = vaddq_u16(near, far);
-        let even = vrshrq_n_u16::<4>(vmlaq_n_u16(sum, near, 2));
-        let odd = vrshrq_n_u16::<4>(vmlaq_n_u16(sum, far, 2));
-        // Each output pair is one 16-bit lane: the even byte low, the odd one inserted above it.
+    let columns = |ahead: uint16x8_t, behind: uint16x8_t, near: uint16x8_t, o: *mut u8| unsafe {
+        let left = vextq_u16::<7>(behind, ahead);
+        let even = vrshrq_n_u16::<4>(vmlaq_n_u16(left, near, 2));
+        let odd = vrshrq_n_u16::<4>(vmlaq_n_u16(ahead, near, 2));
         vst1q_u8(o, vreinterpretq_u8_u16(vsliq_n_u16::<8>(even, odd)));
     };
+    // The sums with the next source of the eight sources `near`, given the eight after them.
+    let sums = |near: uint16x8_t, after: uint16x8_t| unsafe {
+        vaddq_u16(near, vextq_u16::<1>(near, after))
+    };
+    // The vertical blend of source `j`, alone.
+    let blend = |j: usize| u16::from(top[j]) * w0 + u16::from(bottom[j]) * w1;
+    // A `behind` whose last lane is the sum of the sources `j - 1` and `j`.
+    let before = |j: usize| unsafe { vdupq_n_u16(blend(j - 1) + blend(j)) };
     let mut near = vertical(0);
-    for (k, o) in out[1..]
+    // The source before the first is the first itself.
+    let mut behind = unsafe { vdupq_n_u16(2 * blend(0)) };
+    for (k, o) in out
         .as_chunks_mut::<16>()
         .0
         .iter_mut()
@@ -192,28 +210,28 @@ pub(crate) fn upscale_row(
         .enumerate()
     {
         let after = vertical(8 * k + 8);
-        // SAFETY: `o` holds the 16 bytes stored; the extract is register arithmetic.
-        unsafe { columns(near, vextq_u16::<1>(near, after), o.as_mut_ptr().cast()) };
-        near = after;
+        let ahead = sums(near, after);
+        // SAFETY: `o` holds the 16 bytes stored.
+        columns(ahead, behind, near, o.as_mut_ptr());
+        (near, behind) = (after, ahead);
     }
     // The last eight sources: the neighbour of the last one is itself.
-    let (start, mut last) = (width - 8, [0u8; 16]);
-    let end = vertical(start);
+    let start = width - 8;
     if !width.is_multiple_of(8) {
         // The whole steps stop short of the last eight sources: the eight before them (overlapping the
         // whole steps) close the gap.
-        let before = vertical(start - 8);
-        let o = &mut out[2 * start - 15..][..16];
-        // SAFETY: `o` holds the 16 bytes stored; the extract is register arithmetic.
-        unsafe { columns(before, vextq_u16::<1>(before, end), o.as_mut_ptr()) };
+        let (middle, end) = (vertical(start - 8), vertical(start));
+        let o = &mut out[2 * start - 16..][..16];
+        // SAFETY: `o` holds the 16 bytes stored.
+        columns(sums(middle, end), before(start - 8), middle, o.as_mut_ptr());
+        (near, behind) = (end, before(start));
     }
-    // SAFETY: register arithmetic; `last` holds the 16 bytes stored.
+    // SAFETY: register arithmetic; `o` holds the 16 bytes stored.
     unsafe {
-        let repeat = vdupq_laneq_u16::<7>(end);
-        columns(end, vextq_u16::<1>(end, repeat), last.as_mut_ptr());
+        let repeat = vdupq_laneq_u16::<7>(near);
+        let o = &mut out[2 * start..][..16];
+        columns(sums(near, repeat), behind, near, o.as_mut_ptr());
     }
-    out[2 * start + 1..2 * width].copy_from_slice(&last[..15]);
-    out[0] = upscale_column(&[u16::from(top[0]) * w0 + u16::from(bottom[0]) * w1], 2, 0);
 }
 
 /// NEON [`super::upscale_columns`].
