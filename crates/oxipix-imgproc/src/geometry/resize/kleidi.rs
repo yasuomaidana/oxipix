@@ -8,9 +8,9 @@
 use super::for_each_band;
 #[cfg(any(test, not(target_arch = "aarch64")))]
 use super::plan::Plan;
-use super::plan::{Block, vertical};
+use super::plan::{Block, VerticalIter};
 use super::simd;
-use super::{Picture, RowCache, Size};
+use super::{Picture, Size};
 
 /// Whether KleidiCV takes a resize of `channels`-channel pictures (other than copies).
 pub(crate) fn accepts(channels: usize, s: Size, d: Size) -> bool {
@@ -129,12 +129,15 @@ pub(crate) fn gather_scalar(row: &[u8], plan: &Plan, out: &mut [u8]) {
         match segment {
             super::plan::Segment::Loose(block) => loose_block(row, block, out),
             super::plan::Segment::Tables { regs, len, tables } => {
+                let bytes = 16 * regs;
                 for table in tables {
-                    let bytes = &mut out[table.out as usize..][..*len];
-                    let window = &row[table.base as usize..][..16 * regs];
+                    let bytes_out = &mut out[table.out as usize..][..*len];
+                    let window = &row[table.base as usize..][..bytes];
                     let look = |i: u8| window.get(usize::from(i)).copied().unwrap_or(0);
-                    for (k, o) in bytes.iter_mut().enumerate() {
-                        *o = lerp(look(table.left[k]), look(table.right[k]), table.weight[k]);
+                    for (k, o) in bytes_out.iter_mut().enumerate() {
+                        let l = table.left[k];
+                        let r = l.saturating_add(plan.channels);
+                        *o = lerp(look(l), look(r), table.weight[k] as u16);
                     }
                 }
             }
@@ -142,13 +145,17 @@ pub(crate) fn gather_scalar(row: &[u8], plan: &Plan, out: &mut [u8]) {
     }
 }
 
-/// One block applied the long way: `lerp` of the bytes at the absolute source elements of the block.
-pub(crate) fn loose_block(row: &[u8], block: &Block, out: &mut [u8]) {
+/// One block applied the long way into `out[..block.len]`.
+pub(crate) fn loose_bytes(row: &[u8], block: &Block, out: &mut [u8]) {
     let at = |i: u32| row.get(i as usize).copied().unwrap_or(0);
-    let bytes = &mut out[block.out..][..block.len];
-    for (k, o) in bytes.iter_mut().enumerate() {
+    for (k, o) in out[..block.len].iter_mut().enumerate() {
         *o = lerp(at(block.left[k]), at(block.right[k]), block.weight[k]);
     }
+}
+
+/// One block applied the long way: `lerp` of the bytes at the absolute source elements of the block.
+pub(crate) fn loose_block(row: &[u8], block: &Block, out: &mut [u8]) {
+    loose_bytes(row, block, &mut out[block.out..][..block.len]);
 }
 
 /// The scalar definition of [`simd::blend_rows`]: `lerp(a, b, w)` of two rows.
@@ -158,21 +165,80 @@ pub(crate) fn blend_scalar(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
     }
 }
 
+/// Copies a single duplicated source row `r0 == r1` into `row`, gathering it if not yet cached.
+#[inline(always)]
+fn copy_single_row(
+    src: &[u8],
+    plan: &super::plan::Plan,
+    r0: usize,
+    (s0, s1): (&mut [u8], &mut [u8]),
+    ids: &mut [usize; 2],
+    row: &mut [u8],
+) {
+    let idx = if let Some(p) = ids.iter().position(|&id| id == r0) {
+        p
+    } else {
+        simd::gather_row(src, plan, s0);
+        ids[0] = r0;
+        0
+    };
+    row.copy_from_slice(if idx == 0 { s0 } else { s1 });
+}
+
+/// Produces one output row `row` from `(r0, r1, w)` using the two-row cache `(s0, s1)`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn step_row(
+    source: Picture,
+    stride: usize,
+    plan: &super::plan::Plan,
+    (r0, r1, w): (usize, usize, u16),
+    (s0, s1): (&mut [u8], &mut [u8]),
+    ids: &mut [usize; 2],
+    row: &mut [u8],
+) {
+    let src = |r: usize| &source.data[r * stride..][..stride];
+    if r0 == r1 {
+        return copy_single_row(src(r0), plan, r0, (s0, s1), ids, row);
+    }
+    let Some(a) = ids.iter().position(|&id| id == r0) else {
+        simd::gather_pair_and_blend(src(r0), src(r1), plan, s0, s1, w, row);
+        *ids = [usize::MAX, r1];
+        return;
+    };
+    let (top, bot) = if a == 0 { (s0, s1) } else { (s1, s0) };
+    if ids[1 - a] == r1 {
+        simd::blend_rows(top, bot, w, row);
+    } else {
+        simd::gather_and_blend(src(r1), plan, top, bot, w, row);
+        ids[1 - a] = r1;
+    }
+}
+
 /// Resizes `source` into `out` the way KleidiCV does.
 pub(crate) fn resize_into(source: Picture, out: &mut [u8], target: Size) {
     let row_len = target.width * source.channels;
     let stride = source.size.width * source.channels;
     let plan = super::cache::plan(source.channels, source.size.width, target.width);
-    let rows = vertical(source.size.height, target.height);
     for_each_band(out, row_len, |first, band| {
-        let mut cache = RowCache::<u8>::new(row_len);
-        for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
-            let (r0, r1, w) = rows[first + k];
-            let fill = |index: usize, buffer: &mut [u8]| {
-                simd::gather_row(&source.data[index * stride..][..stride], &plan, buffer);
-            };
-            let (top, bottom) = cache.pair(r0, r1, fill);
-            simd::blend_rows(top, bottom, w, row);
+        let rows = band.len() / row_len;
+        let mut stack = [0u8; 2048];
+        let mut heap = if row_len > 1024 {
+            vec![0u8; 2 * row_len]
+        } else {
+            Vec::new()
+        };
+        let buf = if row_len <= 1024 {
+            &mut stack[..2 * row_len]
+        } else {
+            &mut heap[..]
+        };
+        let (s0, s1) = buf.split_at_mut(row_len);
+        let mut ids = [usize::MAX; 2];
+        for (tap, row) in VerticalIter::new(source.size.height, target.height, first, rows)
+            .zip(band.chunks_exact_mut(row_len))
+        {
+            step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row);
         }
     });
 }
@@ -332,15 +398,74 @@ mod tests {
                     continue;
                 }
                 let plan = Plan::new(channels, sw, dw);
-                let row = bytes(sw * channels, sw as u32);
+                let row0 = bytes(sw * channels, sw as u32);
+                let row1 = bytes(sw * channels, sw as u32 + 99);
                 let (mut fast, mut slow) = (vec![0; dw * channels], vec![0; dw * channels]);
-                simd::gather_row(&row, &plan, &mut fast);
-                gather_scalar(&row, &plan, &mut slow);
+                simd::gather_row(&row0, &plan, &mut fast);
+                gather_scalar(&row0, &plan, &mut slow);
                 assert_eq!(fast, slow, "{channels} channels {sw} -> {dw}");
+
+                let (mut s0, mut s1, mut out_gb, mut out_pb) = (
+                    vec![0; dw * channels],
+                    vec![0; dw * channels],
+                    vec![0; dw * channels],
+                    vec![0; dw * channels],
+                );
+                let mut slow1 = vec![0; dw * channels];
+                gather_scalar(&row1, &plan, &mut slow1);
+                let mut ref_blend = vec![0; dw * channels];
+                blend_scalar(&slow, &slow1, 12345, &mut ref_blend);
+
+                simd::gather_and_blend(&row1, &plan, &slow, &mut s1, 12345, &mut out_gb);
+                assert_eq!(s1, slow1, "gb cache {channels} {sw}->{dw}");
+                assert_eq!(out_gb, ref_blend, "gb out {channels} {sw}->{dw}");
+
+                s1.fill(0);
+                simd::gather_pair_and_blend(
+                    &row0,
+                    &row1,
+                    &plan,
+                    &mut s0,
+                    &mut s1,
+                    12345,
+                    &mut out_pb,
+                );
+                assert_eq!(s1, slow1, "pb cache {channels} {sw}->{dw}");
+                assert_eq!(out_pb, ref_blend, "pb out {channels} {sw}->{dw}");
                 checked += 1;
             }
         }
         assert!(checked > 30);
+    }
+
+    #[test]
+    fn kleidi_resize_covers_single_row_and_wide_heap_buffers() {
+        // sh = 1 exercises the uncached `r0 == r1` branch.
+        let one = vec![42u8; 20 * 3];
+        let mut out_one = vec![0u8; 16 * 3];
+        resize_into(
+            Picture {
+                data: &one,
+                size: size(20, 1),
+                channels: 3,
+            },
+            &mut out_one,
+            size(16, 2),
+        );
+        assert!(out_one.iter().all(|&b| b == 42));
+        // Wide row (`row_len > 1024`) exercises the heap-allocated PairBuf branch.
+        let wide = vec![99u8; 1200 * 4];
+        let mut out_wide = vec![0u8; 1100 * 3];
+        resize_into(
+            Picture {
+                data: &wide,
+                size: size(1200, 4),
+                channels: 1,
+            },
+            &mut out_wide,
+            size(1100, 3),
+        );
+        assert!(out_wide.iter().all(|&b| b == 99));
     }
 
     #[test]

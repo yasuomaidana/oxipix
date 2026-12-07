@@ -13,6 +13,8 @@ use super::plan::Plan;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(target_arch = "aarch64")]
+mod neon_gather;
+#[cfg(target_arch = "aarch64")]
 use neon as arch;
 
 #[cfg(target_arch = "x86_64")]
@@ -51,13 +53,66 @@ mod fallback {
 use fallback as arch;
 
 /// Applies every block of `plan` to the source row `row`, writing `out` (a row of the resized picture).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn gather_row(row: &[u8], plan: &Plan, out: &mut [u8]) {
+    assert!(row.len() >= plan.src_len && out.len() >= plan.dst_len);
     arch::gather_row(row, plan, out);
 }
 
 /// `out[i] = a[i] + (((b[i] - a[i]) * w + 16384) >> 15)`.
 pub(crate) fn blend_rows(a: &[u8], b: &[u8], w: u16, out: &mut [u8]) {
     arch::blend_rows(a, b, w, out);
+}
+
+/// Gathers `row` horizontally into `cache` and vertically blends `top` and `cache` with `w` into `out`.
+pub(crate) fn gather_and_blend(
+    row: &[u8],
+    plan: &Plan,
+    top: &[u8],
+    cache: &mut [u8],
+    w: u16,
+    out: &mut [u8],
+) {
+    assert!(
+        row.len() >= plan.src_len
+            && top.len() >= plan.dst_len
+            && cache.len() >= plan.dst_len
+            && out.len() >= plan.dst_len
+    );
+    #[cfg(target_arch = "aarch64")]
+    arch::gather_and_blend(row, plan, top, cache, w, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        arch::gather_row(row, plan, cache);
+        arch::blend_rows(top, cache, w, out);
+    }
+}
+
+/// Gathers `row0` and `row1` horizontally, retains `row1` in `cache1`, and blends both with `w` into `out`.
+pub(crate) fn gather_pair_and_blend(
+    row0: &[u8],
+    row1: &[u8],
+    plan: &Plan,
+    cache0: &mut [u8],
+    cache1: &mut [u8],
+    w: u16,
+    out: &mut [u8],
+) {
+    assert!(
+        row0.len() >= plan.src_len
+            && row1.len() >= plan.src_len
+            && cache0.len() >= plan.dst_len
+            && cache1.len() >= plan.dst_len
+            && out.len() >= plan.dst_len
+    );
+    #[cfg(target_arch = "aarch64")]
+    arch::gather_pair_and_blend((row0, row1), plan, (cache0, cache1), w, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        arch::gather_row(row0, plan, cache0);
+        arch::gather_row(row1, plan, cache1);
+        arch::blend_rows(cache0, cache1, w, out);
+    }
 }
 
 /// One row of a shrink by two: `(t[2x] + t[2x+1] + b[2x] + b[2x+1] + 2) >> 2` per channel.
