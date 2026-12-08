@@ -53,13 +53,12 @@ pub(crate) fn exact_upscale_into<'a>(
     let (shift, half_unit) = (unit.trailing_zeros(), i64::from(unit) / 2);
     let last = source.size.height as i64 - 1;
     let width = source.size.width;
-    let needs_scratch = !(cfg!(target_arch = "aarch64") && factor == 2 && width >= 16);
+    #[cfg(target_arch = "aarch64")]
+    let scratch_len = if factor == 2 && width >= 16 { 0 } else { width };
+    #[cfg(not(target_arch = "aarch64"))]
+    let scratch_len = width;
     for_each_band(out, target.width, |first, band| {
-        let mut vertical = if needs_scratch {
-            vec![0u16; width]
-        } else {
-            Vec::new()
-        };
+        let mut vertical = vec![0u16; scratch_len];
         band.write_rows(target.width, |k, row| {
             let (y0, y1, b) = upscale_tap(first + k, last, shift, half_unit, unit);
             let top = &source.data[y0 * width..][..width];
