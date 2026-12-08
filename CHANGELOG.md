@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 
 - The READMEs and crate descriptions describe the workspace as OpenCV-style kernels, with the full inventory and the
   measured comparison with OpenCV, losses included (OXI-141).
+- **`imgproc::pyramid::pyr_down` results change at the borders** (OXI-130): pixels outside the picture are now mirrored
+  without repeating the edge (`BORDER_REFLECT_101`) instead of replicated, so the output is bit-exact with
+  `cv::pyrDown` with its default arguments (checked against OpenCV 5.1.0). Output pixels away from the border are
+  unchanged. It is also faster, with a NEON horizontal pass on aarch64.
 - **oxipix is now a workspace** (OXI-116): the code lives in `oxipix-core`, `oxipix-imgproc`, `oxipix-gpu`,
   `oxipix-mosaic` and `oxipix-vectorize`, released in lockstep, and `oxipix` re-exports them. Module paths
   (`oxipix::mosaic`, `oxipix::imgproc::...`) and feature names are unchanged.
