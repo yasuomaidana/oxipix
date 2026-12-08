@@ -253,7 +253,8 @@ criterion_group!(
     sharpen_bench,
     components_bench,
     hash_bench,
-    undistort_bench
+    undistort_bench,
+    features_bench
 );
 criterion_main!(benches);
 
@@ -346,6 +347,29 @@ fn undistort_bench(c: &mut Criterion) {
         });
         group.bench_function("oxipix_rgba", |b| {
             b.iter(|| undistort(black_box(&rgba), &k, &d))
+        });
+        group.finish();
+    }
+}
+
+use oxipix::imgproc::features::{Pair, brief, fast};
+
+/// `fast` (threshold 20) with and without non-max suppression and `brief` at 500 points; the OpenCV timings
+/// (`cv::FAST`) come from the pull request.
+fn features_bench(c: &mut Criterion) {
+    let pairs: Vec<Pair> = (0..256u32)
+        .map(|i| (i % 31, i * 7 % 31, i * 11 % 31, i * 13 % 31))
+        .collect();
+    for (size, w, h) in SIZES {
+        let img = noise(w, h, 3);
+        let points: Vec<(u32, u32)> = (0..500)
+            .map(|i| (20 + i * 97 % (w - 40), 20 + i * 61 % (h - 40)))
+            .collect();
+        let mut group = c.benchmark_group(format!("features_{size}"));
+        group.bench_function("fast_nms", |b| b.iter(|| fast(black_box(&img), 20, true)));
+        group.bench_function("fast_all", |b| b.iter(|| fast(black_box(&img), 20, false)));
+        group.bench_function("brief_500", |b| {
+            b.iter(|| brief(black_box(&img), &points, &pairs))
         });
         group.finish();
     }
