@@ -1,9 +1,9 @@
-//! Process-wide wgpu device with compute pipelines compiled once.
+//! The wgpu device with its compute pipelines compiled once, and the round-trip operations.
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 
-use wgpu::util::DeviceExt;
-
+use super::pool::{Gpu, PoolStats, PooledBuffer};
+use super::run::WORKGROUP;
 use super::shaders::{CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, UNDISTORT_WGSL};
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -23,7 +23,7 @@ pub enum GpuError {
         /// Provided buffer length.
         len: usize,
     },
-    /// The buffer exceeds what the device can bind.
+    /// The buffer exceeds what the device can bind, or the grid what it can dispatch.
     #[error("buffer of {0} bytes exceeds the device storage binding limit")]
     TooLarge(u64),
     /// A submission or readback step failed.
@@ -41,38 +41,63 @@ pub enum ChainOp {
     Warp([f32; 9]),
 }
 
-/// A wgpu device, queue and the compiled compute pipelines.
+/// A wgpu device, queue, the compiled compute pipelines and a pool of reusable buffers.
+///
+/// Buffers are pooled by size and usage, so repeating an operation on pictures of the same size creates no new
+/// buffer (see [`GpuContext::pool_stats`]).
 pub struct GpuContext {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) gpu: Arc<Gpu>,
     adapter_name: String,
     convolve: wgpu::ComputePipeline,
     warp: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
 }
 
-static GLOBAL: OnceLock<Option<GpuContext>> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
+static GLOBAL: std::sync::OnceLock<Option<GpuContext>> = std::sync::OnceLock::new();
 
 impl GpuContext {
-    /// The shared context, created on first use. `None` when no adapter is available.
+    /// The shared context, created on first use. `None` when no adapter is available, and always on `wasm32`,
+    /// where a context cannot be created by blocking: use [`GpuContext::new_async`] there.
     pub fn global() -> Option<&'static GpuContext> {
-        GLOBAL.get_or_init(|| Self::new().ok()).as_ref()
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            GLOBAL.get_or_init(|| Self::new().ok()).as_ref()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
     }
 
-    /// Creates a fresh context. Prefer [`GpuContext::global`], which compiles pipelines once.
+    /// Creates a fresh context, blocking on [`GpuContext::new_async`]. Prefer [`GpuContext::global`], which
+    /// compiles pipelines once. Not available on `wasm32`, where the browser cannot block.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Result<Self, GpuError> {
+        pollster::block_on(Self::new_async())
+    }
+
+    /// Creates a fresh context without blocking the calling thread.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Unavailable`] when there is no adapter or the device cannot be created.
+    pub async fn new_async() -> Result<Self, GpuError> {
         let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| GpuError::Unavailable(format!("{e:?}")))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| GpuError::Unavailable(format!("{e:?}")))?;
         let adapter_name = adapter.get_info().name;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .map_err(|e| GpuError::Unavailable(format!("{e:?}")))?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .map_err(|e| GpuError::Unavailable(format!("{e:?}")))?;
 
         let pipeline = |label: &str, src: &str| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -93,8 +118,7 @@ impl GpuContext {
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
 
         Ok(Self {
-            device,
-            queue,
+            gpu: Arc::new(Gpu::new(device, queue)),
             adapter_name,
             convolve,
             warp,
@@ -108,6 +132,17 @@ impl GpuContext {
         &self.adapter_name
     }
 
+    /// Counters of the buffer pool.
+    #[must_use]
+    pub fn pool_stats(&self) -> PoolStats {
+        self.gpu.stats()
+    }
+
+    /// Releases every idle buffer of the pool. Buffers in use are not affected.
+    pub fn clear_pool(&self) {
+        self.gpu.clear();
+    }
+
     /// 3x3 convolution of an RGBA8 buffer (alpha copied through).
     pub fn convolve3x3(
         &self,
@@ -119,7 +154,7 @@ impl GpuContext {
         check(rgba, width, height)?;
         let k = convolve_kernel_uniform(kernel);
         let dims = [width, height, 0u32, 0u32];
-        let out_len = u64::from(width) * u64::from(height) * 4;
+        let out_len = rgba.len() as u64;
         self.run(
             &self.convolve,
             rgba,
@@ -149,7 +184,7 @@ impl GpuContext {
             });
         }
         let u = warp_uniform((src_w, src_h), (dst_w, dst_h), inv_h);
-        let out_len = u64::from(dst_w) * u64::from(dst_h) * 4;
+        let out_len = rgba_len(dst_w, dst_h);
         self.run(
             &self.warp,
             rgba,
@@ -174,7 +209,7 @@ impl GpuContext {
         let u: [u32; 16] = [
             width, height, 0, 0, c[0], c[1], c[2], c[3], d[0], d[1], d[2], d[3], d[4], 0, 0, 0,
         ];
-        let out_len = u64::from(width) * u64::from(height) * 4;
+        let out_len = rgba.len() as u64;
         self.run(
             &self.undistort,
             rgba,
@@ -184,25 +219,16 @@ impl GpuContext {
         )
     }
 
-    fn init_buffer(&self, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-    }
-
-    fn empty_buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size,
-            usage,
-            mapped_at_creation: false,
-        })
+    /// A pooled buffer holding `contents`.
+    fn init_buffer(&self, contents: &[u8], usage: wgpu::BufferUsages) -> PooledBuffer {
+        let usage = usage | wgpu::BufferUsages::COPY_DST;
+        let buffer = self.gpu.buffer(contents.len() as u64, usage);
+        self.gpu.write(&buffer, contents);
+        buffer
     }
 
     /// Binds `src` (0), each uniform (`1..`), and `dst` (`1 + uniforms.len()`), then dispatches one compute pass.
+    /// The returned uniform buffers must live until the encoder is submitted.
     fn dispatch(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -210,10 +236,10 @@ impl GpuContext {
         (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
         uniforms: &[&[u8]],
         grid: (u32, u32),
-    ) {
-        let uniform_bufs: Vec<wgpu::Buffer> = uniforms
+    ) -> Vec<PooledBuffer> {
+        let uniform_bufs: Vec<PooledBuffer> = uniforms
             .iter()
-            .map(|bytes| self.init_buffer("oxipix uniform", bytes, wgpu::BufferUsages::UNIFORM))
+            .map(|bytes| self.init_buffer(bytes, wgpu::BufferUsages::UNIFORM))
             .collect();
         let mut entries = Vec::with_capacity(2 + uniform_bufs.len());
         entries.push(wgpu::BindGroupEntry {
@@ -230,18 +256,22 @@ impl GpuContext {
             binding: 1 + uniform_bufs.len() as u32,
             resource: dst.as_entire_binding(),
         });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("oxipix bind group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
+        let bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("oxipix bind group"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(grid.0.div_ceil(16), grid.1.div_ceil(16), 1);
+        pass.dispatch_workgroups(grid.0.div_ceil(WORKGROUP), grid.1.div_ceil(WORKGROUP), 1);
+        uniform_bufs
     }
 
     /// Binds `input` (binding 0), each uniform (bindings 1..), then the output storage buffer.
@@ -253,60 +283,21 @@ impl GpuContext {
         out_len: u64,
         grid: (u32, u32),
     ) -> Result<Vec<u8>, GpuError> {
-        let limit = self.device.limits().max_storage_buffer_binding_size;
-        if input.len() as u64 > limit || out_len > limit {
-            return Err(GpuError::TooLarge(out_len.max(input.len() as u64)));
-        }
-        let input_buf = self.init_buffer("oxipix input", input, wgpu::BufferUsages::STORAGE);
-        let output_buf = self.empty_buffer(
-            "oxipix output",
-            out_len,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        );
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.dispatch(
+        let in_len = input.len() as u64;
+        self.gpu.check_size(in_len.max(out_len))?;
+        self.gpu.check_grid(grid, out_len)?;
+        let input_buf = self.gpu.storage(in_len);
+        self.gpu.write(&input_buf, input);
+        let output_buf = self.gpu.storage(out_len);
+        let mut encoder = self.gpu.encoder();
+        let _uniforms = self.dispatch(
             &mut encoder,
             pipeline,
             (&input_buf, &output_buf),
             uniforms,
             grid,
         );
-        self.finish(encoder, &output_buf, out_len)
-    }
-
-    /// Copies `source` into a staging buffer at the end of `encoder`, submits it and reads the bytes back.
-    fn finish(
-        &self,
-        mut encoder: wgpu::CommandEncoder,
-        source: &wgpu::Buffer,
-        len: u64,
-    ) -> Result<Vec<u8>, GpuError> {
-        let staging = self.empty_buffer(
-            "oxipix_staging",
-            len,
-            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        );
-        encoder.copy_buffer_to_buffer(source, 0, &staging, 0, len);
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .map_err(|e| GpuError::Execution(e.to_string()))?
-            .map_err(|e| GpuError::Execution(format!("{e:?}")))?;
-        let data = slice
-            .get_mapped_range()
-            .map_err(|e| GpuError::Execution(format!("{e:?}")))?;
-        let out = data.to_vec();
-        drop(data);
-        staging.unmap();
-        Ok(out)
+        self.gpu.read_blocking(encoder, &output_buf, out_len)
     }
 
     /// Experimental: runs `ops` one after the other on the GPU with one upload, one submission and one readback,
@@ -321,33 +312,30 @@ impl GpuContext {
         ops: &[ChainOp],
     ) -> Result<Vec<u8>, GpuError> {
         check(rgba, width, height)?;
-        let len = u64::from(width) * u64::from(height) * 4;
-        if len > self.device.limits().max_storage_buffer_binding_size {
-            return Err(GpuError::TooLarge(len));
-        }
-        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
-        let first = self.init_buffer("oxipix chain a", rgba, usage);
-        let second = self.empty_buffer("oxipix chain b", len, usage);
-        let buffers = [first, second];
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let len = rgba.len() as u64;
+        self.gpu.check_size(len)?;
+        self.gpu.check_grid((width, height), len)?;
+        let buffers = [self.gpu.storage(len), self.gpu.storage(len)];
+        self.gpu.write(&buffers[0], rgba);
+        let mut encoder = self.gpu.encoder();
+        // Uniform buffers stay out of the pool until the whole chain has been submitted.
+        let mut held = Vec::new();
         for (i, op) in ops.iter().enumerate() {
-            let pair = (&buffers[i % 2], &buffers[(i + 1) % 2]);
-            self.record_op(&mut encoder, op, pair, (width, height));
+            let pair = (&*buffers[i % 2], &*buffers[(i + 1) % 2]);
+            held.extend(self.record_op(&mut encoder, op, pair, (width, height)));
         }
-        let result = &buffers[ops.len() % 2];
-        self.finish(encoder, result, len)
+        self.gpu
+            .read_blocking(encoder, &buffers[ops.len() % 2], len)
     }
 
-    /// Records one chain step as its own compute pass (a storage buffer cannot be read and written in one pass).
+    /// Records one chain step; the returned uniform buffers must live until the encoder is submitted.
     fn record_op(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         op: &ChainOp,
         buffers: (&wgpu::Buffer, &wgpu::Buffer),
         dims: (u32, u32),
-    ) {
+    ) -> Vec<PooledBuffer> {
         match op {
             ChainOp::Convolve(k) => {
                 let k = convolve_kernel_uniform(k);
@@ -358,7 +346,7 @@ impl GpuContext {
                     buffers,
                     &[bytemuck::cast_slice(&k), bytemuck::cast_slice(&d)],
                     dims,
-                );
+                )
             }
             ChainOp::Warp(h) => {
                 let u = warp_uniform(dims, dims, h);
@@ -368,7 +356,7 @@ impl GpuContext {
                     buffers,
                     &[bytemuck::cast_slice(&u)],
                     dims,
-                );
+                )
             }
         }
     }
@@ -392,9 +380,13 @@ fn warp_uniform(
     ]
 }
 
+/// Bytes of a `width` x `height` RGBA8 picture, saturating instead of overflowing.
+fn rgba_len(width: u32, height: u32) -> u64 {
+    (u64::from(width) * u64::from(height)).saturating_mul(4)
+}
+
 fn check(rgba: &[u8], width: u32, height: u32) -> Result<(), GpuError> {
-    let expected = u64::from(width) * u64::from(height) * 4;
-    if width == 0 || height == 0 || rgba.len() as u64 != expected {
+    if width == 0 || height == 0 || rgba.len() as u64 != rgba_len(width, height) {
         return Err(GpuError::InvalidInput {
             width,
             height,
@@ -402,4 +394,36 @@ fn check(rgba: &[u8], width: u32, height: u32) -> Result<(), GpuError> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_are_checked_against_their_dimensions() {
+        assert_eq!(rgba_len(3, 2), 24);
+        assert_eq!(rgba_len(u32::MAX, u32::MAX), u64::MAX);
+        assert!(check(&[0; 24], 3, 2).is_ok());
+        assert!(check(&[0; 23], 3, 2).is_err());
+        assert!(check(&[], 0, 2).is_err());
+        assert_eq!(convolve_kernel_uniform(&[1.0; 9])[3..5], [0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_chain_of_identities_returns_the_input_and_the_pool_can_be_emptied() {
+        let Ok(ctx) = GpuContext::new() else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let pixels: Vec<u8> = (0..5 * 3 * 4).collect();
+        let keep = ChainOp::Convolve([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let stay = ChainOp::Warp([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        let out = ctx.chain(&pixels, 5, 3, &[keep, stay, keep]).unwrap();
+        assert_eq!(out, pixels);
+        assert!(ctx.pool_stats().idle_buffers > 0);
+        ctx.clear_pool();
+        assert_eq!(ctx.pool_stats().idle_buffers, 0);
+        assert!(!ctx.adapter_name().is_empty());
+    }
 }

@@ -99,6 +99,7 @@ rounding, parameters or types. A dash means there is no direct counterpart. Imag
 | `warp::{warp_affine, warp_affine_into}` (destination-to-source map, bilinear) | `cv::warpAffine` with `WARP_INVERSE_MAP` |
 | `warp::{warp_perspective, warp_perspective_into}` | `cv::warpPerspective` with `WARP_INVERSE_MAP` |
 | `warp::{remap, remap_into}` (bilinear, black border) | `cv::remap` |
+| `resize::{resize, resize_into}` (`INTER_LINEAR`, u8, 1 to 4 channels; `ResizeCompat::Portable` or `KleidiCv`, byte-exact) | `cv::resize` |
 | `warp::invert_affine` | `cv::invertAffineTransform` |
 | `warp::homography` (four point pairs) | `cv::getPerspectiveTransform` |
 | `warp::solve8` (8x8 linear system) | - |
