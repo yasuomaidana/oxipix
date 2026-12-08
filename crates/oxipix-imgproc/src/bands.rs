@@ -5,21 +5,23 @@ mod simd;
 pub(crate) use simd::{OutBuf, filled};
 
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
-/// cores) are used.
-const FINE_FROM: usize = 1 << 20;
+/// cores) are used. Sub-millisecond kernels below 16 MiB get one band per thread so rayon scheduling does
+/// not split them too finely.
+#[cfg(any(test, all(feature = "parallel", not(target_vendor = "apple"))))]
+const FINE_FROM: usize = 1 << 24;
 
 /// Output elements below which a kernel stays on the calling thread on macOS, whatever the kernel asks for.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", any(test, feature = "parallel")))]
 const MACOS_MIN: usize = 1 << 18;
 
 /// The threshold in effect: the kernel's own, raised to [`MACOS_MIN`] on macOS.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", any(test, feature = "parallel")))]
 fn effective(threshold: usize) -> usize {
     threshold.max(MACOS_MIN)
 }
 
 /// The threshold in effect: the kernel's own (macOS raises it).
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), any(test, feature = "parallel")))]
 fn effective(threshold: usize) -> usize {
     threshold
 }
@@ -38,22 +40,58 @@ pub(crate) fn for_each_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    let threshold = effective(threshold);
-    #[cfg(all(target_vendor = "apple", feature = "parallel", not(test)))]
-    if row_len > 0 && out.len() >= threshold {
-        return dispatch_bands(out, row_len, work);
+    #[cfg(all(not(feature = "parallel"), not(test)))]
+    {
+        let _ = (threshold, row_len);
+        work(0, out)
     }
+    #[cfg(all(feature = "parallel", not(test)))]
+    {
+        let threshold = effective(threshold);
+        if row_len == 0 || out.len() < threshold {
+            return work(0, out);
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            dispatch_bands(out, row_len, work)
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            run_parallel_bands(threshold, out, row_len, work)
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = effective(threshold);
+        run_parallel_bands(threshold, out, row_len, work)
+    }
+}
+
+/// Runs `work` over whole-row bands on the rayon pool.
+#[cfg(any(test, all(feature = "parallel", not(target_vendor = "apple"))))]
+#[inline(always)]
+fn run_parallel_bands<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let threads =
         *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
     let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads);
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
-    simd::run_rows(out, threshold, row_len * per_band, &|first, band| {
+    simd::run_rows(out, threshold, row_len * per_band, |first, band| {
         work(first * per_band, band)
     })
 }
 
 /// Rows in each band of an output of `len` elements and `rows` rows for `threads` threads.
+#[cfg(any(test, all(feature = "parallel", not(target_vendor = "apple"))))]
+#[inline(always)]
 fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
     if len >= FINE_FROM {
         1
