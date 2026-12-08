@@ -21,6 +21,7 @@ oxipix-core.workspace = true
 zaft = "0.3.17"
 num-complex = "0.4"
 rayon = { workspace = true, optional = true }
+wide.workspace = true
 
 [features]
 # Run the kernels on the worker pool when the picture is large enough (off by default)
