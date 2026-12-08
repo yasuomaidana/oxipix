@@ -98,11 +98,7 @@ mod tests {
     use crate::testing::noise;
 
     /// Every operation, lane by lane, against the scalar lanes.
-    #[test]
-    fn lanes_equal_the_scalar_ones() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            return;
-        }
+    fn check_lanes() {
         let (a, b) = (noise(32, 1, 1).into_raw(), noise(32, 1, 2).into_raw());
         let scalar = |f: fn([u8; 32], [u8; 32]) -> [u8; 32]| {
             f(a.clone().try_into().unwrap(), b.clone().try_into().unwrap())
@@ -122,12 +118,13 @@ mod tests {
         assert!(Avx2::splat(1).any() && !Avx2::splat(0).any());
     }
 
-    /// The AVX2 kernel lists the corners the scalar kernel lists, for many sizes, thresholds and contents.
     #[test]
-    fn rows_equal_the_scalar_kernel() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            return;
-        }
+    fn lanes_equal_the_scalar_ones() {
+        let _ = std::arch::is_x86_feature_detected!("avx2").then(check_lanes);
+    }
+
+    /// The AVX2 kernel lists the corners the scalar kernel lists, for many sizes, thresholds and contents.
+    fn check_rows() {
         for (w, h, seed) in [
             (38, 9, 1),
             (39, 12, 2),
@@ -150,5 +147,10 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rows_equal_the_scalar_kernel() {
+        let _ = std::arch::is_x86_feature_detected!("avx2").then(check_rows);
     }
 }
