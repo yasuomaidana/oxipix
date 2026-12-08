@@ -10,7 +10,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/tests/data/*.csv", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -20,10 +20,11 @@ image.workspace = true
 oxipix-core.workspace = true
 zaft = "0.3.17"
 num-complex = "0.4"
+rayon = { workspace = true, optional = true }
 
 [features]
-# Run the kernels on the rayon pool when the picture is large enough (off by default)
-parallel = ["oxipix-core/parallel"]
+# Run the kernels on the worker pool when the picture is large enough (off by default)
+parallel = ["oxipix-core/parallel", "dep:rayon"]
 
 [dev-dependencies]
 oxipix-core = { workspace = true, features = ["test-hooks"] }

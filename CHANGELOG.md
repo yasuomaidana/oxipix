@@ -32,6 +32,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `imgproc::resize::{resize, resize_into}` with `ResizeCompat::{Portable, KleidiCv}` (OXI-145): `cv::resize` with
+  `INTER_LINEAR` on 8-bit pictures of 1 to 4 channels, byte-identical to OpenCV 5.1.0 in two modes. `Portable` is
+  OpenCV's own generic code (what x86_64 and plain builds produce); `KleidiCv` is Homebrew OpenCV on Apple silicon
+  with its default threads (KleidiCV, then Carotene, then the generic code for the sizes they decline). NEON on
+  aarch64 and AVX2 (run-time detected) on x86_64; threaded with the `parallel` feature.
+
 - `mosaic::stitch_panorama`: FAST/BRIEF features, mutual matching, RANSAC homographies and a feathered blend of
   overlapping frames.
 - `imgproc::phase::phase_correlate`: translation between two pictures by phase correlation (Hann window, zero-padding

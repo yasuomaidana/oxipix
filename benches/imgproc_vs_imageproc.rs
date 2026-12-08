@@ -245,6 +245,7 @@ fn sharpen_bench(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench,
+    resize_bench,
     clahe_bench,
     contours_bench,
     sharpen_bench,
@@ -345,5 +346,50 @@ fn undistort_bench(c: &mut Criterion) {
             b.iter(|| undistort(black_box(&rgba), &k, &d))
         });
         group.finish();
+    }
+}
+
+use oxipix::imgproc::resize::{ResizeCompat, resize};
+
+/// `resize` with `INTER_LINEAR` at the sizes of the adoption gate (256x256, 1080p, 4K), shrinking by 1.2 (the
+/// ORB pyramid step) and enlarging by 2, grey and RGB, in both compatibility modes against `image`'s triangle
+/// filter. The OpenCV timings come from the guide's `comparisons/opencv` harness.
+fn resize_bench(c: &mut Criterion) {
+    for (size, w, h) in [
+        ("small", 256, 256),
+        ("medium_1080p", 1920, 1080),
+        ("large_4k", 3840, 2160),
+    ] {
+        let grey = GrayImage::from_fn(w, h, |x, y| Luma([(x * 7 + y * 13 + (x ^ y)) as u8]));
+        let rgb = RgbImage::from_fn(w, h, |x, y| {
+            Rgb([grey.get_pixel(x, y).0[0], (x % 251) as u8, (y % 241) as u8])
+        });
+        for (name, num, den) in [("down_1_2", 5, 6), ("up_2", 2, 1)] {
+            let (dw, dh) = (w * num / den, h * num / den);
+            let mut group = c.benchmark_group(format!("resize_{name}_{size}"));
+            group.bench_function("oxipix_gray_kleidicv", |b| {
+                b.iter(|| resize(black_box(&grey), dw, dh, ResizeCompat::KleidiCv))
+            });
+            group.bench_function("oxipix_gray_portable", |b| {
+                b.iter(|| resize(black_box(&grey), dw, dh, ResizeCompat::Portable))
+            });
+            group.bench_function("oxipix_rgb_kleidicv", |b| {
+                b.iter(|| resize(black_box(&rgb), dw, dh, ResizeCompat::KleidiCv))
+            });
+            group.bench_function("oxipix_rgb_portable", |b| {
+                b.iter(|| resize(black_box(&rgb), dw, dh, ResizeCompat::Portable))
+            });
+            group.bench_function("image_gray_triangle", |b| {
+                b.iter(|| {
+                    image::imageops::resize(
+                        black_box(&grey),
+                        dw,
+                        dh,
+                        image::imageops::FilterType::Triangle,
+                    )
+                })
+            });
+            group.finish();
+        }
     }
 }
