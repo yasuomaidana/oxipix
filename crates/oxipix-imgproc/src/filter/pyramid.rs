@@ -237,12 +237,12 @@ mod tests {
         spread.map(|v| v.max(4080 * u16::from(full))).collect()
     }
 
-    /// Output pixels per step of the SIMD pass for `C` channels on this machine, `usize::MAX` if there is none.
-    fn vector_step<const C: usize>() -> usize {
+    /// Output pixels per step of the SIMD pass for `channels` on this machine, `usize::MAX` if there is none.
+    fn vector_step(channels: usize) -> usize {
         #[cfg(target_arch = "aarch64")]
-        return if C == 4 { 2 } else { 8 };
+        return if channels == 4 { 2 } else { 8 };
         #[cfg(target_arch = "x86_64")]
-        return match (C, is_x86_feature_detected!("avx2")) {
+        return match (channels, is_x86_feature_detected!("avx2")) {
             (1, true) => 16,
             (4, true) => 8,
             _ => usize::MAX,
@@ -269,7 +269,7 @@ mod tests {
                 let done = out_w - tail_bytes.get() / C;
                 assert!(done <= out_w);
                 // Whole steps only (none without a SIMD pass).
-                let step = vector_step::<C>();
+                let step = vector_step(C);
                 assert_eq!(
                     done,
                     out_w / step * step * usize::from(step < usize::MAX),
