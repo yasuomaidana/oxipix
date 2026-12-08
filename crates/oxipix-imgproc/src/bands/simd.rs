@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex, OnceLock, PoisonError, TryLockError};
 #[cfg(all(feature = "parallel", target_vendor = "apple"))]
 use std::{any::Any, cell::Cell, time::Duration, time::Instant};
 
+#[inline(always)]
 fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
     let (ptr, len) = (slice.as_ptr().cast::<u8>(), slice.len());
     let done = fill(OutBuf(slice));
@@ -29,15 +30,18 @@ impl<'a> OutBuf<'a> {
     ///
     /// # Safety
     /// `ptr` must be valid for non-overlapping mutable writes of `len` bytes for `'a`.
+    #[inline(always)]
     pub(crate) unsafe fn from_raw_parts_mut(ptr: *mut u8, len: usize) -> Self {
         // SAFETY: the caller guarantees `ptr[..len]` is exclusively borrowed and writable for `'a`.
         Self(unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), len) })
     }
 
+    #[inline(always)]
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline(always)]
     pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
@@ -46,6 +50,7 @@ impl<'a> OutBuf<'a> {
     ///
     /// # Safety
     /// Every byte of `self` must already have been initialised.
+    #[inline(always)]
     pub(crate) unsafe fn assume_init(self) -> &'a mut [u8] {
         // SAFETY: `MaybeUninit<u8>` has identical layout to `u8` and the caller guarantees all
         // `self.0.len()` bytes are initialised.
@@ -57,6 +62,7 @@ impl<'a> OutBuf<'a> {
     ///
     /// # Safety
     /// `written <= self.len()` and the first `written` bytes of `self` must already be initialised.
+    #[inline(always)]
     pub(crate) unsafe fn assume_prefix_and_fill_tail(
         self,
         written: usize,
@@ -71,6 +77,7 @@ impl<'a> OutBuf<'a> {
     }
 
     /// Writes the buffer one `row_len`-byte chunk at a time, verifying every row's returned slice.
+    #[inline(always)]
     pub(crate) fn write_rows(
         self,
         row_len: usize,
@@ -84,6 +91,7 @@ impl<'a> OutBuf<'a> {
     }
 
     /// Fills the buffer one `C`-byte chunk at a time via `write`, returning the initialised slice.
+    #[inline(always)]
     pub(crate) fn fill_chunks<const C: usize>(
         self,
         mut write: impl FnMut(usize, &mut [u8; C]),
@@ -103,6 +111,7 @@ impl<'a> OutBuf<'a> {
 }
 
 /// Allocates `len` bytes without zeroing, fills them via `fill`, and returns the initialised `Vec`.
+#[inline(always)]
 pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     // SAFETY: `out.as_mut_ptr()` owns `len` spare bytes exclusively until the borrow ends.
@@ -114,12 +123,17 @@ pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> 
     out
 }
 
-pub(super) fn run_rows<'a>(
+#[cfg(any(test, all(feature = "parallel", not(target_vendor = "apple"))))]
+#[inline(always)]
+pub(super) fn run_rows<'a, F>(
     out: OutBuf<'a>,
     #[cfg_attr(test, allow(unused_variables))] threshold: usize,
     row_len: usize,
-    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
-) -> &'a mut [u8] {
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
     let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
         check_slice(band, |buf| work(first, buf));
     };
