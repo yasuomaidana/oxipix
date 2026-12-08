@@ -11,6 +11,7 @@ pub(crate) use super::neon_gather::{
 };
 
 /// NEON [`super::average_rows`].
+#[inline(always)]
 pub(crate) fn average_rows<'a>(
     top: &[u8],
     bottom: &[u8],
@@ -58,6 +59,7 @@ fn average_blocks<'a>(
 }
 
 /// Single-channel rows: neighbouring bytes are the pixels to add.
+#[inline(always)]
 fn average_gray<'a>(top: &[u8], bottom: &[u8], out: OutBuf<'a>) -> &'a mut [u8] {
     // SAFETY: register arithmetic only.
     average_blocks((top, bottom), 1, out, |a, b| unsafe { average8(a, b) })
@@ -67,11 +69,11 @@ fn average_gray<'a>(top: &[u8], bottom: &[u8], out: OutBuf<'a>) -> &'a mut [u8] 
 trait Planes {
     /// Channels per pixel.
     const CHANNELS: usize;
-    /// Averages 16 source pixels of each row into 8 output pixels.
+    /// Averages 32 source pixels of each row into 16 output pixels.
     ///
     /// # Safety
     ///
-    /// `t` and `b` must be readable for `16 * CHANNELS` bytes and `o` writable for `8 * CHANNELS`.
+    /// `t` and `b` must be readable for `32 * CHANNELS` bytes and `o` writable for `16 * CHANNELS`.
     unsafe fn average(t: *const u8, b: *const u8, o: *mut u8);
 }
 
@@ -83,10 +85,15 @@ impl Planes for Two2 {
     const CHANNELS: usize = 2;
     #[inline(always)]
     unsafe fn average(t: *const u8, b: *const u8, o: *mut u8) {
-        // SAFETY: the caller guarantees the extents.
+        // SAFETY: the caller guarantees the extents (`64` readable, `32` writable).
         unsafe {
-            let (t, b) = (vld2q_u8(t), vld2q_u8(b));
-            vst2_u8(o, uint8x8x2_t(average8(t.0, b.0), average8(t.1, b.1)));
+            let (ta, ba) = (vld2q_u8(t), vld2q_u8(b));
+            let (tb, bb) = (vld2q_u8(t.add(32)), vld2q_u8(b.add(32)));
+            let r = uint8x16x2_t(
+                vcombine_u8(average8(ta.0, ba.0), average8(tb.0, bb.0)),
+                vcombine_u8(average8(ta.1, ba.1), average8(tb.1, bb.1)),
+            );
+            vst2q_u8(o, r);
         }
     }
 }
@@ -95,30 +102,31 @@ impl Planes for Three3 {
     const CHANNELS: usize = 3;
     #[inline(always)]
     unsafe fn average(t: *const u8, b: *const u8, o: *mut u8) {
-        // SAFETY: the caller guarantees the extents.
+        // SAFETY: the caller guarantees the extents (`96` readable, `48` writable).
         unsafe {
-            let (t, b) = (vld3q_u8(t), vld3q_u8(b));
-            let r = uint8x8x3_t(average8(t.0, b.0), average8(t.1, b.1), average8(t.2, b.2));
-            vst3_u8(o, r);
+            let (ta, ba) = (vld3q_u8(t), vld3q_u8(b));
+            let (tb, bb) = (vld3q_u8(t.add(48)), vld3q_u8(b.add(48)));
+            let r = uint8x16x3_t(
+                vcombine_u8(average8(ta.0, ba.0), average8(tb.0, bb.0)),
+                vcombine_u8(average8(ta.1, ba.1), average8(tb.1, bb.1)),
+                vcombine_u8(average8(ta.2, ba.2), average8(tb.2, bb.2)),
+            );
+            vst3q_u8(o, r);
         }
     }
 }
 
-/// Eight output pixels per step, from 16 source pixels read as planes.
+/// Sixteen output pixels per step, from 32 source pixels read as planes.
+#[inline(always)]
 fn average_planes<'a, P: Planes>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>) -> &'a mut [u8] {
-    let (src, dst) = (16 * P::CHANNELS, 8 * P::CHANNELS);
+    let (src, dst) = (32 * P::CHANNELS, 16 * P::CHANNELS);
     let steps = (out.len() / dst)
         .min(top.len() / src)
         .min(bottom.len() / src);
-    let op = out.as_mut_ptr();
-    for (i, (t, b)) in top
-        .chunks_exact(src)
-        .zip(bottom.chunks_exact(src))
-        .take(steps)
-        .enumerate()
-    {
-        // SAFETY: `t` and `b` hold `16 * CHANNELS` bytes and `op.add(i * dst)` holds `8 * CHANNELS`.
-        unsafe { P::average(t.as_ptr(), b.as_ptr(), op.add(i * dst)) };
+    let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
+    for i in 0..steps {
+        // SAFETY: `tp.add(i * src)` and `bp.add(i * src)` hold `32 * CHANNELS` bytes and `op.add(i * dst)` holds `16 * CHANNELS`.
+        unsafe { P::average(tp.add(i * src), bp.add(i * src), op.add(i * dst)) };
     }
     let done = steps * dst;
     // SAFETY: the loop above initialised the first `done` bytes of `out`.
@@ -132,6 +140,7 @@ fn average_planes<'a, P: Planes>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>)
 /// Four-channel pixels, eight output pixels per two steps of 16 bytes: the channels stay interleaved (loading
 /// them as planes costs more than the arithmetic), and the sums of the rows are split into the two pixels of
 /// each pair as 64-bit halves.
+#[inline(always)]
 fn average_four<'a>(top: &[u8], bottom: &[u8], out: OutBuf<'a>) -> &'a mut [u8] {
     // SAFETY: register arithmetic only.
     average_blocks((top, bottom), 4, out, |a, b| unsafe { average_pairs(a, b) })

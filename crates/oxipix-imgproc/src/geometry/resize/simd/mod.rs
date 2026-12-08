@@ -34,9 +34,11 @@ mod fallback {
     pub(crate) fn gather_row(row: &[u8], plan: &Plan, out: &mut [u8]) {
         gather_scalar(row, plan, out);
     }
+    #[inline(always)]
     pub(crate) fn blend_rows<'a>(a: &[u8], b: &[u8], w: u16, out: OutBuf<'a>) -> &'a mut [u8] {
         blend_scalar(a, b, w, out)
     }
+    #[inline(always)]
     pub(crate) fn average_rows<'a>(
         top: &[u8],
         bottom: &[u8],
@@ -58,6 +60,7 @@ mod fallback {
 use fallback as arch;
 
 /// Copies `src` into `out` and returns the initialised slice.
+#[inline(always)]
 pub(crate) fn copy_from_slice<'a>(mut out: OutBuf<'a>, src: &[u8]) -> &'a mut [u8] {
     assert_eq!(out.len(), src.len());
     // SAFETY: `out.len() == src.len()`, borrows do not overlap, and all `src.len()` bytes are written.
@@ -75,6 +78,7 @@ pub(crate) fn gather_row(row: &[u8], plan: &Plan, out: &mut [u8]) {
 }
 
 /// `out[i] = a[i] + (((b[i] - a[i]) * w + 16384) >> 15)`.
+#[inline(always)]
 pub(crate) fn blend_rows<'a>(a: &[u8], b: &[u8], w: u16, out: OutBuf<'a>) -> &'a mut [u8] {
     arch::blend_rows(a, b, w, out)
 }
@@ -131,6 +135,7 @@ pub(crate) fn gather_pair_and_blend<'a>(
 }
 
 /// One row of a shrink by two: `(t[2x] + t[2x+1] + b[2x] + b[2x+1] + 2) >> 2` per channel.
+#[inline(always)]
 pub(crate) fn average_rows<'a>(
     top: &[u8],
     bottom: &[u8],
@@ -142,6 +147,7 @@ pub(crate) fn average_rows<'a>(
 
 /// One row of an exact 2x or 4x enlargement from the row of vertical blends `v` (see
 /// [`super::kleidi::exact_upscale_into`]).
+#[inline(always)]
 pub(crate) fn upscale_columns<'a>(v: &[u16], factor: usize, out: OutBuf<'a>) -> &'a mut [u8] {
     arch::upscale_columns(v, factor, out)
 }
@@ -149,6 +155,7 @@ pub(crate) fn upscale_columns<'a>(v: &[u16], factor: usize, out: OutBuf<'a>) -> 
 /// One output row of an exact enlargement by `factor` from the source rows `top` and `bottom`: their vertical
 /// blend with `weights` (into `scratch`, `top.len()` values, unless the vector code does without) and then
 /// [`upscale_columns`].
+#[inline(always)]
 pub(crate) fn upscale_row<'a>(
     top: &[u8],
     bottom: &[u8],
@@ -222,6 +229,7 @@ pub(crate) fn horizontal_double(line: &[u8], channels: usize, out: &mut [i16]) {
 }
 
 /// Runs `fill` over `out` and verifies every byte was written.
+#[inline(always)]
 pub(crate) fn write_into(out: &mut [u8], fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
     let ptr = out.as_mut_ptr();
     let len = out.len();
@@ -233,17 +241,22 @@ pub(crate) fn write_into(out: &mut [u8], fill: impl FnOnce(OutBuf<'_>) -> &mut [
 
 /// Yields `(out_ptr, top_chunk, bottom_chunk)` for each full step of `I` source values and `O` output bytes.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
 pub(super) fn blocks<'a, T, const I: usize, const O: usize>(
     (top, bottom): (&'a [T], &'a [T]),
     out: &mut OutBuf<'_>,
 ) -> impl Iterator<Item = (*mut u8, &'a [T; I], &'a [T; I])> {
     let base = out.as_mut_ptr();
-    let count = (out.len() / O).min(top.len() / I).min(bottom.len() / I);
-    top.as_chunks::<I>()
-        .0
-        .iter()
-        .zip(bottom.as_chunks::<I>().0)
-        .take(count)
-        .enumerate()
-        .map(move |(i, (t, b))| (base.wrapping_add(i * O), t, b))
+    let (top, bottom) = (top.as_chunks::<I>().0, bottom.as_chunks::<I>().0);
+    let count = (out.len() / O).min(top.len()).min(bottom.len());
+    (0..count).map(move |i| {
+        // SAFETY: `i < count <= top.len().min(bottom.len())` and `i * O + O <= out.len()`.
+        unsafe {
+            (
+                base.add(i * O),
+                top.get_unchecked(i),
+                bottom.get_unchecked(i),
+            )
+        }
+    })
 }
