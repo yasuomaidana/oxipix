@@ -252,4 +252,27 @@ mod avx2 {
         }
         steps * K::USED
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn shuffle_masks_match_compiled_tables_and_interleave_three_channels() {
+            let cases = [
+                (0usize, true, EVEN[0]),
+                (14, true, EVEN[1]),
+                (0, false, ODD[0]),
+                (14, false, ODD[1]),
+            ];
+            for (base, even, want) in cases {
+                let got = mask(std::hint::black_box(base), std::hint::black_box(even));
+                assert_eq!(got, want, "base={base} even={even}");
+                for (u, &lane) in got.iter().enumerate() {
+                    let pixel = (base + u) / 3;
+                    assert_eq!(lane != 0x80, (pixel % 2 == 0) == even);
+                }
+            }
+        }
+    }
 }
