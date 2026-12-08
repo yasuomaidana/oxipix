@@ -132,6 +132,9 @@ fn wave_two(c: &mut Criterion, rgb: &RgbImage, grey: &GrayImage) {
             })
         })
     });
+    group.bench_function("oxipix_pyr_up", |b| {
+        b.iter(|| pyramid::pyr_up(black_box(rgb)))
+    });
     group.finish();
 
     let mut group = c.benchmark_group("derivatives_gray_451x300");
