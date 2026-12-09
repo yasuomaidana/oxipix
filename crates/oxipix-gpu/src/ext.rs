@@ -4,6 +4,8 @@ use std::ops::Deref;
 
 use image::{ImageBuffer, Rgba, RgbaImage};
 
+#[cfg(feature = "imgproc")]
+use super::{GpuChannels, GpuOp};
 use super::{GpuContext, cpu};
 
 /// 3x3 Gaussian blur kernel.
@@ -101,8 +103,12 @@ impl<C: Deref<Target = [u8]>> GpuImageExt for ImageBuffer<Rgba<u8>, C> {
             .ok()
         });
         let out = on_gpu.unwrap_or_else(|| {
-            let copy = RgbaImage::from_raw(w, h, raw.to_vec()).expect("buffer matches dimensions");
-            oxipix_imgproc::undistort::undistort(&copy, k, d).into_raw()
+            let twin = super::Undistort {
+                intrinsics: *k,
+                distortion: *d,
+            };
+            twin.run_cpu(raw, w, h, GpuChannels::Rgba)
+                .expect("the picture is not empty")
         });
         RgbaImage::from_raw(w, h, out).expect("output length matches dimensions")
     }
