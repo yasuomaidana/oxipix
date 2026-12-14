@@ -38,10 +38,21 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Sync,
 {
+    for_each_band_from(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+}
+
+/// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
+/// that are cheap enough per element that the shared threshold is too high. Tests still override it.
+#[inline(always)]
+pub fn for_each_band_from<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
     #[cfg(any(test, feature = "test-hooks"))]
-    let min = FORCED_MIN.get().unwrap_or(PARALLEL_MIN_ELEMENTS);
+    let min = FORCED_MIN.get().unwrap_or(min_elements);
     #[cfg(not(any(test, feature = "test-hooks")))]
-    let min = PARALLEL_MIN_ELEMENTS;
+    let min = min_elements;
     for_each_band_with(min, out, row_len, work);
 }
 

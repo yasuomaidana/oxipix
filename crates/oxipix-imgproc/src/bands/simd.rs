@@ -1,13 +1,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::mem::MaybeUninit;
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError, TryLockError};
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::{any::Any, cell::Cell, time::Duration, time::Instant};
 
 fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
@@ -116,26 +116,24 @@ pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> 
 
 pub(super) fn run_rows<'a>(
     out: OutBuf<'a>,
-    #[cfg_attr(test, allow(unused_variables))] threshold: usize,
+    threshold: usize,
     row_len: usize,
     work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
 ) -> &'a mut [u8] {
     let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
         check_slice(band, |buf| work(first, buf));
     };
-    #[cfg(test)]
-    crate::rows::for_each_band(&mut *out.0, row_len, adapter);
-    #[cfg(not(test))]
-    crate::rows::for_each_band_with(threshold, &mut *out.0, row_len, adapter);
-    // SAFETY: `for_each_band*` executed `adapter` across all rows and verified every band's slice.
+    // The same threshold in tests and in production; tests force it through `with_min_elements`.
+    crate::rows::for_each_band_from(threshold, &mut *out.0, row_len, adapter);
+    // SAFETY: `for_each_band_from` executed `adapter` across all rows and verified every band's slice.
     unsafe { out.assume_init() }
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 #[repr(align(64))]
 struct CachePadded(AtomicUsize);
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 #[derive(Clone, Copy)]
 struct BandLayout {
     out_ptr: *mut u8,
@@ -145,10 +143,10 @@ struct BandLayout {
     count: usize,
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 type BandWork<'a> = &'a (dyn Fn(usize, *mut u8, usize) + Sync);
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 struct Job {
     active: AtomicBool,
     out_ptr: AtomicPtr<u8>,
@@ -163,7 +161,7 @@ struct Job {
     done: CachePadded,
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 impl Job {
     const fn new() -> Self {
         Self {
@@ -182,7 +180,7 @@ impl Job {
     }
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 struct Pool {
     pool_lock: Mutex<()>,
     epoch: CachePadded,
@@ -192,15 +190,15 @@ struct Pool {
     job: Job,
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 thread_local! {
     static IN_POOL: Cell<bool> = const { Cell::new(false) };
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 static POOL: OnceLock<&'static Pool> = OnceLock::new();
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn get_pool() -> &'static Pool {
     POOL.get_or_init(|| {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
@@ -222,7 +220,7 @@ fn get_pool() -> &'static Pool {
     })
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn spin_while(mut cond: impl FnMut() -> bool) {
     while cond() {
         std::hint::spin_loop();
@@ -231,7 +229,7 @@ fn spin_while(mut cond: impl FnMut() -> bool) {
 
 /// # Safety
 /// `layout.out_ptr[..layout.out_len]` must be exclusively valid for disjoint band writes.
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 unsafe fn run_inline(layout: BandLayout, work: BandWork<'_>) {
     for idx in 0..layout.count {
         let start = idx * layout.per_band_bytes;
@@ -241,7 +239,7 @@ unsafe fn run_inline(layout: BandLayout, work: BandWork<'_>) {
     }
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 impl Pool {
     /// # Safety
     /// `layout.out_ptr[..layout.out_len]` and `work` must stay valid until every thread in
@@ -413,7 +411,7 @@ impl Pool {
     }
 }
 
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 pub(super) fn apply_bands<'a>(
     mut out: OutBuf<'a>,
     row_len: usize,

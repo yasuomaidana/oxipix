@@ -13,9 +13,9 @@ repository = "https://github.com/yasuomaidana/oxipix"
 
 [workspace.dependencies]
 oxipix-core = { path = "crates/oxipix-core", version = "0.1.0" }
-oxipix-imgproc = { path = "crates/oxipix-imgproc", version = "0.1.0" }
+oxipix-imgproc = { path = "crates/oxipix-imgproc", version = "0.1.0", default-features = false }
 oxipix-gpu = { path = "crates/oxipix-gpu", version = "0.1.0" }
-oxipix-mosaic = { path = "crates/oxipix-mosaic", version = "0.1.0" }
+oxipix-mosaic = { path = "crates/oxipix-mosaic", version = "0.1.0", default-features = false }
 oxipix-vectorize = { path = "crates/oxipix-vectorize", version = "0.1.0" }
 image = { version = "0.25", default-features = false }
 thiserror = "2.0.21"
@@ -57,7 +57,7 @@ oxipix-vectorize = { workspace = true, optional = true }
 image.workspace = true
 
 [features]
-default = ["mosaic", "vectorize", "imgproc"]
+default = ["mosaic", "vectorize", "imgproc", "apple-pool"]
 # wgpu compute acceleration (opt-in; every operation has a CPU fallback)
 gpu = ["dep:oxipix-gpu", "oxipix-mosaic?/gpu"]
 # 2D registration, strip overlap detection, perspective unwarp and stitching
@@ -68,6 +68,9 @@ vectorize = ["dep:oxipix-vectorize"]
 imgproc = ["dep:oxipix-imgproc", "oxipix-gpu?/imgproc"]
 # Run the imgproc kernels on the rayon pool when the picture is large enough (off by default)
 parallel = ["imgproc", "oxipix-imgproc/parallel", "oxipix-mosaic?/parallel"]
+# Apple-only spinning-then-parking worker pool for `parallel` (on by default; only effective on Apple targets).
+# Turn it off with `default-features = false` to drop the pool and its `unsafe` code (ADR-0006).
+apple-pool = ["imgproc", "oxipix-imgproc/apple-pool", "oxipix-mosaic?/apple-pool"]
 
 [dev-dependencies]
 rayon.workspace = true
