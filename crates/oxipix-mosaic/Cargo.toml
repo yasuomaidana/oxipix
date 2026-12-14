@@ -1,8 +1,8 @@
 [package]
 name = "oxipix-mosaic"
-description = "2D registration, perspective unwarping and mosaic stitching on `image` buffers"
+description = "Image registration, perspective unwarping and mosaic and panorama stitching on `image` buffers"
 documentation = "https://docs.rs/oxipix-mosaic"
-keywords = ["image", "stitching", "document-scanning"]
+keywords = ["image", "stitching", "panorama", "computer-vision", "document-scanning"]
 categories = ["multimedia::images", "computer-vision"]
 version.workspace = true
 edition.workspace = true

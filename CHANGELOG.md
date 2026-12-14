@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The READMEs and crate descriptions describe the workspace as OpenCV-style kernels, with the full inventory and the
+  measured comparison with OpenCV, losses included (OXI-141).
 - **oxipix is now a workspace** (OXI-116): the code lives in `oxipix-core`, `oxipix-imgproc`, `oxipix-gpu`,
   `oxipix-mosaic` and `oxipix-vectorize`, released in lockstep, and `oxipix` re-exports them. Module paths
   (`oxipix::mosaic`, `oxipix::imgproc::...`) and feature names are unchanged.

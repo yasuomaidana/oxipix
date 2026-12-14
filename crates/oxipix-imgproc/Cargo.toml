@@ -1,8 +1,8 @@
 [package]
 name = "oxipix-imgproc"
-description = "OpenCV-style image processing kernels on 8-bit `image` buffers"
+description = "Pure-Rust OpenCV-style image processing kernels on 8-bit `image` buffers"
 documentation = "https://docs.rs/oxipix-imgproc"
-keywords = ["image", "computer-vision", "filter", "morphology"]
+keywords = ["image", "computer-vision", "opencv", "imgproc", "image-processing"]
 categories = ["multimedia::images", "computer-vision"]
 version.workspace = true
 edition.workspace = true

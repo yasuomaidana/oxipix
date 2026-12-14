@@ -6,7 +6,9 @@ use image::{ImageBuffer, Rgba, RgbaImage};
 
 use super::{GpuContext, cpu};
 
-const GAUSSIAN_3X3: [f32; 9] = [
+/// 3x3 Gaussian blur kernel.
+#[doc(hidden)]
+pub const GAUSSIAN_3X3: [f32; 9] = [
     1.0 / 16.0,
     2.0 / 16.0,
     1.0 / 16.0,
