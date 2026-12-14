@@ -11,10 +11,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - Resident images (OXI-113): `GpuImage` with `GpuContext::upload` and `create_image`, `download` and
   `download_async`, for `Luma<u8>` (four pixels per `u32`, rows padded to a word) and `Rgba<u8>`.
 - `GpuContext::new_async`; `new` now blocks on it.
+- Chains (OXI-114): `GpuContext::chain` returns a `GpuChain` that runs `GpuOp`s on a `GpuImage` in one submission,
+  with `run` and `run_keep_all`. Operations: `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort`, each
+  with a CPU twin (`GpuOp::run_cpu`).
+- `GpuError::ForeignImage` and `GpuError::UnsupportedChannels`.
 - A per-context buffer pool keyed by size and usage, with `GpuContext::pool_stats` and `clear_pool`.
 
 ### Changed
 
+- **Breaking:** the hidden experimental `GpuContext::chain(rgba, width, height, ops)` and `ChainOp` are gone. Upload
+  the picture, build `ctx.chain().then(...)`, `run` it and `download` the result.
+- **Breaking:** `GpuError` has two new variants, so an exhaustive `match` needs new arms.
 - The crate builds for `wasm32`: there `GpuContext::global` returns `None` (so `GpuImageExt` uses the CPU),
   `new` and `GpuImage::download` do not exist, and the slice-based round-trip methods return an error.
 

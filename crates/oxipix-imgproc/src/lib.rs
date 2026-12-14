@@ -8,6 +8,7 @@
 //! kernel is reachable as `oxipix::imgproc::<name>` through the `oxipix` facade, or `oxipix_imgproc::<name>`.
 
 #![deny(missing_docs)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 // Compiles the examples of the README as doctests.
 #[cfg(doctest)]
@@ -18,6 +19,7 @@ struct ReadmeDoctests;
 #[path = "generated/median_networks.rs"]
 mod median_networks;
 
+mod bands;
 pub(crate) mod fft;
 pub(crate) use oxipix_core::rows;
 #[cfg(test)]
