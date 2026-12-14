@@ -8,7 +8,7 @@
 
 This module makes oxipix usable for photographs of real documents taken on a phone: decoding JPEG and PNG camera output, finding and flattening the document, enhancing faded thermal paper, and reading tilted QR codes.
 
-Requested by: Kakebo receipt capture, through docula (Plane `KAKEBODM`).
+Requested by: a downstream receipt-capture consumer, through docula.
 
 ## 2. Assessment of the Current Implementation
 
@@ -33,7 +33,7 @@ Requested by: Kakebo receipt capture, through docula (Plane `KAKEBODM`).
 
 ### OXI-1501: Real JPEG (baseline + progressive) and PNG decoding with EXIF orientation — federated per 00_TECHNICAL_ASSESSMENT §2.4
 
-`oxipix-compat-image` decoding returns errors such as "JPEG baseline parser reached EOF" and "PNG stream incomplete" (`compat-image/src/lib.rs:797-815`). `jpeg.rs` has no decoder, so no phone photo can be loaded, and that blocks every receipt flow downstream (docula M11, Kakebo).
+`oxipix-compat-image` decoding returns errors such as "JPEG baseline parser reached EOF" and "PNG stream incomplete" (`compat-image/src/lib.rs:797-815`). `jpeg.rs` has no decoder, so no phone photo can be loaded, and that blocks every receipt flow downstream (docula M11 and other consumers).
 
 **Request:**
 - Implement the federation the assessment already plans: PNG and WebP decoding through the pure-Rust `oximedia-codec`, plus an in-house baseline and progressive JPEG decoder alongside the existing patent-clean encoder.
@@ -42,7 +42,7 @@ Requested by: Kakebo receipt capture, through docula (Plane `KAKEBODM`).
 
 **Acceptance criteria:** decode a corpus of real iOS and Android photos, pixel-matching a reference decoder within tolerance.
 
-*Unblocks Kakebo KAK-406.*
+*Unblocks a downstream ticket.*
 
 ### OXI-1502: Document/receipt quad detection + homography estimation + bilinear warp
 
@@ -55,7 +55,7 @@ Requested by: Kakebo receipt capture, through docula (Plane `KAKEBODM`).
 
 **Acceptance criteria:** corners found to within 2% of the image diagonal on a fixture set of receipts photographed on tables.
 
-*Unblocks Kakebo KAK-406.*
+*Unblocks a downstream ticket.*
 
 ### OXI-1503: Thermal-receipt enhancement: CLAHE, illumination/shadow removal, denoise, sharpen
 
@@ -70,7 +70,7 @@ Thermal receipts fade and get photographed under uneven light.
 
 **Acceptance criteria:** measurable OCR improvement on faded fixtures, using docula DOC-1202.
 
-*Unblocks Kakebo KAK-406.*
+*Unblocks a downstream ticket.*
 
 ### OXI-1504: Robust QR finder-pattern detection under rotation & perspective (CFDI QR)
 
@@ -85,25 +85,25 @@ The decoder takes the bounding box of dark pixels and assumes the QR code is axi
 
 **Acceptance criteria:** decode the SAT CFDI verification QR from receipt photos at 30° tilt and with blur.
 
-*Unblocks Kakebo KAK-404.*
+*Unblocks a downstream ticket.*
 
 ### OXI-1505: Make `gpu` (wgpu) a non-default feature; document mobile/wasm build
 
-Default features pull in wgpu 30 and pollster. Kakebo's mobile and wasm profiles need a CPU-only default.
+Default features pull in wgpu 30 and pollster. A downstream consumer's mobile and wasm profiles need a CPU-only default.
 
 **Acceptance criteria:**
 - `cargo build --no-default-features` works.
 - CI builds iOS, Android and `wasm32` without `gpu`.
 
-*Unblocks Kakebo KAK-403.*
+*Unblocks a downstream ticket.*
 
 ### OXI-1506: Reconcile DEV_STATUS with code (codec claims, Hough/contours, 569-test parity)
 
 DEV_STATUS reports 15 codecs and 569/569 `image` test parity, but the code has no JPEG or PNG decode, and Hough and contour tracing are absent from `cv.rs`.
 
-**Request:** reopen or annotate the affected tickets so that downstream planning (docula M11, Kakebo) can rely on the status report.
+**Request:** reopen or annotate the affected tickets so that downstream planning (docula M11 and other consumers) can rely on the status report.
 
-*Unblocks Kakebo KAK-007.*
+*Unblocks a downstream ticket.*
 
 ## 5. Cross-Cutting Constraints
 
