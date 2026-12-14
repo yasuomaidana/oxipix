@@ -34,7 +34,7 @@ All notable changes to this project are documented here. The format follows
 
 - `imgproc::features::fast`: `cv::FAST` (`TYPE_9_16`) exactly, threaded with `parallel` (OXI-132). **Behaviour
   changes:** `Corner::score` is now OpenCV's response and `suppress_non_max` removes equal neighbours, so
-  `fast9` + `strongest` (and `stitch_panorama`) can pick other corners. `brief` is faster, with the same output.
+  `fast9` + `strongest` (and `stitch_panorama`) can pick other corners. `brief` is faster, with the same output. The FAST timings (at most 1.03x of OpenCV 5.1.0 in every measured cell) are indicative only: they were taken under load, and the ADR-0006 gate is still undecided.
 - `mosaic::stitch_panorama`: FAST/BRIEF features, mutual matching, RANSAC homographies and a feathered blend of
   overlapping frames.
 - `imgproc::phase::phase_correlate`: translation between two pictures by phase correlation (Hann window, zero-padding

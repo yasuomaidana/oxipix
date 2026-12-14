@@ -16,6 +16,7 @@ use imageproc::morphology::{
     Mask, grayscale_close, grayscale_dilate, grayscale_erode, grayscale_open,
 };
 use imageproc::template_matching::{MatchTemplateMethod, match_template};
+use oxipix::imgproc::features::{Pair, brief, fast};
 use oxipix::imgproc::{
     bilateral, blur, canny, clahe, contours, equalize, filter2d, gradient, median, morph, pyramid,
     sharpen, template,
@@ -348,8 +349,6 @@ fn undistort_bench(c: &mut Criterion) {
         group.finish();
     }
 }
-
-use oxipix::imgproc::features::{Pair, brief, fast};
 
 /// `fast` (threshold 20) with and without non-max suppression and `brief` at 500 points; the OpenCV timings
 /// (`cv::FAST`) come from the pull request.
