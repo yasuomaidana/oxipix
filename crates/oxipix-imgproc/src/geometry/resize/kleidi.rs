@@ -190,7 +190,6 @@ fn copy_single_row<'a>(
 
 /// Produces one output row `row` from `(r0, r1, w)` using the two-row cache `(s0, s1)`.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn step_row<'a>(
     source: Picture,
     stride: usize,

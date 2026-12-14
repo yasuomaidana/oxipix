@@ -68,7 +68,6 @@ pub(crate) fn copy_from_slice<'a>(mut out: OutBuf<'a>, src: &[u8]) -> &'a mut [u
 }
 
 /// Applies every block of `plan` to the source row `row`, writing `out` (a row of the resized picture).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn gather_row(row: &[u8], plan: &Plan, out: &mut [u8]) {
     assert!(row.len() >= plan.src_len && out.len() >= plan.dst_len);
     arch::gather_row(row, plan, out);
