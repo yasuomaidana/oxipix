@@ -27,7 +27,8 @@ fn effective(threshold: usize) -> usize {
 /// Calls `work(first_row, band)` on bands of whole rows of `out`, one band per thread below [`FINE_FROM`]
 /// elements and four per thread above.
 ///
-/// On Apple targets with `parallel`, bands run on a spinning-then-parking worker pool using ~64K-byte stripes.
+/// On Apple targets with `parallel` and `apple-pool` (on by default), bands run on a spinning-then-parking worker
+/// pool using ~32K-byte stripes. Without `apple-pool`, or elsewhere, they take the portable path of [`crate::rows`].
 #[inline(always)]
 pub(crate) fn for_each_band<'a, F>(
     threshold: usize,
@@ -39,7 +40,12 @@ where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     let threshold = effective(threshold);
-    #[cfg(all(target_vendor = "apple", feature = "parallel", not(test)))]
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
     if row_len > 0 && out.len() >= threshold {
         return dispatch_bands(out, row_len, work);
     }
@@ -62,16 +68,16 @@ fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
     }
 }
 
-/// Rows per stripe for ~64K-byte work-stealing chunks (at most 128 stripes).
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+/// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn stripe_rows(len: usize, row_len: usize) -> usize {
     (len / row_len)
-        .div_ceil((len / (1 << 16)).clamp(1, 128))
+        .div_ceil((len / (1 << 15)).clamp(1, 128))
         .max(1)
 }
 
 /// Runs the bands of `out` on the Apple spinning-then-parking pool.
-#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn dispatch_bands<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
@@ -83,13 +89,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     use std::sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     };
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -97,6 +103,36 @@ mod tests {
         assert_eq!(rows_per_band(1000, 100, 4), 25);
         assert_eq!(rows_per_band(1000, 3, 4), 1);
         assert_eq!(rows_per_band(FINE_FROM, 4096, 4), 1);
+    }
+
+    /// Counts the bands `for_each_band` hands out for `len` bytes of 64-byte rows at the given threshold. Runs the
+    /// portable path in every configuration, because the Apple pool is bypassed in tests.
+    fn bands_for(threshold: usize, len: usize) -> usize {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let out = filled(len, |buf| {
+            for_each_band(threshold, buf, 64, |first, band| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                band.write_rows(64, |k, row| {
+                    let v = ((first + k) % 251) as u8 + 1;
+                    row.fill_chunks::<1>(|_, d| d[0] = v)
+                })
+            })
+        });
+        let expected: Vec<u8> = (0..len / 64)
+            .flat_map(|r| [(r % 251) as u8 + 1; 64])
+            .collect();
+        assert_eq!(out, expected);
+        calls.into_inner()
+    }
+
+    #[test]
+    fn fallback_path_fills_every_row_and_honours_the_production_threshold() {
+        // Below the effective threshold: one band, whatever the features.
+        assert_eq!(bands_for(usize::MAX, 1 << 19), 1);
+        // At or above it: the same threshold that production uses splits the work when `parallel` is on.
+        let bands = bands_for(1 << 10, 1 << 19);
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!(bands > 1, cfg!(feature = "parallel") && threads > 1);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -113,7 +149,7 @@ mod tests {
     }
 
     /// Fills every row of the band with a value that depends on the number of the row.
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     fn stamp<const N: usize>(first: usize, band: OutBuf<'_>) -> &mut [u8] {
         band.write_rows(N, |k, row| {
             let v = ((first + k) % 251) as u8 + 1;
@@ -122,13 +158,13 @@ mod tests {
     }
 
     /// What [`stamp`] leaves in `rows` rows of `N` bytes.
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     fn stamped<const N: usize>(rows: usize) -> Vec<u8> {
         (0..rows).flat_map(|r| [(r % 251) as u8 + 1; N]).collect()
     }
 
     /// Dispatches `256 * 1024` bytes while recording whether a worker thread ran any band.
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     fn run_parallel_stamp_checked() {
         let caller = std::thread::current().id();
         let worker_ran = AtomicBool::new(false);
@@ -155,14 +191,14 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     #[test]
     fn pool_claims_every_band_once() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         run_parallel_stamp_checked();
     }
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     fn panic_in_second_band() {
         let _ = filled(256 * 1024, |buf| {
             dispatch_bands(buf, 64, |first, band| {
@@ -172,7 +208,7 @@ mod tests {
         });
     }
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     #[test]
     #[should_panic(expected = "band failed")]
     fn a_panic_in_a_dispatched_band_reaches_the_caller() {
@@ -180,7 +216,7 @@ mod tests {
         panic_in_second_band();
     }
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     #[test]
     fn pool_recovers_after_panic_and_keeps_using_workers() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
@@ -189,7 +225,7 @@ mod tests {
         run_parallel_stamp_checked();
     }
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     #[test]
     fn nested_and_single_band_calls_run_inline() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
@@ -206,7 +242,7 @@ mod tests {
         assert_eq!(outer, stamped::<64>(4096));
     }
 
-    #[cfg(all(feature = "parallel", target_vendor = "apple"))]
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     #[test]
     fn contended_caller_runs_inline_and_workers_wake_after_parking() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);

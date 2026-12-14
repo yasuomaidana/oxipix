@@ -23,10 +23,13 @@ oxipix-gpu = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [features]
+default = ["apple-pool"]
 # Warp on the GPU in `unwarp_quad_rgba`
 gpu = ["dep:oxipix-gpu"]
 # Run the heavy loops on the rayon pool
 parallel = ["oxipix-imgproc/parallel"]
+# Apple-only worker pool of oxipix-imgproc, used with `parallel`
+apple-pool = ["oxipix-imgproc/apple-pool"]
 
 [dev-dependencies]
 oxipix-core = { workspace = true, features = ["test-hooks"] }

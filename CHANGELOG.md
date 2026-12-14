@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `apple-pool` feature (on by default, effective only on Apple targets with `parallel`): the spinning-then-parking worker
+  pool is now optional. With `default-features = false` the pool, its `unsafe` code and `Box::leak` are not compiled and
+  bands use the portable path (ADR-0006 unsafe containment) (OXI-130).
+
 ### Changed
 
 - The READMEs and crate descriptions describe the workspace as OpenCV-style kernels, with the full inventory and the
@@ -13,7 +19,9 @@ All notable changes to this project are documented here. The format follows
 - **`imgproc::pyramid::pyr_down` results change at the borders** (OXI-130): pixels outside the picture are now mirrored
   without repeating the edge (`BORDER_REFLECT_101`) instead of replicated, so the output is bit-exact with
   `cv::pyrDown` with its default arguments (checked against OpenCV 5.1.0). Output pixels away from the border are
-  unchanged. It is also faster, with a NEON horizontal pass on aarch64.
+  unchanged. It is also faster, with a NEON horizontal pass on aarch64. On Apple Silicon the work-stealing pool now cuts
+  the output into ~32 KB stripes; in the OpenCV 5.1.0 gate run (indicative, load above 10) every channel count and
+  size is at most 1.05 of OpenCV's time, one thread and all threads.
 - **oxipix is now a workspace** (OXI-116): the code lives in `oxipix-core`, `oxipix-imgproc`, `oxipix-gpu`,
   `oxipix-mosaic` and `oxipix-vectorize`, released in lockstep, and `oxipix` re-exports them. Module paths
   (`oxipix::mosaic`, `oxipix::imgproc::...`) and feature names are unchanged.
@@ -36,6 +44,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `imgproc::features::fast`: `cv::FAST` (`TYPE_9_16`) exactly, threaded with `parallel` (OXI-132). **Behaviour
+  changes:** `Corner::score` is now OpenCV's response and `suppress_non_max` removes equal neighbours, so
+  `fast9` + `strongest` (and `stitch_panorama`) can pick other corners. `brief` is faster, with the same output. The FAST timings (at most 1.03x of OpenCV 5.1.0 in every measured cell) are indicative only: they were taken under load, and the ADR-0006 gate is still undecided.
+- Chainable GPU operations (OXI-114): `gpu::GpuChain` on resident `gpu::GpuImage`s, with CPU twins. The hidden
+  `GpuContext::chain`/`ChainOp` experiment is replaced; `GpuError` gains two variants. See the `oxipix-gpu` changelog.
 - `imgproc::pyramid::pyr_up` and `pyr_up_into` (OXI-142): bit-exact with `cv::pyrUp` and its default arguments (checked
   against OpenCV 5.1.0), for 1 to 4 channels, multithreaded with `parallel`.
   Explicit SIMD is AVX2 only: there is no NEON kernel, so aarch64 uses autovectorised scalar code and the speed

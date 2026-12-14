@@ -70,6 +70,8 @@ or `#[inline]` where they sit in a per-pixel loop.
 - **The CPU module is the specification.** `gpu::cpu::convolve3x3` and `gpu::cpu::warp_perspective` define the
   semantics the WGSL kernels must match: truncating quantisation, clamp-to-edge convolution, white for samples outside
   the source. `gpu` unit tests compare the two.
+- **Chains.** `GpuContext::chain` records several `GpuOp`s on a resident `GpuImage` into one submission. Each
+  operation declares its output size and layout, supplies one compute pass and has a CPU twin (`GpuOp::run_cpu`).
 - **Transfer cost is real.** Every call uploads the image and reads the result back. Small images are faster on the
   CPU; see [benchmark methodology](04_BENCHMARK_METHODOLOGY.md).
 
@@ -81,6 +83,7 @@ or `#[inline]` where they sit in a per-pixel loop.
 | Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). |
 | Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../crates/oxipix-imgproc/src/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
 | Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |
+| Features | `features::fast`, `fast9`, `suppress_non_max`, `strongest`, `brief` | `fast` reproduces `cv::FAST` (`TYPE_9_16`) exactly (corners, scores, order); `suppress_non_max` keeps a corner only if strictly above all 8 neighbours. Timings vs OpenCV are indicative (measured under load); the ADR-0006 gate is undecided. |
 | Stitch | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | Pairwise cross-fade and the multi-frame distance-to-edge feather are oxipix's own. `stitch_panorama` matches FAST/BRIEF features, fits RANSAC homographies and blends the warped frames. |
 
 ## 4. The vectorize module
