@@ -10,13 +10,8 @@ use image::{ImageBuffer, Luma, LumaA, Rgb, Rgba};
 use oxipix_imgproc::geometry::resize::{ResizeCompat, resize};
 use std::fs;
 
-fn mix32(mut z: u32) -> u32 {
-    z ^= z >> 16;
-    z = z.wrapping_mul(0x7feb_352d);
-    z ^= z >> 15;
-    z = z.wrapping_mul(0x846c_a68b);
-    z ^ (z >> 16)
-}
+mod common;
+use common::mix32;
 
 /// The byte at element index `i` is `mix32(seed + i * G) >> 24`.
 fn noise(w: usize, h: usize, cn: usize, seed: u32) -> Vec<u8> {
