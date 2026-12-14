@@ -6,3 +6,9 @@
 skills/system/
 .dendrite/
 .DS_Store
+
+# private synapse/peer names and the denylist that guards them
+/AGENTS.local.md
+/CLAUDE.local.md
+/.private-refs
+.claude/
