@@ -70,6 +70,8 @@ or `#[inline]` where they sit in a per-pixel loop.
 - **The CPU module is the specification.** `gpu::cpu::convolve3x3` and `gpu::cpu::warp_perspective` define the
   semantics the WGSL kernels must match: truncating quantisation, clamp-to-edge convolution, white for samples outside
   the source. `gpu` unit tests compare the two.
+- **Chains.** `GpuContext::chain` records several `GpuOp`s on a resident `GpuImage` into one submission. Each
+  operation declares its output size and layout, supplies one compute pass and has a CPU twin (`GpuOp::run_cpu`).
 - **Transfer cost is real.** Every call uploads the image and reads the result back. Small images are faster on the
   CPU; see [benchmark methodology](04_BENCHMARK_METHODOLOGY.md).
 

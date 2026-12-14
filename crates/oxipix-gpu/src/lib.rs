@@ -4,7 +4,9 @@
 //! the shared [`GpuContext`] when an adapter exists and otherwise on the CPU reference in
 //! [`cpu`], so callers never need to branch.
 //!
-//! [`GpuImage`] is the resident form: it keeps a picture in a GPU buffer between operations. On `wasm32`,
+//! [`GpuImage`] is the resident form: it keeps a picture in a GPU buffer between operations, and
+//! [`GpuContext::chain`] runs several [`GpuOp`]s on it in one submission. Each operation has a CPU twin,
+//! [`GpuOp::run_cpu`]. On `wasm32`,
 //! create the context with [`GpuContext::new_async`] and read back with [`GpuImage::download_async`];
 //! [`GpuImageExt`] runs on the CPU there.
 
@@ -17,19 +19,23 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+mod chain;
 mod context;
 pub mod cpu;
 mod ext;
+mod op;
 mod pool;
 mod resident;
 mod run;
 pub mod shaders;
 
-#[doc(hidden)]
-pub use context::ChainOp;
+pub use chain::GpuChain;
 pub use context::{GpuContext, GpuError};
 #[doc(hidden)]
 pub use ext::GAUSSIAN_3X3;
 pub use ext::GpuImageExt;
+#[cfg(feature = "imgproc")]
+pub use op::Undistort;
+pub use op::{Convolve3x3, GpuOp, WarpPerspective};
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};

@@ -32,6 +32,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Chainable GPU operations (OXI-114): `gpu::GpuChain` on resident `gpu::GpuImage`s, with CPU twins. The hidden
+  `GpuContext::chain`/`ChainOp` experiment is replaced; `GpuError` gains two variants. See the `oxipix-gpu` changelog.
 - `mosaic::stitch_panorama`: FAST/BRIEF features, mutual matching, RANSAC homographies and a feathered blend of
   overlapping frames.
 - `imgproc::phase::phase_correlate`: translation between two pictures by phase correlation (Hann window, zero-padding
