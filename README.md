@@ -109,7 +109,7 @@ rounding, parameters or types. A dash means there is no direct counterpart. Imag
 
 | oxipix | OpenCV |
 |---|---|
-| `fast9`, `suppress_non_max` | `cv::FAST` |
+| `fast` (`fast9` + `suppress_non_max` in one pass) | `cv::FAST` (`TYPE_9_16`, same corners, scores and order) |
 | `strongest` | `cv::KeyPointsFilter::retainBest` |
 | `brief` (you supply the test pattern) | `BriefDescriptorExtractor` (contrib) |
 | `hamming`, `match_nearest` | `cv::BFMatcher` with `NORM_HAMMING` |
@@ -136,6 +136,8 @@ rounding, parameters or types. A dash means there is no direct counterpart. Imag
 | `GpuImageExt::gpu_warp_perspective` | bilinear perspective warp, white outside the source |
 | `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
 | `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
+| `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` on a resident `GpuImage` | several operations in one submission |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` (with `imgproc`) | the chainable operations and their CPU twins |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
 
@@ -289,8 +291,8 @@ Runnable programs are in [`examples/`](https://github.com/yasuomaidana/oxipix/tr
 ORB row is excluded, `find_contours` was not measured), oxipix is within 1.05x of OpenCV or faster on **7 on one
 thread** and **6 on all threads**; it is slower on 19 and 20. In the size sweep it is within 1.05x or faster in 5 of 24
 cells on one thread and 2 of 24 on all threads. Some of these rows are `not checked`. The largest gaps are the median
-filter (7x to 14x on one or all threads, 27x on the small photograph), FAST corners (4.8x), the distance transform
-(4x), bilateral filtering, erosion and, on all threads, the unthreaded `convert_scale` (5.3x).
+filter (7x to 14x on one or all threads, 27x on the small photograph), the distance transform
+(4x), bilateral filtering, erosion, `pyrDown` and, on all threads, the unthreaded `convert_scale` (5.3x).
 
 Times are median wall-clock milliseconds, without image decoding. `ratio` is oxipix time divided by OpenCV time:
 below 1 oxipix is faster, above 1 it is slower. **One thread** is oxipix in a one-thread rayon pool against
@@ -311,7 +313,7 @@ no fingerprint for that result (a float map, a list, a number, or an `Option` wr
 | `arith::convert_scale` / `convertTo` | 600x400 RGB | 0.137 | 0.064 | 2.14 | 0.137 | 0.026 | 5.27 | match |
 | `quality::psnr` / PSNR | 868x600 grey | 0.022 | 0.146 | 0.15 | 0.022 | 0.089 | 0.25 | not checked (a, b) |
 | `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.763 | 3.097 | 1.86 | 5.557 | 3.038 | 1.83 | not checked (a, b) |
-| `features::fast9` + non-max / `FAST` | 868x600 grey | 2.691 | 0.564 | 4.77 | 2.724 | 0.565 | 4.82 | match (c) |
+| `features::fast` / `FAST` | 868x600 grey | - | - | <= 1.03 | - | - | <= 1.03 | match (c); indicative, measured under load, not yet on an idle machine (OXI-132) |
 | FAST + `features::strongest` / `ORB` | 868x600 grey | 2.489 | 6.597 | 0.38 | 2.477 | 6.555 | 0.38 | different work (d) |
 | FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 7.433 | 2.369 | 3.14 | 7.189 | 2.308 | 3.11 | match (e) |
 | `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.884 | 0.586 | 1.51 | 0.277 | 0.152 | 1.82 | match |
@@ -401,8 +403,8 @@ including upload and readback. It compares oxipix with itself, not with OpenCV.
 | 4 | 1.33 / 1.14 | 8.79 / 7.37 | 31.88 / 21.09 |
 | 16 | 5.74 / 2.50 | 34.86 / 12.96 | 138.40 / 52.03 |
 
-For one operation the threaded CPU kernel wins; the GPU pays off for long chains. The chain API used here
-(`GpuContext::chain`) is hidden and experimental: each `GpuImageExt` call uploads and reads back on its own, and calling
+For one operation the threaded CPU kernel wins; the GPU pays off for long chains. These figures were taken with the
+experimental predecessor of `GpuChain` and have not been measured again: each `GpuImageExt` call uploads and reads back on its own, and calling
 the GPU once per operation never beat the threads. The warp figures of that study predate the current CPU warp kernel
 and are not repeated here. Details:
 [`07_GPU_CHAINS.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/07_GPU_CHAINS.md).

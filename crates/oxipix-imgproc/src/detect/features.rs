@@ -1,14 +1,16 @@
 //! FAST-9 corners, BRIEF descriptors and Hamming matching.
 //!
-//! FAST rejects most pixels with a test on the four compass pixels of the 16-pixel ring, then finds a run of
-//! nine bright (or dark) pixels around the circle with a bit mask, so arcs that wrap from index 15 back to 0
-//! count. Corners are thinned with 3x3 non-max suppression. BRIEF compares 5x5 box means at fixed pairs of
-//! points inside a 31x31 patch, read from an integral image, and packs the 256 results into four words.
+//! [`fast`] returns what OpenCV's `cv::FAST` (`TYPE_9_16`) returns: the same corners, responses and order, with
+//! or without non-max suppression. A pixel is a corner when nine contiguous pixels of the 16-pixel ring (the
+//! arc may wrap from index 15 back to 0) are all brighter than it by more than the threshold, or all darker.
+//! BRIEF compares 5x5 box means at fixed pairs of points inside a 31x31 patch, read from an integral image,
+//! and packs the 256 results into four words.
 
+use super::fast as kernel;
 use image::GrayImage;
 
 /// The 16 ring offsets `(dx, dy)` of radius 3, clockwise from the bottom.
-const RING: [(isize, isize); 16] = [
+pub(super) const RING: [(isize, isize); 16] = [
     (0, 3),
     (1, 3),
     (2, 2),
@@ -30,100 +32,61 @@ const RING: [(isize, isize); 16] = [
 /// Keypoints must be this many pixels inside the picture for the 31x31 patch to fit.
 pub const MARGIN: u32 = 17;
 
-/// A detected corner and its strength (sum of the ring differences above the threshold).
+/// A detected corner and its strength.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Corner {
     /// Column.
     pub x: u32,
     /// Row.
     pub y: u32,
-    /// Corner strength.
+    /// OpenCV's FAST response: the largest threshold at which the pixel is still a corner.
     pub score: u32,
 }
 
-/// `true` when `mask` (16 bits, circular) has nine consecutive set bits.
-fn has_run(mask: u32) -> bool {
-    let doubled = mask | (mask << 16);
-    (1..9).fold(doubled, |run, shift| run & (doubled >> shift)) & 0xFFFF != 0
-}
-
-/// Corner score of the pixel at index `i`, or 0 when it is not a FAST-9 corner.
-fn corner_score(data: &[u8], i: usize, offsets: &[isize; 16], threshold: i32) -> u32 {
-    let centre = i32::from(data[i]);
-    let ring: [i32; 16] =
-        std::array::from_fn(|k| i32::from(data[i.wrapping_add_signed(offsets[k])]));
-    let bright = [0, 4, 8, 12]
-        .iter()
-        .filter(|&&k| ring[k] > centre + threshold)
-        .count();
-    let dark = [0, 4, 8, 12]
-        .iter()
-        .filter(|&&k| ring[k] < centre - threshold)
-        .count();
-    if bright < 2 && dark < 2 {
-        return 0;
-    }
-    let (mut bright_mask, mut dark_mask) = (0u32, 0u32);
-    for (k, v) in ring.iter().enumerate() {
-        bright_mask |= u32::from(*v > centre + threshold) << k;
-        dark_mask |= u32::from(*v < centre - threshold) << k;
-    }
-    let sum = |mask: u32| {
-        ring.iter()
-            .enumerate()
-            .filter(|(k, _)| mask >> k & 1 == 1)
-            .map(|(_, v)| (v - centre).unsigned_abs() - threshold as u32)
-            .sum::<u32>()
-    };
-    match (has_run(bright_mask), has_run(dark_mask)) {
-        (true, _) => sum(bright_mask),
-        (_, true) => sum(dark_mask),
-        _ => 0,
-    }
-}
-
-/// FAST-9 corners with a ring difference above `threshold`, before non-max suppression.
+/// `cv::FAST(image, threshold, nonmaxSuppression, TYPE_9_16)`: corners in raster order.
+///
+/// With `non_max_suppression` a corner is kept when its score is strictly above the scores of all eight
+/// neighbours (equal neighbours remove each other) and `score` is the response. Without it every corner is
+/// returned with `score` 0, as OpenCV does; use [`fast9`] when the scores of all corners are wanted. Pictures
+/// narrower or lower than 7 pixels have no corners.
 #[must_use]
-pub fn fast9(image: &GrayImage, threshold: u8) -> Vec<Corner> {
-    let (w, h) = (image.width() as usize, image.height() as usize);
-    let offsets: [isize; 16] = std::array::from_fn(|k| RING[k].0 + RING[k].1 * w as isize);
-    let mut corners = Vec::new();
-    for y in 3..h.saturating_sub(3) {
-        for x in 3..w.saturating_sub(3) {
-            let score = corner_score(image.as_raw(), y * w + x, &offsets, i32::from(threshold));
-            if score > 0 {
-                corners.push(Corner {
-                    x: x as u32,
-                    y: y as u32,
-                    score,
-                });
-            }
-        }
+pub fn fast(image: &GrayImage, threshold: u8, non_max_suppression: bool) -> Vec<Corner> {
+    let size = (image.width() as usize, image.height() as usize);
+    let mut corners = kernel::detect(image.as_raw(), size, threshold, non_max_suppression);
+    if !non_max_suppression {
+        corners.iter_mut().for_each(|c| c.score = 0);
     }
     corners
 }
 
-/// Keeps the corners that beat all eight neighbours (equal scores resolved by position).
+/// Every FAST-9 corner with its score, in raster order, before non-max suppression.
+#[must_use]
+pub fn fast9(image: &GrayImage, threshold: u8) -> Vec<Corner> {
+    let size = (image.width() as usize, image.height() as usize);
+    kernel::detect(image.as_raw(), size, threshold, false)
+}
+
+/// Keeps the corners whose score is strictly above the scores of all eight neighbours; places without a corner
+/// count as 0. `suppress_non_max(&fast9(image, t), w, h)` equals `fast(image, t, true)`, which is faster.
 #[must_use]
 pub fn suppress_non_max(corners: &[Corner], width: u32, height: u32) -> Vec<Corner> {
     let mut plane = vec![0u32; width as usize * height as usize];
     corners
         .iter()
         .for_each(|c| plane[(c.y * width + c.x) as usize] = c.score);
+    let score_at = |x: u32, y: u32| plane[(y * width + x) as usize];
     let beats = |c: &Corner| {
-        (-1i64..=1)
-            .flat_map(|dy| (-1i64..=1).map(move |dx| (dx, dy)))
-            .filter(|d| *d != (0, 0))
-            .all(|(dx, dy)| {
-                let (nx, ny) = (i64::from(c.x) + dx, i64::from(c.y) + dy);
-                if nx < 0 || ny < 0 || nx >= i64::from(width) || ny >= i64::from(height) {
-                    return true;
-                }
-                let other = plane[(ny * i64::from(width) + nx) as usize];
-                other < c.score || (other == c.score && (ny, nx) > (i64::from(c.y), i64::from(c.x)))
-            })
+        let columns = c.x.saturating_sub(1)..(c.x + 2).min(width);
+        (c.y.saturating_sub(1)..(c.y + 2).min(height))
+            .flat_map(|y| columns.clone().map(move |x| (x, y)))
+            .filter(|&at| at != (c.x, c.y))
+            .all(|(x, y)| score_at(x, y) < c.score)
     };
-    corners.iter().copied().filter(beats).collect()
+    corners
+        .iter()
+        .copied()
+        .filter(|c| c.score > 0 && beats(c))
+        .collect()
 }
 
 /// The `max` strongest corners, strongest first.
@@ -155,11 +118,13 @@ impl Integral {
         let (width, height) = (image.width() as usize, image.height() as usize);
         let stride = width + 1;
         let mut sums = vec![0u32; stride * (height + 1)];
-        for (y, row) in image.as_raw().chunks_exact(width.max(1)).enumerate() {
+        let rows = image.as_raw().chunks_exact(width.max(1));
+        for (y, row) in rows.enumerate() {
+            let (above, below) = sums[y * stride..(y + 2) * stride].split_at_mut(stride);
             let mut run = 0u32;
-            for (x, p) in row.iter().enumerate() {
+            for ((out, up), p) in below[1..].iter_mut().zip(&above[1..]).zip(row) {
                 run += u32::from(*p);
-                sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + run;
+                *out = up + run;
             }
         }
         Self {
@@ -174,7 +139,12 @@ impl Integral {
         let (x0, y0) = (x.saturating_sub(2), y.saturating_sub(2));
         let (x1, y1) = ((x + 3).min(self.width), (y + 3).min(self.height));
         let at = |px: usize, py: usize| self.sums[py * (self.width + 1) + px];
-        (at(x1, y1) + at(x0, y0) - at(x1, y0) - at(x0, y1)) / ((x1 - x0) * (y1 - y0)) as u32
+        let sum = at(x1, y1) + at(x0, y0) - at(x1, y0) - at(x0, y1);
+        match ((x1 - x0) * (y1 - y0)) as u32 {
+            // The usual, unclipped box: a division by a constant compiles to a multiplication.
+            25 => sum / 25,
+            area => sum / area,
+        }
     }
 }
 
@@ -287,7 +257,10 @@ mod tests {
                 score: 5,
             },
         ];
-        assert_eq!(suppress_non_max(&edge, 4, 4), vec![edge[0]]);
+        assert!(
+            suppress_non_max(&edge, 4, 4).is_empty(),
+            "equal neighbours go"
+        );
     }
 
     fn pairs() -> Vec<Pair> {

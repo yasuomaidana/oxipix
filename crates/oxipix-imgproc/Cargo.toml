@@ -20,6 +20,7 @@ image.workspace = true
 oxipix-core.workspace = true
 zaft = "0.3.17"
 num-complex = "0.4"
+wide.workspace = true
 
 [features]
 default = ["apple-pool"]
