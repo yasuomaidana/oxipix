@@ -105,6 +105,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `warp::invert_affine` | `cv::invertAffineTransform` |
 | `warp::homography` (four point pairs) | `cv::getPerspectiveTransform` |
 | `warp::solve8` (8x8 linear system) | - |
+| `resize::{resize, resize_into}` (`INTER_LINEAR`, u8, 1 to 4 channels; `ResizeCompat::Portable` or `KleidiCv`, byte-exact) | `cv::resize` |
 | `undistort::undistort`, with `Intrinsics` and `Distortion` | `cv::undistort` |
 | `distance::{euclidean, city_block, chessboard}` | `cv::distanceTransform` |
 | `phase::phase_correlate` | `cv::phaseCorrelate` |

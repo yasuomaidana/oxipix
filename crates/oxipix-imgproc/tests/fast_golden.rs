@@ -6,15 +6,10 @@ use image::GrayImage;
 use oxipix_imgproc::features::{fast, fast9, suppress_non_max};
 use rstest::rstest;
 
-const G: u32 = 0x9e37_79b9;
+mod common;
+use common::mix32 as mix;
 
-fn mix(mut z: u32) -> u32 {
-    z ^= z >> 16;
-    z = z.wrapping_mul(0x7feb_352d);
-    z ^= z >> 15;
-    z = z.wrapping_mul(0x846c_a68b);
-    z ^ (z >> 16)
-}
+const G: u32 = 0x9e37_79b9;
 
 fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
     bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
