@@ -52,7 +52,11 @@ Names are relative to `oxipix_imgproc::`, where each module is also reachable at
 | `gradient::scale_abs` | `cv::convertScaleAbs` |
 | `gradient::normalize_abs` | - |
 | `pyramid::pyr_down` | `cv::pyrDown` |
+| `pyramid::pyr_up` | `cv::pyrUp` |
 | `sharpen::{unsharp_mask, laplacian_sharpen}` | - |
+
+On `pyramid::pyr_up`, the explicit SIMD kernel is AVX2 (x86_64) only. There is no NEON kernel: aarch64 runs the
+autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 
 ### Morphology (`imgproc::morph`, greyscale, rectangular window)
 
@@ -107,7 +111,7 @@ Names are relative to `oxipix_imgproc::`, where each module is also reachable at
 
 | oxipix | OpenCV |
 |---|---|
-| `fast9`, `suppress_non_max` | `cv::FAST` |
+| `fast` (`fast9` + `suppress_non_max` in one pass) | `cv::FAST` (`TYPE_9_16`, same corners, scores and order) |
 | `strongest` | `cv::KeyPointsFilter::retainBest` |
 | `brief` (you supply the test pattern) | `BriefDescriptorExtractor` (contrib) |
 | `hamming`, `match_nearest` | `cv::BFMatcher` with `NORM_HAMMING` |
@@ -136,7 +140,7 @@ Names are relative to `oxipix_imgproc::`, where each module is also reachable at
 ORB row is excluded, `find_contours` was not measured), oxipix is within 1.05x of OpenCV or faster on **7 on one
 thread** and **6 on all threads**; it is slower on 19 and 20. In the size sweep it is within 1.05x or faster in 5 of 24
 cells on one thread and 2 of 24 on all threads. Some of these rows are `not checked`. The largest gaps are the median
-filter (7x to 14x on one or all threads, 27x on the small photograph), FAST corners (4.8x), the distance transform
+filter (7x to 14x on one or all threads, 27x on the small photograph), the distance transform
 (4x), bilateral filtering, erosion, `pyrDown` and, on all threads, the unthreaded `convert_scale` (5.3x).
 
 Times are median wall-clock milliseconds, without image decoding. `ratio` is oxipix time divided by OpenCV time:
@@ -158,7 +162,7 @@ no fingerprint for that result (a float map, a list, a number, or an `Option` wr
 | `arith::convert_scale` / `convertTo` | 600x400 RGB | 0.137 | 0.064 | 2.14 | 0.137 | 0.026 | 5.27 | match |
 | `quality::psnr` / PSNR | 868x600 grey | 0.022 | 0.146 | 0.15 | 0.022 | 0.089 | 0.25 | not checked (a, b) |
 | `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.763 | 3.097 | 1.86 | 5.557 | 3.038 | 1.83 | not checked (a, b) |
-| `features::fast9` + non-max / `FAST` | 868x600 grey | 2.691 | 0.564 | 4.77 | 2.724 | 0.565 | 4.82 | match (c) |
+| `features::fast` / `FAST` | 868x600 grey | - | - | <= 1.03 | - | - | <= 1.03 | match (c); indicative, measured under load, not yet on an idle machine (OXI-132) |
 | FAST + `features::strongest` / `ORB` | 868x600 grey | 2.489 | 6.597 | 0.38 | 2.477 | 6.555 | 0.38 | different work (d) |
 | FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 7.433 | 2.369 | 3.14 | 7.189 | 2.308 | 3.11 | match (e) |
 | `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.884 | 0.586 | 1.51 | 0.277 | 0.152 | 1.82 | match |
@@ -211,7 +215,7 @@ Notes:
 | Erode 5x5, grey | 0.076 / 0.026 (2.92) | 0.457 / 0.168 (2.72) | 2.015 / 0.657 (3.07) |
 | Bilateral d=5, RGB (h) | 7.076 / 1.817 (3.89) | 48.512 / 12.405 (3.91) | 188.994 / 50.008 (3.78) |
 | Warp affine, RGB | 0.736 / 0.310 (2.37) | 4.926 / 2.009 (2.45) | 20.904 / 8.879 (2.35) |
-| pyrDown, RGB | 0.217 / 0.071 (3.06) | 1.457 / 0.471 (3.09) | 6.418 / 2.402 (2.67) |
+| pyrDown, RGB (k) | not re-timed | (0.72) | (0.70) |
 
 ### Size sweep, all threads (ms)
 
@@ -224,9 +228,10 @@ Notes:
 | Erode 5x5, grey | 0.078 / 0.026 (3.00) | 0.457 / 0.168 (2.72) | 2.004 / 0.663 (3.02) |
 | Bilateral d=5, RGB (h) | 1.593 / 0.669 (2.38) | 11.968 / 3.188 (3.75) | 42.716 / 11.134 (3.84) |
 | Warp affine, RGB | 0.229 / 0.086 (2.66) | 1.176 / 0.469 (2.51) | 4.783 / 2.196 (2.18) |
-| pyrDown, RGB | 0.220 / 0.029 (7.59) | 0.437 / 0.139 (3.14) | 1.472 / 0.584 (2.52) |
+| pyrDown, RGB (k) | not re-timed | (0.65) | (0.68) |
 
 The sweep scales two photographs to each size; the two sides use their own resize filters. Notes (g) and (h) apply.
+(k) `pyr_down` row: ratios only, from the OXI-130 gate run (`bench/opencv-gate` harness, Apple M3, lower quartile of 9 interleaved rounds, 1080p and 4K, 3 channels, OpenCV 5.1.0; **indicative**: the machine load was 12 to 35, above the ADR-0006 limit of 10). The all-thread ratios use the work-stealing pool with 32 KB stripes. The same run gives r from 0.37 to 1.00 for 1 and 4 channels at every size (1 channel all-thread: 0.66 at 1080p, 0.68 at 4K); the rayon fallback without `apple-pool` misses at 1 channel (1.13 at 1080p). It is bit-exact with `cv::pyrDown`; the milliseconds and the 640x480 column were not re-timed, and the 451x300 row above predates it.
 All sweep rows pass the output check.
 
 Operations of this crate that have no row here are **not measured** against OpenCV, among them

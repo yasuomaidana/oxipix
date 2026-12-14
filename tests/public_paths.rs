@@ -35,6 +35,7 @@ mod vectorize {
 #[cfg(feature = "gpu")]
 mod gpu {
     use oxipix::gpu::cpu::{convolve3x3, warp_perspective};
+    use oxipix::gpu::{Convolve3x3, GpuChain, GpuOp, WarpPerspective};
     use oxipix::gpu::{GpuContext, GpuError, GpuImageExt, shaders};
 }
 

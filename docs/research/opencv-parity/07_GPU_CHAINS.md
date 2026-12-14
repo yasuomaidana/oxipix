@@ -3,7 +3,8 @@
 Ticket OXI-111. **Status: measured on a quiet machine** (1-minute load 9.4 at the start, 7.2 at the end), on one
 machine. Raw output: [`results/gpu/gpu_chain_quiet.txt`](results/gpu/gpu_chain_quiet.txt). An earlier run at load 32 to
 54 ([`gpu_chain_prelim_loaded.txt`](results/gpu/gpu_chain_prelim_loaded.txt)) is superseded; one of its conclusions was
-wrong (see below).
+wrong (see below). The `GpuContext::chain` measured here was an experiment; OXI-114 replaced it with `GpuChain`, and
+`examples/gpu_chain.rs` now times the new builder (including its upload and readback).
 
 ## The theory
 

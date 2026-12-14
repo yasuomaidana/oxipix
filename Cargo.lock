@@ -1126,8 +1126,8 @@ dependencies = [
  "imageproc",
  "num-complex",
  "oxipix-core",
- "rayon",
  "rstest",
+ "wide",
  "zaft",
 ]
 

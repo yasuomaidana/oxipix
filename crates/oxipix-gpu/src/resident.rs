@@ -38,7 +38,7 @@ impl GpuChannels {
     }
 
     /// Bytes of the packed buffer; zero for an empty image. Saturates instead of overflowing.
-    fn buffer_len(self, width: u32, height: u32) -> u64 {
+    pub(crate) fn buffer_len(self, width: u32, height: u32) -> u64 {
         (u64::from(self.words_per_row(width)) * u64::from(height)).saturating_mul(4)
     }
 }
@@ -148,6 +148,32 @@ impl GpuImage {
     #[must_use]
     pub fn channels(&self) -> GpuChannels {
         self.channels
+    }
+
+    pub(crate) fn gpu(&self) -> &Arc<Gpu> {
+        &self.gpu
+    }
+
+    pub(crate) fn shape(&self) -> (u32, u32, GpuChannels) {
+        (self.width, self.height, self.channels)
+    }
+
+    /// The buffer of an image known to be non-empty.
+    pub(crate) fn buffer(&self) -> &wgpu::Buffer {
+        self.buffer.as_ref().expect("the image is not empty")
+    }
+
+    /// A new image of the same shape, filled by a copy recorded into `encoder`.
+    pub(crate) fn record_copy(
+        &self,
+        context: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<GpuImage, GpuError> {
+        let copy = context.create_image(self.width, self.height, self.channels)?;
+        if let (Some(from), Some(to)) = (&self.buffer, &copy.buffer) {
+            encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+        }
+        Ok(copy)
     }
 
     /// `u32` words in one row of the buffer.
