@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `apple-pool` feature (on by default, effective only on Apple targets with `parallel`): the spinning-then-parking worker
+  pool is now optional. With `default-features = false` the pool, its `unsafe` code and `Box::leak` are not compiled and
+  bands use the portable path (ADR-0006 unsafe containment) (OXI-130).
+
 ### Changed
 
 - The READMEs and crate descriptions describe the workspace as OpenCV-style kernels, with the full inventory and the

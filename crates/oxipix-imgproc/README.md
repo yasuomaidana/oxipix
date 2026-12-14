@@ -16,6 +16,7 @@ image = "0.25"
 | Feature | Default | Effect |
 |---|---|---|
 | `parallel` | no | Large pictures are processed on the rayon pool |
+| `apple-pool` | yes | On Apple targets with `parallel`, short kernels run on a spinning-then-parking pool. Turn it off with `default-features = false` to compile none of the pool's `unsafe` code (ADR-0006) and use the portable rayon path |
 
 ## Example
 

@@ -191,12 +191,18 @@ Requires Rust 1.89 or newer.
 | `vectorize` | yes | tracing to SVG | yes |
 | `gpu` | no | wgpu acceleration | yes, filter and warp only |
 | `parallel` | no | threaded kernels (enables `imgproc`) | no |
+| `apple-pool` | yes | on Apple targets, a spinning-then-parking worker pool for `parallel` (enables `imgproc`); no effect elsewhere | no |
 
 With `parallel`, these split large outputs (262,144 elements and up) into row bands on the rayon pool: box and
 Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, sharpening, CLAHE, the warps, `remap`, `undistort`, the FFTs
 behind `match_template` and `phase_correlate`, and `stitch_frames_feathered`; functions built on them benefit in those
 stages. Results are the same with and without it. Choose the thread count with
 `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
+
+On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. That pool is
+the only place with `unsafe` and `Box::leak` in the band code (contained as ADR-0006 requires). Disable it with
+`default-features = false` (re-enable `mosaic`, `vectorize` and `imgproc` as needed) and the bands take the portable
+rayon path; the pool code is then not compiled.
 
 ## Quickstart
 

@@ -44,7 +44,7 @@ where
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
 /// that are cheap enough per element that the shared threshold is too high. Tests still override it.
 #[inline(always)]
-fn for_each_band_from<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F)
+pub fn for_each_band_from<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F)
 where
     T: Send,
     F: Fn(usize, &mut [T]) + Sync,

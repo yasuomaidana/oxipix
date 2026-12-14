@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `apple-pool` feature (on by default, effective only on Apple targets with `parallel`): the Apple worker pool is
+  optional. Without it the pool, its `unsafe` code and `Box::leak` are not compiled and bands use the portable path
+  (ADR-0006 unsafe containment) (OXI-130).
 - `oxipix-imgproc` split out of the `oxipix` crate (OXI-116). Not yet published. Earlier history is in the
   [`oxipix` changelog](https://github.com/yasuomaidana/oxipix/blob/main/CHANGELOG.md).
 

@@ -22,6 +22,10 @@ zaft = "0.3.17"
 num-complex = "0.4"
 
 [features]
+default = ["apple-pool"]
+# The spinning-then-parking worker pool for Apple targets. Only effective with `parallel`; without it, or off
+# Apple, bands take the portable rayon path. Disabling it removes the pool and its `unsafe` code (ADR-0006).
+apple-pool = []
 # Run the kernels on the worker pool when the picture is large enough (off by default)
 parallel = ["oxipix-core/parallel"]
 
