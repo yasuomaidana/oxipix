@@ -16,6 +16,7 @@ image = "0.25"
 | Feature | Default | Effect |
 |---|---|---|
 | `parallel` | no | Large pictures are processed on the rayon pool |
+| `apple-pool` | yes | On Apple targets with `parallel`, short kernels run on a spinning-then-parking pool. Turn it off with `default-features = false` to compile none of the pool's `unsafe` code (ADR-0006) and use the portable rayon path |
 
 ## Example
 
@@ -209,7 +210,7 @@ Notes:
 | Erode 5x5, grey | 0.076 / 0.026 (2.92) | 0.457 / 0.168 (2.72) | 2.015 / 0.657 (3.07) |
 | Bilateral d=5, RGB (h) | 7.076 / 1.817 (3.89) | 48.512 / 12.405 (3.91) | 188.994 / 50.008 (3.78) |
 | Warp affine, RGB | 0.736 / 0.310 (2.37) | 4.926 / 2.009 (2.45) | 20.904 / 8.879 (2.35) |
-| pyrDown, RGB | 0.217 / 0.071 (3.06) | 1.457 / 0.471 (3.09) | 6.418 / 2.402 (2.67) |
+| pyrDown, RGB (k) | not re-timed | (0.72) | (0.70) |
 
 ### Size sweep, all threads (ms)
 
@@ -222,9 +223,10 @@ Notes:
 | Erode 5x5, grey | 0.078 / 0.026 (3.00) | 0.457 / 0.168 (2.72) | 2.004 / 0.663 (3.02) |
 | Bilateral d=5, RGB (h) | 1.593 / 0.669 (2.38) | 11.968 / 3.188 (3.75) | 42.716 / 11.134 (3.84) |
 | Warp affine, RGB | 0.229 / 0.086 (2.66) | 1.176 / 0.469 (2.51) | 4.783 / 2.196 (2.18) |
-| pyrDown, RGB | 0.220 / 0.029 (7.59) | 0.437 / 0.139 (3.14) | 1.472 / 0.584 (2.52) |
+| pyrDown, RGB (k) | not re-timed | (0.65) | (0.68) |
 
 The sweep scales two photographs to each size; the two sides use their own resize filters. Notes (g) and (h) apply.
+(k) `pyr_down` row: ratios only, from the OXI-130 gate run (`bench/opencv-gate` harness, Apple M3, lower quartile of 9 interleaved rounds, 1080p and 4K, 3 channels, OpenCV 5.1.0; **indicative**: the machine load was 12 to 35, above the ADR-0006 limit of 10). The all-thread ratios use the work-stealing pool with 32 KB stripes. The same run gives r from 0.37 to 1.00 for 1 and 4 channels at every size (1 channel all-thread: 0.66 at 1080p, 0.68 at 4K); the rayon fallback without `apple-pool` misses at 1 channel (1.13 at 1080p). It is bit-exact with `cv::pyrDown`; the milliseconds and the 640x480 column were not re-timed, and the 451x300 row above predates it.
 All sweep rows pass the output check.
 
 Operations of this crate that have no row here are **not measured** against OpenCV, among them
