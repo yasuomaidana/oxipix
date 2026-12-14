@@ -19,7 +19,9 @@ All notable changes to this project are documented here. The format follows
 - **`imgproc::pyramid::pyr_down` results change at the borders** (OXI-130): pixels outside the picture are now mirrored
   without repeating the edge (`BORDER_REFLECT_101`) instead of replicated, so the output is bit-exact with
   `cv::pyrDown` with its default arguments (checked against OpenCV 5.1.0). Output pixels away from the border are
-  unchanged. It is also faster, with a NEON horizontal pass on aarch64.
+  unchanged. It is also faster, with a NEON horizontal pass on aarch64. On Apple Silicon the work-stealing pool now cuts
+  the output into ~32 KB stripes; in the OpenCV 5.1.0 gate run (indicative, load above 10) every channel count and
+  size is at most 1.05 of OpenCV's time, one thread and all threads.
 - **oxipix is now a workspace** (OXI-116): the code lives in `oxipix-core`, `oxipix-imgproc`, `oxipix-gpu`,
   `oxipix-mosaic` and `oxipix-vectorize`, released in lockstep, and `oxipix` re-exports them. Module paths
   (`oxipix::mosaic`, `oxipix::imgproc::...`) and feature names are unchanged.
