@@ -28,7 +28,7 @@ fn effective(threshold: usize) -> usize {
 /// elements and four per thread above.
 ///
 /// On Apple targets with `parallel` and `apple-pool` (on by default), bands run on a spinning-then-parking worker
-/// pool using ~64K-byte stripes. Without `apple-pool`, or elsewhere, they take the portable path of [`crate::rows`].
+/// pool using ~32K-byte stripes. Without `apple-pool`, or elsewhere, they take the portable path of [`crate::rows`].
 #[inline(always)]
 pub(crate) fn for_each_band<'a, F>(
     threshold: usize,
@@ -68,11 +68,11 @@ fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
     }
 }
 
-/// Rows per stripe for ~64K-byte work-stealing chunks (at most 128 stripes).
+/// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn stripe_rows(len: usize, row_len: usize) -> usize {
     (len / row_len)
-        .div_ceil((len / (1 << 16)).clamp(1, 128))
+        .div_ceil((len / (1 << 15)).clamp(1, 128))
         .max(1)
 }
 
