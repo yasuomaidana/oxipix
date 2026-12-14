@@ -89,11 +89,11 @@ fn doubled((w, h): (u32, u32)) -> (u32, u32) {
 #[inline(always)]
 fn double(raw: &[u8], size: (usize, usize), channels: u8, out: &mut [u8]) {
     match channels {
-        1 => filter::<1>(raw, size, out, simd::gray, direct::<1>),
-        2 => filter::<2>(raw, size, out, simd::gray_alpha, split::<2>),
-        3 => filter::<3>(raw, size, out, simd::rgb, direct::<3>),
+        1 => filter::<1>(raw, size, out, simd::gray, false, direct::<1>),
+        2 => filter::<2>(raw, size, out, simd::gray_alpha, true, split::<2>),
+        3 => filter::<3>(raw, size, out, simd::rgb, false, direct::<3>),
         // `image` pixels have 1 to 4 channels.
-        _ => filter::<4>(raw, size, out, simd::rgba, split::<4>),
+        _ => filter::<4>(raw, size, out, simd::rgba, true, split::<4>),
     }
 }
 
@@ -104,6 +104,8 @@ fn filter<const C: usize>(
     out: &mut [u8],
     // Writes a prefix of an output row and returns its lanes; `horizontal` does the rest.
     prefix: fn(&[u16], &mut [u8]) -> usize,
+    // Whether `horizontal` needs a scratch row (`halves`); `direct` does not, so none is allocated for it.
+    scratch: bool,
     // Generic, so that each kernel is called directly and can be inlined.
     horizontal: impl Fn(&[u16], &mut [u8], &mut [u8]) + Sync,
 ) {
@@ -118,7 +120,7 @@ fn filter<const C: usize>(
         // The vertical sums of the upper and the lower output row, with one pixel on each side.
         let mut upper = vec![0u16; row_len + 2 * C];
         let mut lower = vec![0u16; row_len + 2 * C];
-        let mut halves = vec![0u8; out_row];
+        let mut halves = vec![0u8; if scratch { out_row } else { 0 }];
         for (k, pair) in band.chunks_exact_mut(2 * out_row).enumerate() {
             let y = first + k;
             let above = if y == 0 { 1.min(height - 1) } else { y - 1 };

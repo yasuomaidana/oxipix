@@ -38,6 +38,8 @@ All notable changes to this project are documented here. The format follows
 
 - `imgproc::pyramid::pyr_up` and `pyr_up_into` (OXI-142): bit-exact with `cv::pyrUp` and its default arguments (checked
   against OpenCV 5.1.0), for 1 to 4 channels, multithreaded with `parallel`.
+  Explicit SIMD is AVX2 only: there is no NEON kernel, so aarch64 uses autovectorised scalar code and the speed
+  claim is AVX2-only.
 - `mosaic::stitch_panorama`: FAST/BRIEF features, mutual matching, RANSAC homographies and a feathered blend of
   overlapping frames.
 - `imgproc::phase::phase_correlate`: translation between two pictures by phase correlation (Hann window, zero-padding

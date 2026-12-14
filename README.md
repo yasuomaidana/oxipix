@@ -58,6 +58,9 @@ rounding, parameters or types. A dash means there is no direct counterpart. Imag
 | `pyramid::pyr_up` | `cv::pyrUp` |
 | `sharpen::{unsharp_mask, laplacian_sharpen}` | - |
 
+On `pyramid::pyr_up`, the explicit SIMD kernel is AVX2 (x86_64) only. There is no NEON kernel: aarch64 runs the
+autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
+
 ### Morphology (`imgproc::morph`, greyscale, rectangular window)
 
 | oxipix | OpenCV |
@@ -194,9 +197,9 @@ Requires Rust 1.89 or newer.
 | `parallel` | no | threaded kernels (enables `imgproc`) | no |
 
 With `parallel`, these split large outputs (262,144 elements and up) into row bands on the rayon pool: box and
-Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`, `undistort`, the FFTs
-behind `match_template` and `phase_correlate`, and `stitch_frames_feathered`; functions built on them benefit in those
-stages. Results are the same with and without it. Choose the thread count with
+Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`,
+`undistort`, the FFTs behind `match_template` and `phase_correlate`, and `stitch_frames_feathered`; functions built on
+them benefit in those stages. Results are the same with and without it. Choose the thread count with
 `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
 
 ## Quickstart

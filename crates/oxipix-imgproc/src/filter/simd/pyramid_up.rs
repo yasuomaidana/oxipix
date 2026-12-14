@@ -141,7 +141,7 @@ mod avx2 {
     unpacked!(Two, 2, _mm_unpacklo_epi16, _mm_unpackhi_epi16);
     unpacked!(Four, 4, _mm_unpacklo_epi32, _mm_unpackhi_epi32);
 
-    /// `pshufb` mask for the 16 output bytes from `base` on of 5 three-byte pixels pairs, taking the bytes of
+    /// `pshufb` mask for the 16 output bytes from `base` on of 5 three-byte pixel pairs, taking the bytes of
     /// even (or odd) pixels and zeroing the others.
     const fn mask(base: usize, even: bool) -> [u8; 16] {
         let mut m = [0x80; 16];
