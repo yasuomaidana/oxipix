@@ -170,19 +170,9 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 
 ## Install
 
-For what is described here (`main`, unreleased, so it can change without notice; pin a `rev`):
-
 ```toml
 [dependencies]
-oxipix = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
-image = { version = "0.25", features = ["png", "jpeg"] }
-```
-
-For the published 0.1.0 (`mosaic`, `vectorize`, `gpu` only; the imgproc example below does not compile with it):
-
-```toml
-[dependencies]
-oxipix = "0.1"
+oxipix = "0.2"
 image = { version = "0.25", features = ["png", "jpeg"] }
 ```
 

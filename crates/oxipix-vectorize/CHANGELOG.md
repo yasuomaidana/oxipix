@@ -4,7 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
-- `oxipix-vectorize` split out of the `oxipix` crate (OXI-116). Not yet published. Earlier history is in the
+- `oxipix-vectorize` split out of the `oxipix` crate (OXI-116). First release. Earlier history is in the
   [`oxipix` changelog](https://github.com/yasuomaidana/oxipix/blob/main/CHANGELOG.md).

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
 - `apple-pool` feature (on by default, effective only on Apple targets with `parallel`): the spinning-then-parking worker
