@@ -107,8 +107,10 @@ impl<C: Deref<Target = [u8]>> GpuImageExt for ImageBuffer<Rgba<u8>, C> {
                 intrinsics: *k,
                 distortion: *d,
             };
+            // Cannot fail here (non-empty, tightly packed RGBA); if it ever did, the result is transparent black
+            // rather than a panic.
             twin.run_cpu(raw, w, h, GpuChannels::Rgba)
-                .expect("the picture is not empty")
+                .unwrap_or_else(|_| vec![0; raw.len()])
         });
         RgbaImage::from_raw(w, h, out).expect("output length matches dimensions")
     }

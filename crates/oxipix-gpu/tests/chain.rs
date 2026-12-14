@@ -143,7 +143,10 @@ fn an_empty_chain_copies_its_input(context: Option<GpuContext>, picture: RgbaIma
 #[rstest]
 fn chains_reject_what_they_cannot_run(context: Option<GpuContext>, picture: RgbaImage) {
     let Some(ctx) = context else { return };
-    let other = GpuContext::new().unwrap();
+    let Ok(other) = pollster::block_on(GpuContext::new_async()) else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
     let foreign = other.upload(&picture).unwrap();
     for chain in [ctx.chain(), ctx.chain().then(SHARPEN)] {
         assert!(matches!(chain.run(&foreign), Err(GpuError::ForeignImage)));
@@ -199,5 +202,46 @@ fn twins_check_their_input(#[case] channels: GpuChannels, #[case] len: usize) {
         SHARPEN
             .run_cpu(&vec![0; len], side, side, channels)
             .is_err()
+    );
+}
+
+#[cfg(feature = "imgproc")]
+fn assert_twin_is(op: impl GpuOp, picture: &RgbaImage, want: &[u8]) {
+    let (w, h) = picture.dimensions();
+    assert_eq!(
+        op.run_cpu(picture.as_raw(), w, h, GpuChannels::Rgba)
+            .unwrap(),
+        want
+    );
+}
+
+/// Runs without a GPU adapter: each twin is the very `cpu::` function the fallback uses.
+#[rstest]
+fn twins_match_the_cpu_functions(picture: RgbaImage) {
+    let (w, h) = picture.dimensions();
+    let raw = picture.as_raw();
+    assert_eq!(
+        twin(&SHARPEN, raw, (w, h)),
+        oxipix_gpu::cpu::convolve3x3(raw, w, h, &SHARPEN.kernel)
+    );
+    assert_eq!(
+        twin(&SHRINK, raw, (w, h)),
+        oxipix_gpu::cpu::warp_perspective(raw, w, h, SHRINK.width, SHRINK.height, &SHRINK.inv_h)
+    );
+}
+
+#[cfg(feature = "imgproc")]
+#[rstest]
+fn the_undistort_twin_matches_the_imgproc_kernel(picture: RgbaImage) {
+    use oxipix_imgproc::undistort::{Distortion, Intrinsics, undistort};
+    let (intrinsics, distortion) = (Intrinsics::from_fov(67, 45, 1.1), Distortion::barrel(0.15));
+    let want = undistort(&picture, &intrinsics, &distortion).into_raw();
+    assert_twin_is(
+        oxipix_gpu::Undistort {
+            intrinsics,
+            distortion,
+        },
+        &picture,
+        &want,
     );
 }
