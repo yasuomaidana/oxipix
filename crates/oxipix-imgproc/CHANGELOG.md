@@ -15,6 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   and order) and threaded with `parallel` (OXI-132). Timings against OpenCV 5.1.0 (at most 1.03x in every measured
   cell) are indicative only, taken under load; the ADR-0006 gate is undecided. Uses the `wide` crate; the portable
   `wide` path has no `unsafe`, which is confined to `detect/simd` (AVX2 and ring loads).
+- `pyramid::pyr_up` and `pyr_up_into`: double both sides with a binomial blur, bit-exact with `cv::pyrUp` (default
+  arguments) for 1 to 4 channels, multithreaded with `parallel` (OXI-142).
+  Explicit SIMD is AVX2 only: there is no NEON kernel, so aarch64 uses autovectorised scalar code and the speed
+  claim is AVX2-only.
 
 ### Changed
 

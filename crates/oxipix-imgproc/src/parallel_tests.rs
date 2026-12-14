@@ -30,6 +30,10 @@ fn pyr(image: &RgbImage) -> Vec<u8> {
     pyramid::pyr_down(image).into_raw()
 }
 
+fn pyr_enlarged(image: &RgbImage) -> Vec<u8> {
+    pyramid::pyr_up(image).into_raw()
+}
+
 fn median_small(image: &RgbImage) -> Vec<u8> {
     median::median_blur(image, 1).into_raw()
 }
@@ -93,6 +97,7 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(gaussian)]
 #[case(boxed)]
 #[case(pyr)]
+#[case(pyr_enlarged)]
 #[case(median_small)]
 #[case(median_large)]
 #[case(bilateral_rgb)]

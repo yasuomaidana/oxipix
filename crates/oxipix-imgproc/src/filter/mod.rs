@@ -7,5 +7,6 @@ pub mod gradient;
 pub mod median;
 pub mod morph;
 pub mod pyramid;
+mod pyramid_up;
 pub mod sharpen;
 mod simd;
