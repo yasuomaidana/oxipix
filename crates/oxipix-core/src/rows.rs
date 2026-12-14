@@ -1,6 +1,8 @@
 //! Row-level building blocks shared by the filters: replicated borders, weighted sums of shifted slices and
 //! the row bands that the `parallel` feature runs on the rayon pool.
 
+use std::ops::Range;
+
 /// `acc[i] += weight * src[i]` for every element of `acc`; `src` may be longer.
 ///
 /// Written as a plain zip over slices so it compiles to widening multiply-accumulate on vectors.
@@ -84,6 +86,38 @@ where
     work(0, out);
 }
 
+/// Calls `work` on bands of consecutive rows that together cover `rows`, and returns the results in row order.
+///
+/// For kernels whose output length is not known in advance (point lists). With the `parallel` feature and at
+/// least [`PARALLEL_MIN_ELEMENTS`] elements (`rows.len() * row_len`) the bands run on the rayon pool; otherwise
+/// `work` gets every row at once.
+pub fn map_row_bands<R, F>(rows: Range<usize>, row_len: usize, work: F) -> Vec<R>
+where
+    R: Send,
+    F: Fn(Range<usize>) -> R + Sync,
+{
+    #[cfg(any(test, feature = "test-hooks"))]
+    let min = FORCED_MIN.get().unwrap_or(PARALLEL_MIN_ELEMENTS);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let min = PARALLEL_MIN_ELEMENTS;
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if !rows.is_empty() && rows.len() * row_len >= min {
+            let per_band = rows.len().div_ceil(rayon::current_num_threads() * 4);
+            return (0..rows.len().div_ceil(per_band))
+                .into_par_iter()
+                .map(|band| {
+                    let first = rows.start + band * per_band;
+                    work(first..(first + per_band).min(rows.end))
+                })
+                .collect();
+        }
+    }
+    let _ = (min, row_len);
+    vec![work(rows)]
+}
+
 /// Index of row `y + dy` clamped to `0..height`.
 #[inline]
 pub fn clamp_row(y: usize, dy: isize, height: usize) -> usize {
@@ -160,6 +194,18 @@ mod tests {
         let mut big = vec![0u8; 8];
         for_each_band(&mut big, 4, |first, band| band.fill(first as u8 + 1));
         assert_eq!(big, [1; 8]);
+    }
+
+    #[rstest]
+    #[case(usize::MAX, 3..40)]
+    #[case(0, 3..40)]
+    #[case(0, 5..6)]
+    #[case(0, 4..4)]
+    fn mapped_bands_cover_the_rows_in_order(#[case] min: usize, #[case] rows: Range<usize>) {
+        let bands = with_min_elements(min, || {
+            map_row_bands(rows.clone(), 5, Iterator::collect::<Vec<_>>)
+        });
+        assert_eq!(bands.concat(), rows.collect::<Vec<_>>());
     }
 
     #[rstest]
