@@ -7,5 +7,6 @@ mod fast;
 pub mod features;
 pub mod hough;
 mod lanes;
+pub mod orb;
 mod simd;
 pub mod template;
