@@ -51,6 +51,8 @@ fn case(line: &str) -> (Vec<u32>, usize, usize, u64) {
 /// Both standard libraries against their own goldens, whichever platform runs the test.
 #[rstest]
 #[case("retain_macos-arm64.csv", libcxx::nth_element)]
+#[case("retain_linux-x86_64.csv", libstdcxx::nth_element)]
+#[case("retain_linux-arm64.csv", libstdcxx::nth_element)]
 fn the_order_is_opencvs(#[case] file: &str, #[case] nth_element: fn(&mut [KeyPoint], usize)) {
     let path = format!("{}/tests/data/orb/{file}", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(path).unwrap();

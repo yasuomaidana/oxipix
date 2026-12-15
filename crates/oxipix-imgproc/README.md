@@ -116,6 +116,16 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `brief` (you supply the test pattern) | `BriefDescriptorExtractor` (contrib) |
 | `hamming`, `match_nearest` | `cv::BFMatcher` with `NORM_HAMMING` |
 
+### ORB (`imgproc::orb`)
+
+| oxipix | OpenCV |
+|---|---|
+| `orb_detect`, `orb_compute`, `orb_detect_and_compute` (and `_masked`) with `OrbParams` | `cv::ORB` (`WTA_K` 2) |
+
+Keypoints and descriptors equal OpenCV 5.1.0 bit for bit, in its order, on macOS (Apple silicon) and on Linux with
+glibc (x86_64, arm64), each against OpenCV built on that platform. The platforms differ from each other because
+OpenCV does. Other targets are not checked. ORB's speed against OpenCV has not been measured yet.
+
 ### Hough (`imgproc::hough`)
 
 | oxipix | OpenCV |
@@ -196,7 +206,7 @@ Notes:
 - (c) The harness flags this row `mismatch` because another library it measures finds fewer corners; oxipix (2097
   corners) and OpenCV (2091) agree.
 - (d) **Not like for like.** The oxipix side is FAST-9 plus keeping the 250 strongest; OpenCV runs full ORB
-  (multi-scale, orientation, descriptors). oxipix has no ORB.
+  (multi-scale, orientation, descriptors). The row predates `imgproc::orb`.
 - (e) Compares the number of matches that agree with the known shift; the BRIEF test patterns differ.
 - (f) oxipix computes the exact Euclidean transform; OpenCV's `DIST_L2` with a 3x3 mask is an approximation.
 - (g) oxipix uses a 7x7 window here (`ceil(2 sigma)` taps a side), OpenCV was given 5x5: oxipix does more work.
@@ -243,3 +253,8 @@ reproduce is in [`docs/04_BENCHMARK_METHODOLOGY.md`](https://github.com/yasuomai
 
 
 Licensed under MIT OR Apache-2.0, at your option.
+
+### Third-party data
+
+The ORB sampling pattern and the sample pictures of the ORB tests come from OpenCV 5.1.0 (Apache-2.0); see
+[`NOTICE`](https://github.com/yasuomaidana/oxipix/blob/main/crates/oxipix-imgproc/NOTICE).

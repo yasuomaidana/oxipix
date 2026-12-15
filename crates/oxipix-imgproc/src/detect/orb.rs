@@ -19,6 +19,8 @@ mod retain;
 mod smooth;
 mod types;
 
+#[doc(hidden)]
+pub use smooth::blur_with;
 pub use types::{KeyPoint, OrbError, OrbParams, OrbScore, descriptor_bytes};
 
 use super::features::{Descriptor, fast};

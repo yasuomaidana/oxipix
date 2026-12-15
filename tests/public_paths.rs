@@ -7,6 +7,7 @@ mod imgproc {
     use oxipix::imgproc::{arith, bilateral, blur, canny, clahe, components, contours, distance, equalize};
     use oxipix::imgproc::{features, filter2d, gradient, hash, hough, median, morph, phase, pyramid, quality};
     use oxipix::imgproc::{resize, sharpen, template, threshold, undistort, warp};
+    use oxipix::imgproc::orb::{KeyPoint, OrbParams, orb_detect_and_compute};
     use oxipix::imgproc::color::clahe::clahe as by_group_color;
     use oxipix::imgproc::detect::features::fast9;
     use oxipix::imgproc::filter::blur::gaussian_blur;
