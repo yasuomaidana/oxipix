@@ -124,7 +124,9 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 
 Keypoints and descriptors equal OpenCV 5.1.0 bit for bit, in its order, on macOS (Apple silicon) and on Linux with
 glibc (x86_64, arm64), each against OpenCV built on that platform. The platforms differ from each other because
-OpenCV does. Other targets are not checked. ORB's speed against OpenCV has not been measured yet.
+OpenCV does. Other targets are not checked. With default parameters `orb_detect_and_compute` takes 0.3 to 1.05 times as long as `cv::ORB` on macOS arm64 and
+Linux x86_64 and arm64, at 256x256, 1080p and 4K
+([measurements](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/results/gate/orb.md)).
 
 ### Hough (`imgproc::hough`)
 
