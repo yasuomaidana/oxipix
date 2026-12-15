@@ -321,7 +321,7 @@ no fingerprint for that result (a float map, a list, a number, or an `Option` wr
 | `quality::psnr` / PSNR | 868x600 grey | 0.022 | 0.146 | 0.15 | 0.022 | 0.089 | 0.25 | not checked (a, b) |
 | `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.763 | 3.097 | 1.86 | 5.557 | 3.038 | 1.83 | not checked (a, b) |
 | `features::fast` / `FAST` | 868x600 grey | - | - | <= 1.03 | - | - | <= 1.03 | match (c); indicative, measured under load, not yet on an idle machine (OXI-132) |
-| FAST + `features::strongest` / `ORB` | 868x600 grey | 2.489 | 6.597 | 0.38 | 2.477 | 6.555 | 0.38 | different work (d) |
+| `orb::orb_detect_and_compute` / `ORB` | 868x600 grey | 3.835 | 5.690 | 0.67 | 3.498 | 6.132 | 0.57 | match (d); indicative, measured at a load of 28 |
 | FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 7.433 | 2.369 | 3.14 | 7.189 | 2.308 | 3.11 | match (e) |
 | `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.884 | 0.586 | 1.51 | 0.277 | 0.152 | 1.82 | match |
 | `otsu_level` + `threshold_binary` / `THRESH_OTSU` | 384x303 grey | 0.036 | 0.030 | 1.20 | 0.037 | 0.032 | 1.16 | match |
@@ -353,8 +353,7 @@ Notes:
   code (fat LTO, `target-cpu=native`) measured 0.160 ms instead of 0.022 ms.
 - (c) The harness flags this row `mismatch` because another library it measures finds fewer corners; oxipix (2097
   corners) and OpenCV (2091) agree.
-- (d) **Not like for like.** The oxipix side is FAST-9 plus keeping the 250 strongest; OpenCV runs full ORB
-  (multi-scale, orientation, descriptors). The row predates `imgproc::orb`.
+- (d) Full ORB on both sides with default parameters; the output is equal to OpenCV's keypoint for keypoint (see the ORB section). The machine was far above the ADR-0006 load limit, so these figures are indicative; the controlled gate figures, for 256x256, 1080p and 4K on three platforms, are in `docs/research/opencv-parity/results/gate/orb.md`.
 - (e) Compares the number of matches that agree with the known shift; the BRIEF test patterns differ.
 - (f) oxipix computes the exact Euclidean transform; OpenCV's `DIST_L2` with a 3x3 mask is an approximation.
 - (g) oxipix uses a 7x7 window here (`ceil(2 sigma)` taps a side), OpenCV was given 5x5: oxipix does more work.
