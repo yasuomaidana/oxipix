@@ -1,0 +1,58 @@
+# Throwaway: writes the Linux ORB goldens with OpenCV 5.1.0 on hosted runners. Lives on a bench/ branch only.
+name: orb-golden
+permissions:
+  contents: read
+on:
+  push:
+    branches: ["bench/orb-golden"]
+
+jobs:
+  golden:
+    name: ${{ matrix.tag }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: linux-x86_64, os: ubuntu-24.04 }
+          - { tag: linux-arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cached OpenCV 5.1.0
+        id: cvcache
+        uses: actions/cache@v4
+        with:
+          path: ~/cv
+          key: opencv-5.1.0-codecs-${{ matrix.tag }}-v1
+      - name: OpenCV 5.1.0 from source
+        if: steps.cvcache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch 5.1.0 https://github.com/opencv/opencv "$RUNNER_TEMP/opencv"
+          cmake -S "$RUNNER_TEMP/opencv" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/cv" -DBUILD_LIST=core,imgproc,features,imgcodecs \
+            -DOPENCV_GENERATE_PKGCONFIG=ON -DBUILD_PNG=ON -DBUILD_ZLIB=ON \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=ON
+          cmake --build "$RUNNER_TEMP/build" -j "$(nproc)" --target install > /dev/null
+      - name: Goldens
+        run: |
+          export PKG_CONFIG_PATH="$HOME/cv/lib/pkgconfig" LD_LIBRARY_PATH="$HOME/cv/lib"
+          gen=crates/oxipix-imgproc/tests/data/orb
+          mkdir -p out/compact out/full out/baseline
+          pc=$(pkg-config --exists opencv5 && echo opencv5 || echo opencv4)
+          g++ -std=c++17 -O2 $gen/gen_orb_golden.cpp -o "$RUNNER_TEMP/gen" $(pkg-config --cflags --libs $pc)
+          "$RUNNER_TEMP/gen" $gen out/compact ${{ matrix.tag }} | tee out/cpu-features.txt
+          ORB_FULL=1 "$RUNNER_TEMP/gen" $gen out/full ${{ matrix.tag }}
+          OPENCV_CPU_DISABLE=AVX2,FMA3,AVX_512F,AVX512_SKX,NEON_DOTPROD,NEON_BF16 \
+            "$RUNNER_TEMP/gen" $gen out/baseline ${{ matrix.tag }} | tee out/cpu-features-baseline.txt
+          (cd out && for f in compact/*.csv; do cmp -s "$f" "baseline/${f#compact/}" \
+            && echo "same without dispatch: $f" || echo "DIFFERS without dispatch: $f"; done) | tee out/dispatch.txt
+          "$HOME/cv/bin/opencv_version" -v > out/build-info.txt 2>&1 || true
+          g++ --version > out/compiler.txt
+          for lib in core imgproc features; do
+            objdump -d -C --no-show-raw-insn "$HOME"/cv/lib/libopencv_$lib.so | gzip > out/$lib.s.gz
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orb-golden-${{ matrix.tag }}
+          path: out
