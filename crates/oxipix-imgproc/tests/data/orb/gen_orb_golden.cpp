@@ -189,7 +189,7 @@ static uint64_t retained(const std::vector<int>& responses, int keep, size_t* co
 
 // random,<seed>,<len>,<keep>,<distinct values>,<kept>,<hash>: response i is mix32(seed + i*G) % distinct.
 // given,<keep>,<kept>,<hash>,<responses separated by ;>
-static void retain_cases(FILE* out) {
+static void random_cases(FILE* out) {
     for (uint32_t c = 0; c < 1500; c++) {
         uint32_t seed = mix32(c + 1);
         int len = 1 + mix32(seed ^ 1) % (c % 10 == 0 ? 4000 : 64);
@@ -201,6 +201,9 @@ static void retain_cases(FILE* out) {
         uint64_t h = retained(r, keep, &kept);
         std::fprintf(out, "random,%u,%d,%d,%u,%zu,%016llx\n", seed, len, keep, distinct, kept, (unsigned long long)h);
     }
+}
+
+static void adversary_cases(FILE* out) {
     for (int len : {16, 17, 64, 200, 1000, 3000})
         for (int keep : {1, len / 4, len / 2, len - 1}) {
             std::vector<int> r = adversary(len, keep - 1);
@@ -238,7 +241,8 @@ int main(int argc, char** argv) {
     orb_cases(f, images);
     std::fclose(f);
     f = open("retain");
-    retain_cases(f);
+    random_cases(f);
+    adversary_cases(f);
     std::fclose(f);
     f = open("blur");
     blur_cases(f);
