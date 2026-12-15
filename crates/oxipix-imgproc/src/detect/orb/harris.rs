@@ -4,14 +4,19 @@ use super::KeyPoint;
 use super::level::Level;
 use super::math::mul_add;
 
-/// The sums of `ix * ix`, `iy * iy` and `ix * iy` over the window around `(x, y)`.
+/// The sums of `ix * ix`, `iy * iy` and `ix * iy` over the 7x7 window around `(x, y)`.
 fn sums(level: &Level<'_>, x: isize, y: isize) -> (i32, i32, i32) {
+    let mut buffer = Vec::new();
+    let (pixels, stride) = level.square((x, y), 4, &mut buffer);
+    // Nine pixels of nine rows, widened once.
+    let rows: [[i32; 9]; 9] =
+        std::array::from_fn(|j| std::array::from_fn(|i| i32::from(pixels[j * stride + i])));
     let (mut a, mut b, mut c) = (0, 0, 0);
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            let at = |i: isize, j: isize| i32::from(level.mirrored(x + dx + i, y + dy + j));
-            let ix = 2 * (at(1, 0) - at(-1, 0)) + (at(1, -1) - at(-1, -1)) + (at(1, 1) - at(-1, 1));
-            let iy = 2 * (at(0, 1) - at(0, -1)) + (at(-1, 1) - at(-1, -1)) + (at(1, 1) - at(1, -1));
+    for three in rows.windows(3) {
+        let [up, mid, down] = [three[0], three[1], three[2]];
+        for i in 0..7 {
+            let ix = 2 * (mid[i + 2] - mid[i]) + (up[i + 2] - up[i]) + (down[i + 2] - down[i]);
+            let iy = 2 * (down[i + 1] - up[i + 1]) + (down[i] - up[i]) + (down[i + 2] - up[i + 2]);
             a += ix * ix;
             b += iy * iy;
             c += ix * iy;
