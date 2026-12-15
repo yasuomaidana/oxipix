@@ -11,20 +11,7 @@ use oxipix_imgproc::geometry::resize::{ResizeCompat, resize};
 use std::fs;
 
 mod common;
-use common::mix32;
-
-/// The byte at element index `i` is `mix32(seed + i * G) >> 24`.
-fn noise(w: usize, h: usize, cn: usize, seed: u32) -> Vec<u8> {
-    (0..w * h * cn)
-        .map(|i| (mix32(seed.wrapping_add((i as u32).wrapping_mul(0x9e37_79b9))) >> 24) as u8)
-        .collect()
-}
-
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
+use common::{fnv, noise};
 
 /// Resizes the raw interleaved picture `data` (`cn` channels) and returns the output bytes.
 fn run(

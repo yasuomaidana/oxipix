@@ -1,0 +1,75 @@
+//! Orientation by the intensity centroid of the disc around a keypoint.
+
+use super::KeyPoint;
+use super::level::Level;
+use super::math::fast_atan2;
+
+/// The disc of radius `patch_size / 2`: the half width of each row `0..=radius`.
+pub(super) struct Patch {
+    half_widths: Vec<isize>,
+}
+
+impl Patch {
+    /// The half widths as OpenCV computes them: rounded from the circle up to the diagonal, then mirrored about
+    /// it so that the disc is symmetric.
+    pub(super) fn new(patch_size: u32) -> Self {
+        let radius = (patch_size / 2) as usize;
+        let diagonal = radius as f32 * 2.0f32.sqrt() / 2.0;
+        let (top, bottom) = ((diagonal + 1.0).floor() as usize, diagonal.ceil() as usize);
+        let mut widths = vec![0usize; radius + 2];
+        for (v, width) in widths.iter_mut().enumerate().take(top + 1) {
+            *width = ((radius * radius).saturating_sub(v * v) as f64)
+                .sqrt()
+                .round_ties_even() as usize;
+        }
+        let mut mirrored = 0;
+        for v in (bottom..=radius).rev() {
+            while widths[mirrored] == widths[mirrored + 1] {
+                mirrored += 1;
+            }
+            widths[v] = mirrored;
+            mirrored += 1;
+        }
+        widths.truncate(radius + 1);
+        Self {
+            half_widths: widths.into_iter().map(|w| w as isize).collect(),
+        }
+    }
+
+    /// The direction in degrees from a keypoint, in the coordinates of its level, to the centre of mass of the
+    /// disc around it.
+    pub(super) fn angle(&self, level: &Level<'_>, k: &KeyPoint) -> f32 {
+        let (x, y) = (k.x as isize, k.y as isize);
+        let (mut m01, mut m10) = (0i32, 0i32);
+        let radius = self.half_widths.len() as isize - 1;
+        for v in -radius..=radius {
+            let half = self.half_widths[v.unsigned_abs()];
+            for u in -half..=half {
+                let value = i32::from(level.mirrored(x + u, y + v));
+                m10 = m10.wrapping_add(value.wrapping_mul(u as i32));
+                m01 = m01.wrapping_add(value.wrapping_mul(v as i32));
+            }
+        }
+        fast_atan2(m01 as f32, m10 as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_disc_of_the_default_patch_is_opencvs() {
+        let widths = Patch::new(31).half_widths;
+        assert_eq!(
+            widths,
+            [15, 15, 15, 15, 14, 14, 14, 13, 13, 12, 11, 10, 9, 8, 6, 3]
+        );
+    }
+
+    #[test]
+    fn small_patches_have_a_disc_too() {
+        assert_eq!(Patch::new(2).half_widths.len(), 2);
+        assert_eq!(Patch::new(3).half_widths.len(), 2);
+    }
+}
