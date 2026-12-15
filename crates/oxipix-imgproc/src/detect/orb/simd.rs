@@ -1,7 +1,8 @@
-//! The smoothing compiled for the instructions the processor has. On x86_64 the wider registers only change the
-//! speed: whether multiply and add are fused is chosen by the caller.
+//! The vector loops of ORB compiled for the instructions the processor has. On x86_64 the wider registers only
+//! change the speed: Rust does not fuse a multiply and an add on its own, and the smoothing is told whether to.
 
 use super::smooth::{Buffers, patch_with};
+use super::turn::{Offsets, Pattern, turn_into};
 use image::GrayImage;
 use std::ops::Range;
 
@@ -26,6 +27,28 @@ fn avx2(fused: bool, image: &GrayImage, ranges: Ranges, buffers: &mut Buffers) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn turn_avx2(pattern: &Pattern, angle: f32, out: &mut Offsets) {
+    turn_into(pattern, angle, out);
+}
+
+/// Whether the AVX2 versions may run.
+#[cfg(target_arch = "x86_64")]
+fn has_avx2() -> bool {
+    std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+}
+
+/// [`turn_into`].
+pub(super) fn turn(pattern: &Pattern, angle: f32, out: &mut Offsets) {
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2() {
+        // SAFETY: the processor has the features the function is compiled for.
+        return unsafe { turn_avx2(pattern, angle, out) };
+    }
+    turn_into(pattern, angle, out);
+}
+
 /// `patch_with` for the columns `xs` and rows `ys`.
 pub(super) fn run(
     fused: bool,
@@ -35,7 +58,7 @@ pub(super) fn run(
     buffers: &mut Buffers,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+    if has_avx2() {
         // SAFETY: the processor has the features the function is compiled for.
         return unsafe { avx2(fused, image, (xs, ys), buffers) };
     }
