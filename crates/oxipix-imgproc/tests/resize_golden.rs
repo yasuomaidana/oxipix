@@ -1,7 +1,7 @@
 //! `resize` against hashes of OpenCV 5.1.0 output on pseudo-random pictures.
 //!
 //! Each line of a CSV under `tests/data/` is `mode,cn,sw,sh,dw,dh,seed,src_fnv1a64,out_fnv1a64`: the mode is
-//! `portable` or `kleidi`, the source is the `noise(w, h, cn, seed)` picture of the golden generators and the
+//! `portable`, `kleidi` or `exact` (`INTER_LINEAR_EXACT`), the source is the `noise(w, h, cn, seed)` picture of the golden generators and the
 //! hashes are FNV-1a 64 over the interleaved bytes. To add goldens (for example from an x86_64 build of
 //! OpenCV), drop another `resize_*.csv` file next to these; nothing else changes. Set `OXIPIX_RESIZE_CSV` to a
 //! file to check a larger local corpus as well.
@@ -60,6 +60,7 @@ fn check(text: &str) -> (usize, Vec<String>) {
         let n = |i: usize| f[i].parse::<usize>().unwrap();
         let compat = match f[0] {
             "portable" => ResizeCompat::Portable,
+            "exact" => ResizeCompat::Exact,
             _ => ResizeCompat::KleidiCv,
         };
         let (cn, sw, sh, dw, dh) = (n(1), n(2), n(3), n(4), n(5));

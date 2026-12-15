@@ -13,13 +13,18 @@ pub(crate) mod sealed {
         WarpPerspective,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         Undistort,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        ResizeExact,
     }
 
-    /// One compute pass: the source at binding 0, then the uniforms, then the destination.
+    /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the
+    /// destination.
     #[derive(Debug)]
     pub struct Step {
         pub kernel: KernelId,
         pub uniforms: Vec<Vec<u8>>,
+        /// Read-only storage buffers, for data too large for a uniform.
+        pub tables: Vec<Vec<u8>>,
         /// Invocations in x and y. Pixels for RGBA; a kernel on packed grey passes words per row.
         pub grid: (u32, u32),
     }
@@ -100,6 +105,7 @@ impl Kernel for Convolve3x3 {
                 bytemuck::cast_slice(&weights).to_vec(),
                 bytemuck::cast_slice(&dims).to_vec(),
             ],
+            tables: Vec::new(),
             grid: (width, height),
         }
     }
@@ -134,6 +140,7 @@ impl Kernel for WarpPerspective {
         Step {
             kernel: KernelId::WarpPerspective,
             uniforms: vec![bytemuck::cast_slice(&u).to_vec()],
+            tables: Vec::new(),
             grid: (dst_w, dst_h),
         }
     }
@@ -163,6 +170,7 @@ pub(crate) fn undistort_step(
     Step {
         kernel: KernelId::Undistort,
         uniforms: vec![bytemuck::cast_slice(&u).to_vec()],
+        tables: Vec::new(),
         grid: (width, height),
     }
 }
@@ -199,6 +207,53 @@ impl Kernel for Undistort {
 
 #[cfg(feature = "imgproc")]
 impl GpuOp for Undistort {}
+
+/// Bilinear resize of grey pictures with `INTER_LINEAR_EXACT`, the pyramid step of ORB. Gray only.
+/// CPU twin: [`oxipix_imgproc::geometry::resize::resize`] with [`ResizeCompat::Exact`].
+///
+/// [`ResizeCompat::Exact`]: oxipix_imgproc::geometry::resize::ResizeCompat::Exact
+#[cfg(feature = "imgproc")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResizeExact {
+    /// Width of the result.
+    pub width: u32,
+    /// Height of the result.
+    pub height: u32,
+}
+
+#[cfg(feature = "imgproc")]
+impl Kernel for ResizeExact {
+    fn step(&self, width: u32, height: u32) -> Step {
+        use oxipix_imgproc::geometry::resize::exact_axis;
+        let dims = [width, height, self.width, self.height];
+        let mut taps = exact_axis(width as usize, self.width as usize);
+        taps.extend(exact_axis(height as usize, self.height as usize));
+        Step {
+            kernel: KernelId::ResizeExact,
+            uniforms: vec![bytemuck::cast_slice(&dims).to_vec()],
+            tables: vec![bytemuck::cast_slice(&taps).to_vec()],
+            grid: (GpuChannels::Gray.words_per_row(self.width), self.height),
+        }
+    }
+
+    fn cpu(&self, pixels: &[u8], width: u32, height: u32, _: GpuChannels) -> Vec<u8> {
+        use oxipix_imgproc::geometry::resize::{ResizeCompat, resize};
+        let copy = image::GrayImage::from_raw(width, height, pixels.to_vec())
+            .expect("buffer matches dimensions");
+        resize(&copy, self.width, self.height, ResizeCompat::Exact).into_raw()
+    }
+}
+
+#[cfg(feature = "imgproc")]
+impl GpuOp for ResizeExact {
+    fn output_size(&self, _: u32, _: u32) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn output_channels(&self, input: GpuChannels) -> Option<GpuChannels> {
+        (input == GpuChannels::Gray).then_some(input)
+    }
+}
 
 #[cfg(test)]
 mod tests {

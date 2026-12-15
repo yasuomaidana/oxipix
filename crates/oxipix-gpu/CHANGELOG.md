@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `ResizeExact` chain operation (with `imgproc`): `INTER_LINEAR_EXACT` on resident grey pictures, byte-equal to the
+  CPU twin (OXI-151).
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
