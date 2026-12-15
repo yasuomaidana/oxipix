@@ -13,7 +13,10 @@ pub(super) fn blur(image: &GrayImage) -> GrayImage {
     blur_with(image, filters_fuse())
 }
 
-fn blur_with(image: &GrayImage, fused: bool) -> GrayImage {
+/// [`blur`] with the rounding given: fused as on arm64 and on x86_64 with AVX2, or not. For the golden tests.
+#[doc(hidden)]
+#[must_use]
+pub fn blur_with(image: &GrayImage, fused: bool) -> GrayImage {
     if image.is_empty() {
         return image.clone();
     }
