@@ -53,7 +53,7 @@ const SPARE: usize = 32;
 
 /// Index `i` mirrored into `0..len` without repeating the edge (`BORDER_REFLECT_101`).
 #[inline]
-fn reflect_101(i: isize, len: usize) -> usize {
+pub(crate) fn reflect_101(i: isize, len: usize) -> usize {
     // Almost every index is inside, and the folding below costs a division.
     if (0..len as isize).contains(&i) {
         return i as usize;
