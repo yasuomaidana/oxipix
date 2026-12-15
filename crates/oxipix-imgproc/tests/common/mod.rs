@@ -1,4 +1,5 @@
 //! Helpers shared by the golden tests.
+#![allow(dead_code)]
 
 /// A 32-bit integer hash (the mixer of the golden-picture generators).
 pub fn mix32(mut z: u32) -> u32 {

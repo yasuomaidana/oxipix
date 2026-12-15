@@ -13,6 +13,9 @@ mod common;
 #[path = "common/pictures.rs"]
 mod pictures;
 
+/// Keypoint positions and their descriptors.
+type Features = (Vec<(f32, f32)>, Vec<Descriptor>);
+
 /// The share of the matches between a picture and its quarter turn that land within 3 pixels.
 fn inliers(
     a: &[(f32, f32)],
@@ -35,13 +38,13 @@ fn inliers(
     good as f32 / matches.len().max(1) as f32
 }
 
-fn orb(image: &GrayImage) -> (Vec<(f32, f32)>, Vec<Descriptor>) {
+fn orb(image: &GrayImage) -> Features {
     let (keypoints, descriptors) = orb_detect_and_compute(image, &OrbParams::default()).unwrap();
     (keypoints.iter().map(|k| (k.x, k.y)).collect(), descriptors)
 }
 
 /// The 500 strongest FAST corners and their axis-aligned BRIEF, sampled at the points of a fixed grid.
-fn upright(image: &GrayImage) -> (Vec<(f32, f32)>, Vec<Descriptor>) {
+fn upright(image: &GrayImage) -> Features {
     let (w, h) = image.dimensions();
     let inside = |v: u32, side: u32| v >= features::MARGIN && v < side - features::MARGIN;
     let corners = features::fast(image, 20, true)
@@ -70,7 +73,7 @@ fn orientation_is_what_survives_a_quarter_turn() {
     let image = pictures::input("building", 0, 0, 0);
     let turned = pictures::transform(&image, "rot90");
     let size = image.dimensions();
-    let share = |describe: fn(&GrayImage) -> (Vec<(f32, f32)>, Vec<Descriptor>)| {
+    let share = |describe: fn(&GrayImage) -> Features| {
         let ((a, da), (b, db)) = (describe(&image), describe(&turned));
         inliers(&a, &b, &da, &db, size)
     };
