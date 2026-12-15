@@ -1,6 +1,7 @@
 // Writes the ORB goldens from the OpenCV 5.1.0 this program is linked against. See gen_orb_golden.sh.
 //
 //   gen_orb_golden <dir with building.png and box.png> <out dir> <tag>
+//   gen_orb_golden fuzz <count> <out file>
 //
 // orb_<tag>.csv     one `case` line per input and parameter set, followed by its `kp` lines, in output order.
 // retain_<tag>.csv  the order KeyPointsFilter::retainBest leaves (the standard library's nth_element + partition).
@@ -157,6 +158,40 @@ static void orb_cases(FILE* out, const std::string& images) {
     }
 }
 
+// `count` random inputs and parameter sets, for a black-box comparison beyond the recorded goldens: point the
+// `orb_golden` test at the file with ORB_GOLDEN.
+static Params random_params(uint32_t seed) {
+    auto pick = [seed](uint32_t n, uint32_t below) { return mix32(seed + G * n) % below; };
+    Params p;
+    p.nf = 1 + pick(1, 2000);
+    p.sf = 1.05f + 0.001f * pick(2, 950);
+    p.nl = 1 + pick(3, 10);
+    p.et = pick(4, 50);
+    p.fl = pick(5, 4) == 0 ? 1 + pick(6, 3) : 0;
+    p.score = pick(7, 4) == 0;
+    p.ps = pick(8, 3) == 0 ? 2 + pick(9, 60) : 31;
+    p.ft = 1 + pick(10, 60);
+    p.mask = pick(11, 5) == 0;
+    return p;
+}
+
+static void fuzz_cases(FILE* out, uint32_t count) {
+    const char* transforms[] = {"none", "rot30", "rot90", "rot180", "half", "s144"};
+    uint32_t skipped = 0;
+    for (uint32_t c = 0; c < count; c++) {
+        const uint32_t seed = mix32(c + 77);
+        const int w = 20 + mix32(seed ^ 1) % 680, h = 20 + mix32(seed ^ 2) % 500;
+        const bool noisy = mix32(seed ^ 3) % 4 == 0;
+        cv::Mat base = noisy ? noise(w, h, seed) : scene(w, h, seed);
+        try {
+            orb_case(out, noisy ? "noise" : "scene", transforms[mix32(seed ^ 4) % 6], base, seed, random_params(seed));
+        } catch (const cv::Exception&) {
+            skipped++;  // OpenCV asserts when a pyramid level has no pixel: there is nothing to compare with.
+        }
+    }
+    std::printf("%u cases, %u that OpenCV refused\n", count - skipped, skipped);
+}
+
 // McIlroy's adversary: values chosen while nth_element runs, so that it takes its worst-case path.
 static std::vector<int> adversary(int n, int nth) {
     std::vector<int> value(n, n), index(n);
@@ -231,6 +266,13 @@ static void blur_cases(FILE* out) {
 
 int main(int argc, char** argv) {
     if (argc != 4) return 2;
+    if (std::string(argv[1]) == "fuzz") {
+        FILE* f = std::fopen(argv[3], "wb");
+        CV_Assert(f);
+        fuzz_cases(f, std::atoi(argv[2]));
+        std::fclose(f);
+        return 0;
+    }
     const std::string images = argv[1], dir = argv[2], tag = argv[3];
     auto open = [&](const char* kind) {
         FILE* f = std::fopen((dir + "/" + kind + "_" + tag + ".csv").c_str(), "wb");
