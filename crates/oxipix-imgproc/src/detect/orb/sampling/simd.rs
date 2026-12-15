@@ -42,7 +42,7 @@ fn avx2_usable(allowed: bool) -> bool {
 }
 
 /// [`turn_into`].
-pub(super) fn turn(pattern: &Pattern, angle: f32, out: &mut Offsets) {
+pub(in crate::detect::orb) fn turn(pattern: &Pattern, angle: f32, out: &mut Offsets) {
     turn_on(true, pattern, angle, out);
 }
 
@@ -58,7 +58,7 @@ fn turn_on(wide: bool, pattern: &Pattern, angle: f32, out: &mut Offsets) {
 }
 
 /// `patch_with` for the columns `xs` and rows `ys`.
-pub(super) fn run(
+pub(in crate::detect::orb) fn run(
     fused: bool,
     image: &GrayImage,
     xs: Range<usize>,

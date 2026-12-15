@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `ResizeExact` chain operation (with `imgproc`): `INTER_LINEAR_EXACT` on resident grey pictures, byte-equal to the
   CPU twin (OXI-151).
+- `orb::detect_and_compute` (with `imgproc`): ORB on a resident grey picture, keypoints and descriptors equal to
+  `oxipix_imgproc::orb`. One upload and two small readbacks (the corners, then the descriptors) (OXI-155).
 
 ## [0.2.0] - 2026-12-14
 

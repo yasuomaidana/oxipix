@@ -16,18 +16,19 @@ mod math;
 mod pattern;
 mod random;
 mod retain;
-mod simd;
-mod smooth;
-mod turn;
+mod sampling;
+#[doc(hidden)]
+pub mod stages;
+use sampling::{simd, smooth, turn};
 mod types;
 
 #[doc(hidden)]
 pub use smooth::blur_with;
 pub use types::{KeyPoint, OrbError, OrbParams, OrbScore, descriptor_bytes};
 
-use super::features::{Descriptor, fast};
+use super::features::{Corner, Descriptor, fast};
 use image::GrayImage;
-use level::{Level, Pyramid};
+use level::Pyramid;
 
 /// `cv::ORB::detect`: oriented keypoints over a scale pyramid, the strongest `n_features` of them.
 ///
@@ -118,43 +119,67 @@ fn detect(pyramid: &Pyramid<'_>, params: &OrbParams) -> Vec<KeyPoint> {
         .zip(budgets)
         .enumerate()
         .flat_map(|(octave, (level, budget))| {
-            let mut found = candidates(level, octave as u32, budget, params);
-            if params.score == OrbScore::Harris {
-                found
-                    .iter_mut()
-                    .for_each(|k| k.response = harris::response(level, k));
-                retain::best(&mut found, budget);
-            }
-            for k in &mut found {
-                k.angle = patch.angle(level, k);
-                k.x *= level.scale;
-                k.y *= level.scale;
-            }
-            found
+            let corners = fast(&level.image, params.fast_threshold, true)
+                .into_iter()
+                .filter(|c| level.allows(c.x, c.y));
+            let ranking = Ranking {
+                octave: octave as u32,
+                scale: level.scale,
+                size: level.image.dimensions(),
+                budget,
+                params,
+            };
+            ranking.run(
+                corners,
+                |k| harris::response(level, k),
+                |k| patch.angle(level, k),
+            )
         })
         .collect()
 }
 
-/// The FAST corners of one level, away from its border, the strongest first ones kept.
-fn candidates(level: &Level<'_>, octave: u32, budget: usize, params: &OrbParams) -> Vec<KeyPoint> {
-    let size = params.patch_size as f32 * level.scale;
-    let mut found: Vec<KeyPoint> = fast(&level.image, params.fast_threshold, true)
-        .into_iter()
-        .filter(|c| level.allows(c.x, c.y))
-        .map(|c| KeyPoint {
-            x: c.x as f32,
-            y: c.y as f32,
-            size,
-            angle: -1.0,
-            response: c.score as f32,
-            octave,
-        })
-        .collect();
-    retain::inside_level(&mut found, level.image.dimensions(), params.edge_threshold);
-    let keep = match params.score {
-        OrbScore::Harris => budget.saturating_mul(2),
-        OrbScore::Fast => budget,
-    };
-    retain::best(&mut found, keep);
-    found
+/// How the corners of one level become its keypoints, wherever they and their sums were computed.
+struct Ranking<'a> {
+    octave: u32,
+    scale: f32,
+    size: (u32, u32),
+    budget: usize,
+    params: &'a OrbParams,
+}
+
+impl Ranking<'_> {
+    /// Keeps the corners away from the border, the strongest first ones by their FAST score and then by
+    /// `response`, orients them by `angle` and puts them in the coordinates of the input.
+    fn run(
+        &self,
+        corners: impl Iterator<Item = Corner>,
+        response: impl Fn(&KeyPoint) -> f32,
+        angle: impl Fn(&KeyPoint) -> f32,
+    ) -> Vec<KeyPoint> {
+        let size = self.params.patch_size as f32 * self.scale;
+        let mut found: Vec<KeyPoint> = corners
+            .map(|c| KeyPoint {
+                x: c.x as f32,
+                y: c.y as f32,
+                size,
+                angle: -1.0,
+                response: c.score as f32,
+                octave: self.octave,
+            })
+            .collect();
+        retain::inside_level(&mut found, self.size, self.params.edge_threshold);
+        let harris = self.params.score == OrbScore::Harris;
+        let first_keep = self.budget.saturating_mul(if harris { 2 } else { 1 });
+        retain::best(&mut found, first_keep);
+        if harris {
+            found.iter_mut().for_each(|k| k.response = response(k));
+            retain::best(&mut found, self.budget);
+        }
+        for k in &mut found {
+            k.angle = angle(k);
+            k.x *= self.scale;
+            k.y *= self.scale;
+        }
+        found
+    }
 }

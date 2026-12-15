@@ -13,5 +13,14 @@ pub const PERSPECTIVE_WARP_WGSL: &str = include_str!("shaders/perspective_warp.w
 /// Bilinear samples; positions outside the source give transparent black, like the CPU `undistort`.
 pub const UNDISTORT_WGSL: &str = include_str!("shaders/undistort.wgsl");
 
+/// WGSL compute shader for the FAST strengths of ORB.
+pub const ORB_SCORE_WGSL: &str = include_str!("shaders/orb_score.wgsl");
+
+/// WGSL compute shader for ORB's non-maximum suppression and integer sums.
+pub const ORB_CORNERS_WGSL: &str = include_str!("shaders/orb_corners.wgsl");
+
+/// WGSL compute shader for ORB's rotated BRIEF, equal to the CPU bit for bit.
+pub const ORB_BRIEF_WGSL: &str = include_str!("shaders/orb_brief.wgsl");
+
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");

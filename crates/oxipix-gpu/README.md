@@ -45,6 +45,16 @@ assert_eq!(levels.len(), 2);
 |---|---|---|
 | `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort` and `ResizeExact` operations |
 
+## ORB on the device
+
+`orb::detect_and_compute` takes a resident grey picture, so it can end a chain with one upload. The device builds the
+pyramid, finds the FAST corners with their integer sums and samples the descriptors; the processor ranks and
+orients the corners. Only the corners and the descriptors come back. The result equals `oxipix_imgproc::orb`, which
+equals OpenCV 5.1.0 on its three reference platforms: the shader does integer work, and for the descriptor's float
+blur it falls back to exact integer arithmetic wherever a backend's rounding could matter. Checked on Metal; other
+backends are not tested here. Whether it is faster than the CPU depends on the device and the picture and has not
+been measured.
+
 ## Shader implementation
 
 The WGSL sources are kept in `src/shaders/` and embedded by `src/shaders.rs`; they are included in
@@ -75,6 +85,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuContext::{global, new, new_async, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
+| `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
 | `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` and `ResizeExact` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |

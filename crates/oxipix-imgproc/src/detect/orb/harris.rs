@@ -5,7 +5,7 @@ use super::level::Level;
 use super::math::mul_add;
 
 /// The sums of `ix * ix`, `iy * iy` and `ix * iy` over the 7x7 window around `(x, y)`.
-fn sums(level: &Level<'_>, x: isize, y: isize) -> (i32, i32, i32) {
+pub(super) fn sums(level: &Level<'_>, (x, y): (isize, isize)) -> (i32, i32, i32) {
     let mut buffer = Vec::new();
     let (pixels, stride) = level.square((x, y), 4, &mut buffer);
     // Nine pixels of nine rows, widened once.
@@ -37,7 +37,7 @@ pub(super) fn score((a, b, c): (i32, i32, i32)) -> f32 {
 
 /// The response of a keypoint still in the coordinates of its level.
 pub(super) fn response(level: &Level<'_>, k: &KeyPoint) -> f32 {
-    score(sums(level, k.x as isize, k.y as isize))
+    score(sums(level, (k.x as isize, k.y as isize)))
 }
 
 #[cfg(test)]
