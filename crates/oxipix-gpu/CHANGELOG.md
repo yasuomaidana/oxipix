@@ -4,9 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
-- `oxipix-gpu` split out of the `oxipix` crate (OXI-116). Not yet published. Earlier history is in the
+- `oxipix-gpu` split out of the `oxipix` crate (OXI-116). First release. Earlier history is in the
   [`oxipix` changelog](https://github.com/yasuomaidana/oxipix/blob/main/CHANGELOG.md).
 - Resident images (OXI-113): `GpuImage` with `GpuContext::upload` and `create_image`, `download` and
   `download_async`, for `Luma<u8>` (four pixels per `u32`, rows padded to a word) and `Rgba<u8>`.

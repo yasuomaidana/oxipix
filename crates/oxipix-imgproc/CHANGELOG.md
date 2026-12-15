@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
 - `imgproc::resize::{resize, resize_into}` with `ResizeCompat::{Portable, KleidiCv}` (OXI-145): `cv::resize` with
@@ -14,7 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `apple-pool` feature (on by default, effective only on Apple targets with `parallel`): the Apple worker pool is
   optional. Without it the pool, its `unsafe` code and `Box::leak` are not compiled and bands use the portable path
   (ADR-0006 unsafe containment) (OXI-130).
-- `oxipix-imgproc` split out of the `oxipix` crate (OXI-116). Not yet published. Earlier history is in the
+- `oxipix-imgproc` split out of the `oxipix` crate (OXI-116). First release. Earlier history is in the
   [`oxipix` changelog](https://github.com/yasuomaidana/oxipix/blob/main/CHANGELOG.md).
 - `features::fast(image, threshold, non_max_suppression)`: `cv::FAST` (`TYPE_9_16`) exactly (corners, responses
   and order) and threaded with `parallel` (OXI-132). Timings against OpenCV 5.1.0 (at most 1.03x in every measured
