@@ -11,9 +11,11 @@ pub fn mix32(mut z: u32) -> u32 {
 
 /// FNV-1a 64 of `bytes`.
 pub fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// The byte at element index `i` of a `w * h * cn` picture is `mix32(seed + i * G) >> 24`.

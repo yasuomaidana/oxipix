@@ -85,4 +85,4 @@ pub(super) fn inside_picture(keypoints: &mut Vec<KeyPoint>, (w, h): (u32, u32), 
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

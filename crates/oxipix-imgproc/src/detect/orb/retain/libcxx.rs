@@ -131,49 +131,63 @@ fn sorted(v: &[KeyPoint]) -> bool {
     v.windows(2).all(|w| !before(&w[1], &w[0]))
 }
 
+/// One partition of `first..last`, more than seven elements long: the range that still holds `nth`, or `None`
+/// when it is in place.
+fn narrow(v: &mut [KeyPoint], nth: usize, first: usize, last: usize) -> Option<(usize, usize)> {
+    let middle = first + (last - first) / 2;
+    let end = last - 1;
+    let mut swaps = u32::from(sort3(v, first, middle, end));
+    let mut j = end;
+    if !before(&v[first], &v[middle]) {
+        // The first element ties the pivot: look for a stronger one from the back.
+        let Some(found) = last_before(v, first, j, middle) else {
+            let rest = split_equal(v, first, last).filter(|&rest| nth >= rest);
+            return rest.map(|rest| (rest, last));
+        };
+        j = found;
+        v.swap(first, j);
+        swaps += 1;
+    }
+    let (i, pivot) = split(v, first, j, middle, &mut swaps);
+    if i != pivot && before(&v[pivot], &v[i]) {
+        v.swap(i, pivot);
+        swaps += 1;
+    }
+    let side = if nth < i { first..i } else { i..last };
+    if nth == i || (swaps == 0 && sorted(&v[side])) {
+        return None;
+    }
+    Some(if nth < i { (first, i) } else { (i + 1, last) })
+}
+
 pub(super) fn nth_element(v: &mut [KeyPoint], nth: usize) {
     let (mut first, mut last) = (0, v.len());
-    loop {
-        if nth == last {
-            return;
-        }
-        let len = last - first;
-        if len <= 7 {
+    while nth != last {
+        if last - first <= 7 {
             small(&mut v[first..last]);
             return;
         }
-        let middle = first + len / 2;
-        let end = last - 1;
-        let mut swaps = u32::from(sort3(v, first, middle, end));
-        let mut j = end;
-        if !before(&v[first], &v[middle]) {
-            // The first element ties the pivot: look for a stronger one from the back.
-            let Some(found) = last_before(v, first, j, middle) else {
-                match split_equal(v, first, last) {
-                    Some(rest) if nth >= rest => first = rest,
-                    _ => return,
-                }
-                continue;
-            };
-            j = found;
-            v.swap(first, j);
-            swaps += 1;
-        }
-        let (i, pivot) = split(v, first, j, middle, &mut swaps);
-        if i != pivot && before(&v[pivot], &v[i]) {
-            v.swap(i, pivot);
-            swaps += 1;
-        }
-        if nth == i {
+        let Some(range) = narrow(v, nth, first, last) else {
             return;
-        }
-        if swaps == 0 && sorted(if nth < i { &v[first..i] } else { &v[i..last] }) {
-            return;
-        }
-        if nth < i {
-            last = i;
-        } else {
-            first = i + 1;
-        }
+        };
+        (first, last) = range;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::orb::retain::tests::list;
+
+    #[test]
+    fn equal_elements_are_split_from_the_rest() {
+        let split = |responses: &[u32]| {
+            let mut v = list(responses);
+            split_equal(&mut v, 0, responses.len())
+        };
+        assert_eq!(split(&[9, 9, 9]), None);
+        // The only weaker element is swapped to the end, which leaves nothing to scan.
+        assert_eq!(split(&[9, 8, 9]), None);
+        assert_eq!(split(&[9, 8, 9, 8, 9, 8]), Some(3));
     }
 }
