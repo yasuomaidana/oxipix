@@ -55,22 +55,28 @@ fn blend(first: u16, second: u16, weight: u16) -> u16 {
     first * (256 - weight) + second * weight
 }
 
-/// Resamples one source row of `channels`-channel pixels to `columns.len()` pixels.
-fn horizontal(line: &[u8], columns: &[Tap], channels: usize, out: &mut [u16]) {
-    for (pixel, tap) in out.chunks_exact_mut(channels).zip(columns) {
-        for (c, o) in pixel.iter_mut().enumerate() {
-            let at = |i: usize| u16::from(line[i * channels + c]);
-            *o = blend(at(tap.first), at(tap.second), tap.weight);
+/// Resamples one source row of `C`-channel pixels to `columns.len()` pixels.
+fn resample<const C: usize>(line: &[u8], columns: &[Tap], out: &mut [u16]) {
+    for (pixel, tap) in out.as_chunks_mut::<C>().0.iter_mut().zip(columns) {
+        let at = |i: usize| &line[i * C..][..C];
+        for ((o, &a), &b) in pixel.iter_mut().zip(at(tap.first)).zip(at(tap.second)) {
+            *o = blend(u16::from(a), u16::from(b), tap.weight);
         }
     }
+}
+
+/// [`resample`] for 1 to 4 channels.
+fn horizontal(line: &[u8], columns: &[Tap], channels: usize, out: &mut [u16]) {
+    let by_channels = [resample::<1>, resample::<2>, resample::<3>, resample::<4>];
+    by_channels[channels - 1](line, columns, out);
 }
 
 /// Blends two resampled rows into bytes, rounding once.
 fn vertical<'a>(top: &[u16], bottom: &[u16], weight: u16, out: OutBuf<'a>) -> &'a mut [u8] {
     let (top, bottom) = (&top[..out.len()], &bottom[..out.len()]);
     let (w0, w1) = (u32::from(256 - weight), u32::from(weight));
-    out.fill_chunks::<1>(|i, o| {
-        o[0] = ((u32::from(top[i]) * w0 + u32::from(bottom[i]) * w1 + (1 << 15)) >> 16) as u8;
+    out.zip_from(top, bottom, |a, b| {
+        ((u32::from(a) * w0 + u32::from(b) * w1 + (1 << 15)) >> 16) as u8
     })
 }
 

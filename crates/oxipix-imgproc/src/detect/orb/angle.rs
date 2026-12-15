@@ -6,7 +6,7 @@ use super::math::fast_atan2;
 
 /// The disc of radius `patch_size / 2`: the half width of each row `0..=radius`.
 pub(super) struct Patch {
-    half_widths: Vec<isize>,
+    half_widths: Vec<usize>,
 }
 
 impl Patch {
@@ -32,23 +32,29 @@ impl Patch {
         }
         widths.truncate(radius + 1);
         Self {
-            half_widths: widths.into_iter().map(|w| w as isize).collect(),
+            half_widths: widths,
         }
     }
 
     /// The direction in degrees from a keypoint, in the coordinates of its level, to the centre of mass of the
     /// disc around it.
     pub(super) fn angle(&self, level: &Level<'_>, k: &KeyPoint) -> f32 {
-        let (x, y) = (k.x as isize, k.y as isize);
+        let radius = self.half_widths.len() - 1;
+        let mut buffer = Vec::new();
+        let (pixels, stride) = level.square((k.x as isize, k.y as isize), radius, &mut buffer);
         let (mut m01, mut m10) = (0i32, 0i32);
-        let radius = self.half_widths.len() as isize - 1;
-        for v in -radius..=radius {
-            let half = self.half_widths[v.unsigned_abs()];
-            for u in -half..=half {
-                let value = i32::from(level.mirrored(x + u, y + v));
-                m10 = m10.wrapping_add(value.wrapping_mul(u as i32));
-                m01 = m01.wrapping_add(value.wrapping_mul(v as i32));
+        for j in 0..=2 * radius {
+            let v = j as i32 - radius as i32;
+            let half = self.half_widths[v.unsigned_abs() as usize];
+            let row = &pixels[j * stride + radius - half..][..2 * half + 1];
+            let (mut sum, mut weighted) = (0i32, 0i32);
+            for (u, &value) in (-(half as i32)..).zip(row) {
+                let value = i32::from(value);
+                sum = sum.wrapping_add(value);
+                weighted = weighted.wrapping_add(value.wrapping_mul(u));
             }
+            m10 = m10.wrapping_add(weighted);
+            m01 = m01.wrapping_add(sum.wrapping_mul(v));
         }
         fast_atan2(m01 as f32, m10 as f32)
     }
