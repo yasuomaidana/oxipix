@@ -15,6 +15,15 @@ fn keypoint(i: usize, response: u32) -> KeyPoint {
     }
 }
 
+/// Keypoints with these responses.
+pub(super) fn list(responses: &[u32]) -> Vec<KeyPoint> {
+    responses
+        .iter()
+        .enumerate()
+        .map(|(i, r)| keypoint(i, *r))
+        .collect()
+}
+
 fn mix32(mut z: u32) -> u32 {
     z ^= z >> 16;
     z = z.wrapping_mul(0x7feb_352d);
@@ -78,19 +87,40 @@ fn the_order_is_opencvs(#[case] file: &str, #[case] nth_element: fn(&mut [KeyPoi
     );
 }
 
+/// Every `nth` of many short lists with few distinct values, where ties take the rarer paths.
 #[rstest]
 #[case(libcxx::nth_element)]
 #[case(libstdcxx::nth_element)]
 fn the_nth_strongest_lands_in_place(#[case] nth_element: fn(&mut [KeyPoint], usize)) {
-    for len in 1..200usize {
-        let mut list: Vec<KeyPoint> = (0..len)
-            .map(|i| keypoint(i, mix32((len * 1000 + i) as u32) % 7))
-            .collect();
-        let nth = len / 3;
-        let mut sorted: Vec<f32> = list.iter().map(|k| k.response).collect();
-        sorted.sort_by(|a, b| b.total_cmp(a));
-        nth_element(&mut list, nth);
-        assert_eq!(list[nth].response, sorted[nth], "{len}");
+    for (len, distinct) in (1..40usize).flat_map(|len| (1..5u32).map(move |d| (len, d))) {
+        for (nth, round) in (0..=len).flat_map(|nth| (0..8u32).map(move |r| (nth, r))) {
+            let seed = (len as u32) * 4096 + round * 512 + distinct;
+            let mut list: Vec<KeyPoint> = (0..len)
+                .map(|i| keypoint(i, mix32(seed.wrapping_add(i as u32)) % distinct))
+                .collect();
+            let mut sorted: Vec<f32> = list.iter().map(|k| k.response).collect();
+            sorted.sort_by(|a, b| b.total_cmp(a));
+            nth_element(&mut list, nth);
+            assert_eq!(list.get(nth).map(|k| k.response), sorted.get(nth).copied());
+        }
+    }
+}
+
+/// Lists already in order, strongest or weakest first, and all equal.
+#[rstest]
+#[case(libcxx::nth_element)]
+#[case(libstdcxx::nth_element)]
+fn ordered_lists_are_handled(#[case] nth_element: fn(&mut [KeyPoint], usize)) {
+    let patterns: [fn(u32) -> u32; 4] = [|i| i, |i| 1000 - i, |_| 7, |i| u32::from(i > 0)];
+    for (len, pattern) in (8..40u32).flat_map(|len| patterns.map(|p| (len, p))) {
+        for nth in 0..len as usize {
+            let mut list: Vec<KeyPoint> =
+                (0..len).map(|i| keypoint(i as usize, pattern(i))).collect();
+            let mut sorted: Vec<f32> = list.iter().map(|k| k.response).collect();
+            sorted.sort_by(|a, b| b.total_cmp(a));
+            nth_element(&mut list, nth);
+            assert_eq!(list[nth].response, sorted[nth], "{len} {nth}");
+        }
     }
 }
 

@@ -145,8 +145,8 @@ impl std::error::Error for OrbError {}
 #[must_use]
 pub fn descriptor_bytes(descriptor: &Descriptor) -> [u8; 32] {
     let mut bytes = [0; 32];
-    for (chunk, word) in bytes.chunks_exact_mut(8).zip(descriptor) {
-        chunk.copy_from_slice(&word.to_le_bytes());
+    for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(descriptor) {
+        *chunk = word.to_le_bytes();
     }
     bytes
 }

@@ -55,7 +55,7 @@ fn sift(v: &mut [KeyPoint], mut hole: usize, len: usize, value: KeyPoint) {
         v[hole] = v[child];
         hole = child;
     }
-    if len % 2 == 0 && child == (len - 2) / 2 {
+    if len.is_multiple_of(2) && child == (len - 2) / 2 {
         child = 2 * (child + 1);
         v[hole] = v[child - 1];
         hole = child - 1;
@@ -118,4 +118,21 @@ pub(super) fn nth_element(v: &mut [KeyPoint], nth: usize) {
         }
     }
     insertion_sort(&mut v[first..last]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::orb::retain::tests::list;
+
+    #[test]
+    fn a_heap_selection_keeps_the_strongest() {
+        for middle in [1, 2, 5] {
+            let mut v = list(&[5, 9, 1, 7, 3, 8, 2]);
+            heap_select(&mut v, middle);
+            let mut top: Vec<f32> = v[..middle].iter().map(|k| k.response).collect();
+            top.sort_by(|a, b| b.total_cmp(a));
+            assert_eq!(top, [9.0, 8.0, 7.0, 5.0, 3.0][..middle]);
+        }
+    }
 }
