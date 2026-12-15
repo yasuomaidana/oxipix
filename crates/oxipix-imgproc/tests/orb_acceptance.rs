@@ -156,3 +156,20 @@ fn compute_describes_keypoints_from_anywhere() {
     let refused = orb_compute(&image, &mut vec![at(64)], &params);
     assert_eq!(refused, Err(OrbError::InvalidOctave(64)));
 }
+
+/// Levels that round to no pixel at all, which OpenCV asserts on.
+#[rstest]
+#[case(1, 1)]
+#[case(3, 200)]
+#[case(200, 3)]
+#[case(70, 70)]
+fn levels_without_pixels_are_skipped(#[case] w: u32, #[case] h: u32) {
+    let params = OrbParams {
+        scale_factor: 4.0,
+        n_levels: 12,
+        edge_threshold: 0,
+        ..OrbParams::default()
+    };
+    let (keypoints, _) = orb_detect_and_compute(&pictures::scene(w, h, 5), &params).unwrap();
+    assert!(keypoints.iter().all(|k| k.octave < 4));
+}

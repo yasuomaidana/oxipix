@@ -178,8 +178,9 @@ fn every_keypoint_and_descriptor_equals_opencv() {
         return;
     };
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/orb");
-    let text = std::fs::read_to_string(format!("{dir}/{file}")).unwrap();
-    let cases = cases(&text);
+    // ORB_GOLDEN names another file made by the generator, such as a random one.
+    let path = std::env::var("ORB_GOLDEN").unwrap_or_else(|_| format!("{dir}/{file}"));
+    let cases = cases(&std::fs::read_to_string(path).unwrap());
     assert!(cases.len() >= 40);
     let bad: Vec<String> = cases
         .iter()
