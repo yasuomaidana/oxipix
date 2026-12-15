@@ -35,6 +35,8 @@ pub use context::{GpuContext, GpuError};
 pub use ext::GAUSSIAN_3X3;
 pub use ext::GpuImageExt;
 #[cfg(feature = "imgproc")]
+pub use op::ResizeExact;
+#[cfg(feature = "imgproc")]
 pub use op::Undistort;
 pub use op::{Convolve3x3, GpuOp, WarpPerspective};
 pub use pool::PoolStats;

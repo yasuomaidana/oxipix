@@ -2,6 +2,8 @@
 //! Every test that needs a device is skipped when there is no GPU adapter.
 
 use image::{GrayImage, Rgba, RgbaImage};
+#[cfg(feature = "imgproc")]
+use oxipix_gpu::ResizeExact;
 use oxipix_gpu::{
     Convolve3x3, GpuChannels, GpuContext, GpuError, GpuImage, GpuOp, WarpPerspective,
 };
@@ -244,4 +246,66 @@ fn the_undistort_twin_matches_the_imgproc_kernel(picture: RgbaImage) {
         &picture,
         &want,
     );
+}
+
+/// A grey picture with a different value at nearly every pixel.
+#[cfg(feature = "imgproc")]
+fn grey(width: u32, height: u32) -> GrayImage {
+    GrayImage::from_fn(width, height, |x, y| {
+        image::Luma([((x * 7 + y * 13) ^ (x * y)) as u8])
+    })
+}
+
+/// The exact resize is all integer arithmetic, so the GPU must equal the CPU twin on every byte.
+#[cfg(feature = "imgproc")]
+#[rstest]
+#[case((97, 61), (81, 51))]
+#[case((64, 48), (32, 24))]
+#[case((13, 9), (29, 17))]
+#[case((1, 1), (6, 3))]
+#[case((40, 30), (40, 30))]
+#[case((640, 480), (533, 400))]
+fn exact_resize_matches_its_twin(
+    context: Option<GpuContext>,
+    #[case] (sw, sh): (u32, u32),
+    #[case] (width, height): (u32, u32),
+) {
+    let Some(ctx) = context else { return };
+    let (picture, op) = (grey(sw, sh), ResizeExact { width, height });
+    let out = ctx
+        .chain()
+        .then(op)
+        .run(&ctx.upload(&picture).unwrap())
+        .unwrap();
+    assert_eq!(
+        (out.width(), out.height(), out.channels()),
+        (width, height, GpuChannels::Gray)
+    );
+    let want = op
+        .run_cpu(picture.as_raw(), sw, sh, GpuChannels::Gray)
+        .unwrap();
+    assert_eq!(out.download::<image::Luma<u8>>().unwrap().into_raw(), want);
+}
+
+/// A pyramid is one submission in which every level reads the previous one.
+#[cfg(feature = "imgproc")]
+#[rstest]
+fn exact_resize_builds_a_pyramid(context: Option<GpuContext>) {
+    let Some(ctx) = context else { return };
+    let sizes = [(83, 67), (69, 56), (58, 47)];
+    let chain = sizes.iter().fold(ctx.chain(), |chain, &(width, height)| {
+        chain.then(ResizeExact { width, height })
+    });
+    let levels = chain
+        .run_keep_all(&ctx.upload(&grey(100, 80)).unwrap())
+        .unwrap();
+    let mut level = grey(100, 80).into_raw();
+    let mut size = (100, 80);
+    for (out, &(width, height)) in levels.iter().zip(&sizes) {
+        level = ResizeExact { width, height }
+            .run_cpu(&level, size.0, size.1, GpuChannels::Gray)
+            .unwrap();
+        size = (width, height);
+        assert_eq!(out.download::<image::Luma<u8>>().unwrap().into_raw(), level);
+    }
 }

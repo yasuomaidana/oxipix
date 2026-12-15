@@ -24,6 +24,9 @@ mod kleidi;
 mod plan;
 mod simd;
 
+#[doc(hidden)]
+pub use exact::exact_axis;
+
 use image::{ImageBuffer, Pixel};
 use simd::OutBuf;
 

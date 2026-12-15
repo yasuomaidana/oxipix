@@ -7,7 +7,9 @@ use super::op::sealed::{Kernel, KernelId, Step};
 use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
-use super::shaders::{CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, UNDISTORT_WGSL};
+use super::shaders::{
+    CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+};
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
 /// they trigger the CPU fallback.
@@ -50,6 +52,7 @@ pub struct GpuContext {
     convolve: wgpu::ComputePipeline,
     warp: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
+    resize_exact: wgpu::ComputePipeline,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,6 +118,7 @@ impl GpuContext {
         let convolve = pipeline("oxipix convolution 3x3", CONVOLUTION_2D_WGSL);
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
+        let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
 
         Ok(Self {
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -122,6 +126,7 @@ impl GpuContext {
             convolve,
             warp,
             undistort,
+            resize_exact,
         })
     }
 
@@ -205,8 +210,8 @@ impl GpuContext {
         buffer
     }
 
-    /// Binds `src` (0), each uniform (`1..`), and `dst` (last), then records one compute pass.
-    /// The returned uniform buffers must live until the encoder is submitted.
+    /// Binds `src` (0), each uniform and table (`1..`), and `dst` (last), then records one compute pass.
+    /// The returned buffers must live until the encoder is submitted.
     pub(crate) fn dispatch(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -217,27 +222,27 @@ impl GpuContext {
             KernelId::Convolve3x3 => &self.convolve,
             KernelId::WarpPerspective => &self.warp,
             KernelId::Undistort => &self.undistort,
+            KernelId::ResizeExact => &self.resize_exact,
         };
-        let uniform_bufs: Vec<PooledBuffer> = step
-            .uniforms
-            .iter()
-            .map(|bytes| self.init_buffer(bytes, wgpu::BufferUsages::UNIFORM))
+        let bindings = [
+            (&step.uniforms, wgpu::BufferUsages::UNIFORM),
+            (&step.tables, wgpu::BufferUsages::STORAGE),
+        ];
+        let buffers: Vec<PooledBuffer> = bindings
+            .into_iter()
+            .flat_map(|(contents, usage)| contents.iter().map(move |bytes| (bytes, usage)))
+            .map(|(bytes, usage)| self.init_buffer(bytes, usage))
             .collect();
-        let mut entries = Vec::with_capacity(2 + uniform_bufs.len());
-        entries.push(wgpu::BindGroupEntry {
-            binding: 0,
-            resource: src.as_entire_binding(),
-        });
-        for (i, b) in uniform_bufs.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1 + i as u32,
-                resource: b.as_entire_binding(),
-            });
-        }
-        entries.push(wgpu::BindGroupEntry {
-            binding: 1 + uniform_bufs.len() as u32,
-            resource: dst.as_entire_binding(),
-        });
+        let resources = std::iter::once(src)
+            .chain(buffers.iter().map(|b| &**b))
+            .chain(std::iter::once(dst));
+        let entries: Vec<wgpu::BindGroupEntry> = resources
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
         let bind_group = self
             .gpu
             .device
@@ -254,7 +259,7 @@ impl GpuContext {
         pass.set_bind_group(0, &bind_group, &[]);
         let (x, y) = step.grid;
         pass.dispatch_workgroups(x.div_ceil(WORKGROUP), y.div_ceil(WORKGROUP), 1);
-        uniform_bufs
+        buffers
     }
 
     /// Uploads `input`, runs one pass and reads `out_len` bytes back.

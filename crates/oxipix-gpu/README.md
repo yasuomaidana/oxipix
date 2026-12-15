@@ -20,7 +20,8 @@ browser, use `GpuContext::new_async` and `GpuImage::download_async`.
 
 `GpuContext::chain` runs operations one after the other on a resident image in one submission, so upload and readback
 are paid once. `run` returns the last result and `run_keep_all` every intermediate (for example the levels of a
-pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort`; they accept RGBA only.
+pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort` (all RGBA only) and `ResizeExact` (grey only,
+`INTER_LINEAR_EXACT`).
 Each has a CPU twin, `GpuOp::run_cpu`. An image of another context is `GpuError::ForeignImage`.
 
 ```rust
@@ -42,7 +43,7 @@ assert_eq!(levels.len(), 2);
 
 | Feature | Default | Effect |
 |---|---|---|
-| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort` operation |
+| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort` and `ResizeExact` operations |
 
 ## Shader implementation
 
@@ -74,7 +75,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuContext::{global, new, new_async, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
-| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` (with `imgproc`) | the operations and their CPU twins |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` and `ResizeExact` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |

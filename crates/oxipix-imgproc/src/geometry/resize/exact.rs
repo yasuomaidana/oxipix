@@ -41,6 +41,15 @@ pub(crate) fn taps(source: usize, target: usize) -> Vec<Tap> {
         .collect()
 }
 
+/// The taps of one axis as `[first, second, weight]` words, for the GPU kernel.
+#[must_use]
+pub fn exact_axis(source: usize, target: usize) -> Vec<u32> {
+    taps(source, target)
+        .iter()
+        .flat_map(|t| [t.first as u32, t.second as u32, u32::from(t.weight)])
+        .collect()
+}
+
 /// `first * (256 - weight) + second * weight`, which is at most `255 * 256`.
 fn blend(first: u16, second: u16, weight: u16) -> u16 {
     first * (256 - weight) + second * weight
@@ -109,6 +118,12 @@ mod tests {
         assert_eq!(t[5], tap(2, 3, 64));
         assert_eq!(t[19], tap(9, 9, 0));
         assert_eq!(taps(1, 3), [tap(0, 0, 0); 3]);
+    }
+
+    #[test]
+    fn the_axis_words_are_the_taps_flattened() {
+        assert_eq!(exact_axis(10, 20)[15..18], [2, 3, 64]);
+        assert_eq!(exact_axis(10, 20).len(), 60);
     }
 
     #[test]
