@@ -101,6 +101,14 @@ fn portable_up(image: &RgbImage) -> Vec<u8> {
     resized(image, 150, 90, ResizeCompat::Portable).into_raw()
 }
 
+fn exact_down(image: &RgbImage) -> Vec<u8> {
+    resized(image, 70, 43, ResizeCompat::Exact).into_raw()
+}
+
+fn exact_up(image: &RgbImage) -> Vec<u8> {
+    resized(image, 150, 90, ResizeCompat::Exact).into_raw()
+}
+
 fn carotene_down(image: &RgbImage) -> Vec<u8> {
     let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
     resized(&grey, 30, 20, ResizeCompat::KleidiCv).into_raw()
@@ -132,6 +140,8 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(kleidi_up)]
 #[case(portable_down)]
 #[case(portable_up)]
+#[case(exact_down)]
+#[case(exact_up)]
 #[case(carotene_down)]
 #[case(unsharp)]
 #[case(laplacian)]

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ResizeCompat::Exact`: `cv::resize(..., INTER_LINEAR_EXACT)` for 8-bit pictures of 1 to 4 channels, byte-exact on
+  every platform (OXI-151).
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

@@ -1,6 +1,6 @@
 //! `resize` with `INTER_LINEAR` on 8-bit pictures of 1 to 4 channels, bit-exact with OpenCV 5.1.
 //!
-//! OpenCV does not run one algorithm: which one it picks depends on the build and on the picture. The two
+//! OpenCV does not run one algorithm: which one it picks depends on the build and on the picture. The
 //! [`ResizeCompat`] modes name the behaviours worth reproducing byte for byte:
 //!
 //! - [`ResizeCompat::Portable`] is OpenCV's own generic code: positions in `f32`, 11-bit weights, a horizontal
@@ -11,10 +11,14 @@
 //!   block a byte falls in), with the Carotene kernels and the generic code for the sizes KleidiCV declines.
 //!   It reproduces the default (multi-threaded) behaviour of OpenCV.
 //!
-//! Both modes share the same entry points; only the bytes differ.
+//! - [`ResizeCompat::Exact`] is not `INTER_LINEAR` but `INTER_LINEAR_EXACT`, whose bytes are the same in every
+//!   build of OpenCV.
+//!
+//! All modes share the same entry points; only the bytes differ.
 
 mod cache;
 mod carotene;
+mod exact;
 mod generic;
 mod kleidi;
 mod plan;
@@ -47,6 +51,8 @@ pub enum ResizeCompat {
     /// OpenCV 5.1 as Homebrew builds it for Apple silicon: KleidiCV, Carotene, then the generic code, with the
     /// default number of threads.
     KleidiCv,
+    /// `cv::resize(..., INTER_LINEAR_EXACT)`, the same on every platform. `cv::ORB` builds its pyramid with it.
+    Exact,
 }
 
 /// Resizes `image` to `width x height` with bilinear interpolation, like `cv::resize(..., INTER_LINEAR)`.
@@ -172,6 +178,7 @@ pub(crate) enum Route {
     Kleidi,
     Carotene,
     Generic,
+    Exact,
 }
 
 /// Picks the kernel for a source and destination size.
@@ -180,6 +187,8 @@ pub(crate) fn route(channels: usize, s: Size, d: Size, compat: ResizeCompat) -> 
         Route::Copy
     } else if s.width == 2 * d.width && s.height == 2 * d.height {
         Route::Half
+    } else if compat == ResizeCompat::Exact {
+        Route::Exact
     } else if compat == ResizeCompat::Portable {
         Route::Generic
     } else if kleidi::exact_upscale(channels, s, d) {
@@ -207,6 +216,7 @@ pub(crate) fn resize_raw<'a>(
         Route::Kleidi => kleidi::resize_into(source, out, target),
         Route::Carotene => carotene::resize_into(source, out, target),
         Route::Generic => generic::resize_into(source, out, target),
+        Route::Exact => exact::resize_into(source, out, target),
     }
 }
 
@@ -307,6 +317,7 @@ mod tests {
     #[case(1, size(64, 48), size(128, 96), ResizeCompat::KleidiCv, Route::Upscale)]
     #[case(1, size(64, 48), size(100, 75), ResizeCompat::KleidiCv, Route::Kleidi)]
     #[case(1, size(64, 48), size(100, 75), ResizeCompat::Portable, Route::Generic)]
+    #[case(1, size(64, 48), size(100, 75), ResizeCompat::Exact, Route::Exact)]
     #[case(
         1,
         size(201, 31),
@@ -386,7 +397,12 @@ mod tests {
             (64, 48, 32, 24),
             (40, 20, 40, 20),
         ];
-        for compat in [ResizeCompat::Portable, ResizeCompat::KleidiCv] {
+        let modes = [
+            ResizeCompat::Portable,
+            ResizeCompat::KleidiCv,
+            ResizeCompat::Exact,
+        ];
+        for compat in modes {
             for channels in 1..=4usize {
                 for (sw, sh, dw, dh) in sizes {
                     let data = vec![123u8; sw * sh * channels];
