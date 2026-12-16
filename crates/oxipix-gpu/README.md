@@ -72,6 +72,12 @@ blur it falls back to exact integer arithmetic wherever a backend's rounding cou
 backends are not tested here. Whether it is faster than the CPU depends on the device and the picture and has not
 been measured.
 
+## Structural similarity on the device
+
+`ssim` takes two resident grey pictures and returns one number, so it ends a chain like ORB does. Only one sum for
+each column and block of 64 rows comes back. The device computes in `f32`: the value is within 1e-4 of
+`oxipix_imgproc::quality::ssim`, not bit equal.
+
 ## Shader implementation
 
 The WGSL sources are kept in `src/shaders/` and embedded by `src/shaders.rs`; they are included in
@@ -105,6 +111,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `hough_lines` (with `imgproc`) | `hough::hough_lines` of a resident grey edge picture, equal to the CPU |
 | `hough_circles` (with `imgproc`) | `hough::hough_circles` of a resident grey picture, equal to the CPU |
 | `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
+| `ssim`, `ssim_async` (with `imgproc`) | SSIM of two resident grey pictures, within 1e-4 of the CPU |
 | `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `WarpAffine`, `WarpHomography`, `Remap`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `ConvertScale`, `EqualizeHist`, `InRangeHsv`, `Threshold`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
