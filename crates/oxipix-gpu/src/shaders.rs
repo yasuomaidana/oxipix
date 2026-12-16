@@ -37,6 +37,12 @@ pub const ORB_CORNERS_WGSL: &str = include_str!("shaders/orb_corners.wgsl");
 /// WGSL compute shader for ORB's rotated BRIEF, equal to the CPU bit for bit.
 pub const ORB_BRIEF_WGSL: &str = include_str!("shaders/orb_brief.wgsl");
 
+/// WGSL compute shader for the column pass of the exact Euclidean distance transform.
+pub const DISTANCE_COLUMNS_WGSL: &str = include_str!("shaders/distance/columns.wgsl");
+
+/// WGSL compute shader for the row pass of the exact Euclidean distance transform.
+pub const DISTANCE_ROWS_WGSL: &str = include_str!("shaders/distance/rows.wgsl");
+
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");
 

@@ -8,9 +8,9 @@ use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
-    ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, IN_RANGE_HSV_WGSL,
-    PERSPECTIVE_WARP_WGSL, RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL,
-    UNDISTORT_WGSL, WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
+    ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, DISTANCE_COLUMNS_WGSL,
+    DISTANCE_ROWS_WGSL, IN_RANGE_HSV_WGSL, PERSPECTIVE_WARP_WGSL, RECT_MORPH_WGSL, REMAP_WGSL,
+    RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL, WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -69,6 +69,8 @@ pub struct GpuContext {
     morph: wgpu::ComputePipeline,
     subtract: wgpu::ComputePipeline,
     in_range_hsv: wgpu::ComputePipeline,
+    /// The column and row passes of the distance transform.
+    distance: [wgpu::ComputePipeline; 2],
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -160,6 +162,11 @@ impl GpuContext {
         #[cfg(feature = "imgproc")]
         let filter2d = pipeline("oxipix filter2d", crate::ops::filter2d::WGSL);
 
+        let distance = [
+            pipeline("oxipix distance columns", DISTANCE_COLUMNS_WGSL),
+            pipeline("oxipix distance rows", DISTANCE_ROWS_WGSL),
+        ];
+
         Ok(Self {
             #[cfg(feature = "imgproc")]
             gaussian,
@@ -181,6 +188,7 @@ impl GpuContext {
             morph,
             subtract,
             in_range_hsv,
+            distance,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -341,7 +349,9 @@ impl GpuContext {
             | KernelId::WarpHomography
             | KernelId::Remap
             | KernelId::Undistort
-            | KernelId::ResizeExact => self.geometry_pipeline_of(kernel),
+            | KernelId::ResizeExact
+            | KernelId::DistanceColumns
+            | KernelId::DistanceRows => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
@@ -356,7 +366,7 @@ impl GpuContext {
         }
     }
 
-    /// The pipeline of a kernel that warps or resamples a picture.
+    /// The pipeline of a kernel that warps or resamples a picture, or measures distances in it.
     fn geometry_pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
         match kernel {
             KernelId::WarpPerspective => &self.warp,
@@ -364,6 +374,8 @@ impl GpuContext {
             KernelId::WarpHomography => &self.warp_homography,
             KernelId::Remap => &self.remap,
             KernelId::Undistort => &self.undistort,
+            KernelId::DistanceColumns => &self.distance[0],
+            KernelId::DistanceRows => &self.distance[1],
             _ => &self.resize_exact,
         }
     }

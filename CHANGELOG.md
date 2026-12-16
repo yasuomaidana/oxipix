@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::Remap`: remap as a GPU chain operation, byte-equal to the CPU (OXI-176).
 - `oxipix_gpu::InRangeHsv`: the same test as a GPU chain operation (OXI-167).
 - `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
+- `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
+  of a resident grey mask, bit for bit equal to the CPU (OXI-160).
 
 ### Changed
 
@@ -48,6 +50,7 @@ All notable changes to this project are documented here. The format follows
   (OXI-167).
 - `imgproc::quality::ssim` is within `cv`'s time for the same formula, on one thread and on all (OXI-171). Its value
   moves by at most about 1e-4, towards the exact definition.
+- `distance::euclidean` is faster and uses the threads with `parallel`; its values do not change (OXI-160).
 
 ## [0.2.1] - 2026-12-15
 

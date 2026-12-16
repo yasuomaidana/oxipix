@@ -1,76 +1,15 @@
 //! Distance transforms of a binary mask: for every non-zero pixel, the distance to the nearest zero pixel.
 //!
-//! The Euclidean transform is exact (Felzenszwalb and Huttenlocher's lower-envelope algorithm, two 1-D passes);
+//! The Euclidean transform is exact (Felzenszwalb and Huttenlocher's lower-envelope algorithm, two 1-D passes,
+//! both threaded with `parallel`);
 //! the city-block and chessboard transforms are two-pass chamfer sweeps. Mask pixels that are zero have
 //! distance 0. A mask without a zero pixel has no distances: every value is a very large number.
 
+mod euclidean;
+
 use image::GrayImage;
 
-const FAR: f32 = 1e20;
-
-/// Squared distance to the nearest zero of `f` (0 where `f` is 0, `FAR` elsewhere) along one line: the lower
-/// envelope of the parabolas `(q - p)^2 + f[p]`.
-fn envelope(f: &[f32], out: &mut [f32], v: &mut Vec<usize>, z: &mut Vec<f32>) {
-    let n = f.len();
-    v.clear();
-    v.resize(n, 0);
-    z.clear();
-    z.resize(n + 1, 0.0);
-    z[0] = -FAR;
-    z[1] = FAR;
-    let mut k = 0usize;
-    for q in 1..n {
-        let s = loop {
-            let p = v[k];
-            let s =
-                ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
-            if s > z[k] || k == 0 {
-                break s;
-            }
-            k -= 1;
-        };
-        k += 1;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = FAR;
-    }
-    let mut k = 0;
-    for (q, slot) in out.iter_mut().enumerate() {
-        while z[k + 1] < q as f32 {
-            k += 1;
-        }
-        *slot = (q as f32 - v[k] as f32).powi(2) + f[v[k]];
-    }
-}
-
-/// Exact Euclidean distance transform, row-major `f32` values.
-#[must_use]
-pub fn euclidean(mask: &GrayImage) -> Vec<f32> {
-    let (w, h) = (mask.width() as usize, mask.height() as usize);
-    let mut grid: Vec<f32> = mask
-        .as_raw()
-        .iter()
-        .map(|p| if *p == 0 { 0.0 } else { FAR })
-        .collect();
-    let (mut v, mut z) = (Vec::new(), Vec::new());
-    let mut line = vec![0.0f32; h.max(w)];
-    let mut result = vec![0.0f32; h.max(w)];
-    for x in 0..w {
-        for y in 0..h {
-            line[y] = grid[y * w + x];
-        }
-        envelope(&line[..h], &mut result[..h], &mut v, &mut z);
-        for y in 0..h {
-            grid[y * w + x] = result[y];
-        }
-    }
-    for row in grid.chunks_exact_mut(w.max(1)) {
-        line[..w].copy_from_slice(row);
-        envelope(&line[..w], &mut result[..w], &mut v, &mut z);
-        row.copy_from_slice(&result[..w]);
-    }
-    grid.iter().map(|d| d.sqrt()).collect()
-}
+pub use euclidean::{column_distances, euclidean, row_distances};
 
 /// One chamfer sweep over `d` (row-major, `size = (width, height)`): each cell becomes the smaller of itself and
 /// one more than its neighbours at `offsets`, visiting the cells in reading order or, if `reverse`, backwards.
@@ -173,6 +112,62 @@ mod tests {
         ));
         assert!(close(&city_block(&m), &brute(&m, |dx, dy| dx + dy)));
         assert!(close(&chessboard(&m), &brute(&m, f32::max)));
+    }
+
+    /// The exact transform by brute force: the square root of the smallest integer squared distance.
+    fn exact(mask: &GrayImage) -> Vec<u32> {
+        brute(mask, |dx, dy| dx * dx + dy * dy)
+            .iter()
+            .map(|d| d.min(1e20).sqrt().to_bits())
+            .collect()
+    }
+
+    /// Masks that stress the row blocks of the column pass: taller than several blocks, with columns that
+    /// have no zero, zeros only at one end, long foreground runs and no zero at all.
+    fn awkward(w: u32, h: u32, shape: u32) -> GrayImage {
+        GrayImage::from_fn(w, h, |x, y| {
+            let zero = match shape {
+                0 => (x, y) == (0, 0),
+                1 => (x, y) == (w - 1, h - 1),
+                2 => y == h / 2 && x % 7 == 3,
+                3 => x == w / 3,
+                4 => (x * 31 + y * 17) % 97 < 40,
+                5 => (x / 9 + y / 9) % 2 == 0,
+                _ => false,
+            };
+            Luma([if zero { 0 } else { 1 + (x % 200) as u8 }])
+        })
+    }
+
+    #[rstest]
+    fn euclidean_is_bit_exact_on_one_thread_and_on_many(
+        #[values((1, 1), (1, 70), (70, 1), (37, 16), (33, 17), (21, 100), (130, 49))] size: (
+            u32,
+            u32,
+        ),
+        #[values(0, 1, 2, 3, 4, 5, 6)] shape: u32,
+    ) {
+        let m = awkward(size.0, size.1, shape);
+        for min in [0, usize::MAX] {
+            let got = crate::rows::with_min_elements(min, || euclidean(&m));
+            assert_eq!(
+                got.iter().map(|d| d.to_bits()).collect::<Vec<_>>(),
+                exact(&m)
+            );
+        }
+    }
+
+    #[rstest]
+    fn the_two_passes_compose_to_the_euclidean_transform(
+        #[values((1, 1), (33, 40), (7, 0), (0, 7))] size: (u32, u32),
+        #[values(0, 2, 6)] shape: u32,
+    ) {
+        let m = awkward(size.0, size.1, shape);
+        let mut values = column_distances(&m);
+        values
+            .chunks_exact_mut((size.0 as usize).max(1))
+            .for_each(row_distances);
+        assert_eq!(values, euclidean(&m));
     }
 
     #[test]
