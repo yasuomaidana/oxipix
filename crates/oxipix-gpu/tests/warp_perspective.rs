@@ -2,17 +2,13 @@
 //! Every test that needs a device is skipped when there is no GPU adapter.
 #![cfg(feature = "imgproc")]
 
-use image::{Rgba, RgbaImage};
+mod common;
+
+use common::picture;
+use image::Rgba;
 use oxipix_gpu::{GpuChannels, GpuContext, GpuOp, WarpHomography};
 use oxipix_imgproc::geometry::warp::{homography, warp_perspective};
 use rstest::rstest;
-
-fn picture(width: u32, height: u32) -> RgbaImage {
-    RgbaImage::from_fn(width, height, |x, y| {
-        let noise = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
-        Rgba((noise ^ (noise >> 13)).to_le_bytes())
-    })
-}
 
 /// The map that straightens a skewed quadrilateral of a `width` x `height` picture, pulled in by `tilt`.
 fn unwarp(width: u32, height: u32, tilt: f32) -> [f32; 9] {

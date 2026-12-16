@@ -93,15 +93,15 @@ fn fill_band<const C: usize>(
 /// What fills a band of whole destination rows: the number of its first row, and its bytes.
 type BandWork<'a> = dyn Fn(usize, &mut [u8]) + Sync + 'a;
 
-/// Hands `run` the work that samples `C`-channel `raw` (of `size`) into a band of rows `width` pixels wide,
-/// and returns what `run` returns. The work writes every byte of its band.
-fn sample<const C: usize, R>(
+/// Hands `run` the work that samples `C`-channel `raw` (of `size`) into a band of rows `width` pixels wide. The
+/// work writes every byte of its band.
+fn sample<const C: usize>(
     raw: &[u8],
     size: (usize, usize),
     width: usize,
     positions: &Positions,
-    run: impl FnOnce(&BandWork) -> R,
-) -> R {
+    run: &mut dyn FnMut(&BandWork),
+) {
     if size.0 == 0 || size.1 == 0 {
         return run(&|_, band: &mut [u8]| band.fill(0));
     }
@@ -115,18 +115,18 @@ fn sample<const C: usize, R>(
 /// # Panics
 ///
 /// If `channels` is more than 4.
-fn sample_raw<R>(
+fn sample_raw(
     (raw, size, channels): (&[u8], (usize, usize), usize),
     width: usize,
     positions: &Positions,
-    run: impl FnOnce(&BandWork) -> R,
-) -> R {
+    run: &mut dyn FnMut(&BandWork),
+) {
     assert!(channels <= 4, "the warps take pixels of 1 to 4 channels");
     match channels {
-        1 => sample::<1, R>(raw, size, width, positions, run),
-        2 => sample::<2, R>(raw, size, width, positions, run),
-        3 => sample::<3, R>(raw, size, width, positions, run),
-        _ => sample::<4, R>(raw, size, width, positions, run),
+        1 => sample::<1>(raw, size, width, positions, run),
+        2 => sample::<2>(raw, size, width, positions, run),
+        3 => sample::<3>(raw, size, width, positions, run),
+        _ => sample::<4>(raw, size, width, positions, run),
     }
 }
 
@@ -152,7 +152,7 @@ fn sample_into<P>(
     let source = raw_source(image);
     let width = out.width() as usize;
     let row = (width * usize::from(P::CHANNEL_COUNT)).max(1);
-    sample_raw(source, width, positions, |work| {
+    sample_raw(source, width, positions, &mut |work| {
         for_each_fine_band(out, row, work);
     });
 }
@@ -171,8 +171,9 @@ where
     let len = row
         .checked_mul(height as usize)
         .expect("the size of the picture overflows usize");
-    let data = sample_raw(raw_source(image), width as usize, positions, |work| {
-        filled(len, |out| out.zeroed_fine_bands(row.max(1), work))
+    let mut data = Vec::new();
+    sample_raw(raw_source(image), width as usize, positions, &mut |work| {
+        data = filled(len, |out| out.zeroed_fine_bands(row.max(1), work));
     });
     ImageBuffer::from_raw(width, height, data).expect("the buffer has the size of the picture")
 }

@@ -217,16 +217,15 @@ unsafe fn quad<const C: usize>(
     vrshrn_high_n_u16::<4>(vrshrn_n_u16::<4>(first), second)
 }
 
-/// The bytes of four `C`-channel pixels, side by side from lane 0, taken from pixels of four channels each.
+/// The bytes of four `C`-channel pixels, side by side from lane 0, taken from pixels of four channels each. The
+/// lanes left over are written past the pixels, where the next ones go.
 #[inline]
 #[target_feature(enable = "neon")]
 fn packed<const C: usize>(pixels: uint8x16_t) -> uint8x16_t {
-    const THREE: [u8; 16] = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, 255];
-    if C == 4 {
-        return pixels;
-    }
+    // Lane `k` comes from `k` plus the channels skipped before it; the identity for four channels.
+    let lanes: [u8; 16] = std::array::from_fn(|k| (k + k / C * (4 - C)) as u8);
     // SAFETY: sixteen bytes to read.
-    vqtbl1q_u8(pixels, unsafe { vld1q_u8(THREE.as_ptr()) })
+    vqtbl1q_u8(pixels, unsafe { vld1q_u8(lanes.as_ptr()) })
 }
 
 /// Writes the pixels of `bytes`, four channels each, as `C`-channel pixels from the start of `out`: eight bytes
@@ -279,16 +278,15 @@ fn blend_lanes<const C: usize>(picture: Picture, located: Located, out: &mut [u8
         });
         let inside = rows.into_iter().max() != Some(u32::MAX);
         if inside && at[0].max(at[1]).max(at[2].max(at[3])) < picture.whole {
-            let fx = located.fx[i..].first_chunk::<4>();
-            let fy = located.fy[i..].first_chunk::<4>();
-            if let (Some(fx), Some(fy)) = (fx, fy) {
-                // SAFETY: every row is inside the source, all of `at` is below `whole`, and `slot` holds sixteen bytes.
-                unsafe {
-                    vst1q_u8(
-                        slot.as_mut_ptr(),
-                        packed::<C>(quad::<C>(picture, at, fx, fy)),
-                    )
-                };
+            let fx: [u32; 4] = std::array::from_fn(|k| located.fx[i + k]);
+            let fy: [u32; 4] = std::array::from_fn(|k| located.fy[i + k]);
+            // SAFETY: every row is inside the source, all of `at` is below `whole`, and `slot` holds sixteen
+            // bytes.
+            unsafe {
+                vst1q_u8(
+                    slot.as_mut_ptr(),
+                    packed::<C>(quad::<C>(picture, at, &fx, &fy)),
+                );
             }
         } else {
             for k in [i, i + 2] {
