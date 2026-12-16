@@ -49,14 +49,65 @@ where
     if row_len > 0 && out.len() >= threshold {
         return dispatch_bands(out, row_len, work);
     }
-    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let threads =
-        *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
-    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), threads);
+    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), pool_threads());
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
     simd::run_rows(out, threshold, row_len * per_band, &|first, band| {
         work(first * per_band, band)
     })
+}
+
+/// [`for_each_band`] for kernels that finish within some tens of microseconds, where waking the pool is a large
+/// part of the time: on the portable path the calling thread takes bands too, two per thread (four from
+/// [`FINE_FROM`] elements). The Apple pool, whose workers spin, is used as in [`for_each_band`].
+#[inline(always)]
+pub(crate) fn for_each_short_band<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    return for_each_band(threshold, out, row_len, work);
+    #[cfg(not(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    )))]
+    {
+        let rows = out.len() / row_len.max(1);
+        let per_band = rows_per_short_band(out.len(), rows, pool_threads());
+        simd::run_helped(
+            out,
+            effective(threshold),
+            row_len * per_band,
+            &|offset, band| work(offset / row_len.max(1), band),
+        )
+    }
+}
+
+/// Threads of the machine, read once: the query is not free on Linux.
+fn pool_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
+}
+
+/// Rows in each band of [`for_each_short_band`].
+#[cfg(any(
+    test,
+    not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))
+))]
+fn rows_per_short_band(len: usize, rows: usize, threads: usize) -> usize {
+    let per_thread = if len >= FINE_FROM { 4 } else { 2 };
+    rows.div_ceil(per_thread * threads).max(1)
 }
 
 /// Rows in each band of an output of `len` elements and `rows` rows for `threads` threads.
@@ -97,6 +148,13 @@ mod tests {
 
     #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn short_jobs_get_two_bands_per_thread_and_large_ones_four() {
+        assert_eq!(rows_per_short_band(1000, 160, 4), 20);
+        assert_eq!(rows_per_short_band(FINE_FROM, 160, 4), 10);
+        assert_eq!(rows_per_short_band(1000, 0, 4), 1);
+    }
 
     #[test]
     fn small_outputs_get_one_band_per_thread_and_large_ones_the_default() {

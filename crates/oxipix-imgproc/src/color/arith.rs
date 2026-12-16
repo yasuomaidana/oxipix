@@ -1,18 +1,18 @@
 //! Saturating per-element arithmetic on 8-bit buffers: `addWeighted` and `convertTo` with scale and shift.
 //!
-//! Both are single passes over the raw buffers that the compiler vectorises. [`convert_scale`] works in 32-bit
+//! Both are single passes over the raw buffers that the compiler vectorises. [`convert_scale`] works in 16-bit
 //! integers whenever that gives the rounded `f32` result for every 8-bit input, and in `f32` otherwise. With the
 //! `parallel` feature it splits large pictures into bands of rows on the worker pool.
 
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, filled, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
 /// Output elements from which [`map_slices`] splits its work among threads.
 const THREADS_FROM: usize = 1 << 18;
 
-/// Fraction bits of the integer scale. With at least 10, every shifted sum fits an `i16`; so slopes of 64 and
-/// more have no integer form.
-const SHIFTS: std::ops::RangeInclusive<u32> = 10..=15;
+/// Fraction bits of the integer scale. The kernel drops the lowest 8 first, so it needs at least those, and slopes
+/// of 256 and more have no integer form.
+const SHIFTS: std::ops::RangeInclusive<u32> = 8..=15;
 
 /// `round(x)` saturated to 0..=255.
 #[inline]
@@ -41,7 +41,7 @@ fn map_slices<const N: usize>(
 ) -> Vec<u8> {
     let row_len = row_len.max(1);
     filled(inputs.first().map_or(0, |input| input.len()), |out| {
-        for_each_band(THREADS_FROM, out, row_len, |first, band| {
+        for_each_short_band(THREADS_FROM, out, row_len, |first, band| {
             let range = first * row_len..first * row_len + band.len();
             kernel(inputs.map(|input| &input[range.clone()]), band)
         })
@@ -90,7 +90,7 @@ impl Fixed {
         if low > high {
             return None;
         }
-        // The smallest offset in the interval: at most 255 * 65535 away from zero, so no sum overflows.
+        // The smallest offset in the interval, so that its upper bytes fit a `u16`.
         let fixed = Self {
             mul,
             offset: i32::try_from(0.clamp(low, high)).ok()?,
@@ -103,18 +103,31 @@ impl Fixed {
             .then_some(fixed)
     }
 
-    /// The result for one value. The direction is a constant where the loop runs, so that the loop vectorises.
+    /// The result for one value: `(offset ± x * mul) >> shift` computed in 16 bits, from the two bytes of `mul` and
+    /// of `offset`, which gives the same floor. Sixteen lanes of it cost about half of the same sum in 32 bits.
+    ///
+    /// Where the loop runs, `falling`, and for the common case `shift` and the sign of `offset`, are constants, so
+    /// that the loop vectorises and unused steps drop out.
     #[inline(always)]
     fn apply(self, x: u8) -> u8 {
-        // Widening 16 x 16 bit multiplication, then a narrowing to 16 bits before the clamp: both are what makes
-        // this faster than the same work in `f32` or with saturating 32-bit operations.
-        let product = (u32::from(u16::from(x)) * u32::from(self.mul)) as i32;
+        let x = u16::from(x);
+        let (low, high) = (self.mul & 0xFF, self.mul >> 8);
+        let fraction = (self.offset & 0xFF) as u16;
+        let whole = self.offset >> 8;
+        let saturated = |v: i32| v.clamp(0, i32::from(u16::MAX)) as u16;
+        // No product or carry overflows: 255 * 255 + 255 is below 65536.
         let sum = if self.falling {
-            self.offset.wrapping_sub(product)
+            // The carry is rounded up, because it is subtracted.
+            let carry = x.wrapping_mul(low).wrapping_add(0xFF - fraction) >> 8;
+            saturated(whole).saturating_sub(x.wrapping_mul(high).wrapping_add(carry))
         } else {
-            product.wrapping_add(self.offset)
+            let carry = x.wrapping_mul(low).wrapping_add(fraction) >> 8;
+            x.wrapping_mul(high)
+                .wrapping_add(carry)
+                .saturating_add(saturated(whole))
+                .saturating_sub(saturated(-whole))
         };
-        ((sum >> self.shift) as i16).clamp(0, 255) as u8
+        (sum >> (self.shift - 8)).min(255) as u8
     }
 }
 
@@ -163,6 +176,16 @@ fn scale_bytes(row_len: usize, raw: &[u8], alpha: f32, beta: f32) -> Vec<u8> {
         Some(fixed) if fixed.falling => map_each(row_len, raw, move |x| {
             Fixed {
                 falling: true,
+                ..fixed
+            }
+            .apply(x)
+        }),
+        // Brightening with a slope below 2, the common case, with everything that allows it made constant.
+        Some(fixed) if fixed.shift == 15 && fixed.offset >= 0 => map_each(row_len, raw, move |x| {
+            Fixed {
+                falling: false,
+                shift: 15,
+                offset: fixed.offset.max(0),
                 ..fixed
             }
             .apply(x)
@@ -229,9 +252,12 @@ mod tests {
     #[case::negative_ties(-0.5, 100.0)]
     #[case::constant(0.0, 12.5)]
     #[case::steep(37.25, -2000.0)]
-    #[case::steepest_integer(63.99, -9000.0)]
-    #[case::steepest_falling(-63.99, 16000.0)]
-    #[case::first_without(64.0, -9000.0)]
+    #[case::steepest_integer(255.99, -9000.0)]
+    #[case::steepest_falling(-255.99, 16000.0)]
+    #[case::first_without(256.0, -9000.0)]
+    #[case::brighten(1.999, 0.0)]
+    #[case::darken(1.3, -90.0)]
+    #[case::half_darker(0.5, -20.0)]
     #[case::steepest(65535.0, -1.0)]
     #[case::too_steep(100_000.0, 0.0)]
     #[case::no_integer_form(0.39, -10.0)]
@@ -250,9 +276,11 @@ mod tests {
     #[test]
     fn integer_parameters_are_exact_wherever_they_exist() {
         let mut integer = 0;
-        for a in -60..=60 {
+        for a in -60i32..=60 {
             for b in -12..=12 {
-                let (alpha, beta) = (a as f32 * 0.07, b as f32 * 22.5);
+                // Slopes up to about 270, so that every number of fraction bits occurs.
+                let steepness = (1u32 << (a.unsigned_abs() % 7)) as f32;
+                let (alpha, beta) = (a as f32 * 0.07 * steepness, b as f32 * 22.5);
                 let Some(fixed) = Fixed::exact(alpha, beta) else {
                     continue;
                 };
@@ -274,8 +302,8 @@ mod tests {
     fn the_tutorial_scale_has_an_integer_form() {
         assert!(Fixed::exact(1.3, 40.0).is_some());
         assert!(Fixed::exact(0.39, -10.0).is_none());
-        assert!(Fixed::exact(63.99, -9000.0).is_some());
-        assert!(Fixed::exact(64.0, 0.0).is_none());
+        assert!(Fixed::exact(255.99, -9000.0).is_some());
+        assert!(Fixed::exact(256.0, 0.0).is_none());
         assert!(Fixed::exact(f32::NAN, 0.0).is_none());
     }
 

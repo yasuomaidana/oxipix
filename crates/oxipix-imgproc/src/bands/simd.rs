@@ -144,6 +144,25 @@ pub(super) fn run_rows<'a>(
     unsafe { out.assume_init() }
 }
 
+/// [`run_rows`] through [`crate::rows::for_each_chunk_helped`], whose caller takes chunks itself.
+#[cfg(any(
+    test,
+    not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))
+))]
+pub(super) fn run_helped<'a>(
+    out: OutBuf<'a>,
+    threshold: usize,
+    chunk_len: usize,
+    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
+) -> &'a mut [u8] {
+    let adapter = |offset: usize, chunk: &mut [MaybeUninit<u8>]| {
+        check_slice(chunk, |buf| work(offset, buf));
+    };
+    crate::rows::for_each_chunk_helped(threshold, &mut *out.0, chunk_len, adapter);
+    // SAFETY: `for_each_chunk_helped` executed `adapter` on every chunk and verified each one.
+    unsafe { out.assume_init() }
+}
+
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 #[repr(align(64))]
 struct CachePadded(AtomicUsize);
