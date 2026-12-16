@@ -49,7 +49,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `distance::euclidean` (OXI-160): the column pass sweeps whole rows and the row pass works on runs of non-zero
   pixels; both use the threads with `parallel`. The values do not change.
 - `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
-  neighbouring windows and runs rows on the worker threads (`parallel`); same output, several times faster (OXI-158).
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 
