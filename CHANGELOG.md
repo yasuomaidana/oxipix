@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::{Erode, Dilate}`: rectangular morphology on resident grey pictures (OXI-162).
 - `oxipix_gpu::{TopHat, BlackHat, Gradient}`: the composites as chain operations, without a readback (OXI-168).
 - `oxipix_gpu::WarpAffine`: the affine warp as a GPU chain operation, byte-equal to the CPU (OXI-165).
+- `core::rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 
 ### Changed
 
