@@ -36,10 +36,10 @@ fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap, bl
             before.fill(0);
             after.fill(0);
         }
-        fill::<C>(source, inside, span.start, position);
+        fill::<C, true>(source, inside, span.start, position);
     } else {
         let (w, dw) = (map.w, map.dw);
-        fill::<C>(source, row, 0, |x| {
+        fill::<C, false>(source, row, 0, |x| {
             let inverse = (w + dw * x).recip();
             ((u + du * x) * inverse, (v + dv * x) * inverse)
         });
@@ -49,7 +49,7 @@ fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap, bl
 /// Fills `pixels`, the destination columns from `start` on, `CHUNK` at a time, column `x` sampled at
 /// `position(x)`.
 #[inline(always)]
-fn fill<const C: usize>(
+fn fill<const C: usize, const INSIDE: bool>(
     source: &Source<C>,
     pixels: &mut [u8],
     start: usize,
@@ -58,7 +58,7 @@ fn fill<const C: usize>(
     let mut taps = Taps::<C>::new();
     for (k, chunk) in pixels.chunks_mut(CHUNK * C).enumerate() {
         let first = (start + k * CHUNK) as f32;
-        taps.locate(source, chunk.len() / C, |_, lane| position(first + lane));
+        taps.locate::<INSIDE>(source, chunk.len() / C, |_, lane| position(first + lane));
         taps.blend(source, chunk);
     }
 }
@@ -247,7 +247,7 @@ pub fn warp_perspective_into<P>(
 fn remap_row<const C: usize>(source: &Source<C>, row: &mut [u8], positions: &[(f32, f32)]) {
     let mut taps = Taps::<C>::new();
     for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
-        taps.locate(source, positions.len(), |i, _| positions[i]);
+        taps.locate::<false>(source, positions.len(), |i, _| positions[i]);
         taps.blend(source, chunk);
     }
 }

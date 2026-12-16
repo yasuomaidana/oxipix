@@ -151,7 +151,7 @@ impl<const C: usize> Taps<C> {
 
     /// Locates the first `n` pixels of a chunk, pixel `i` at source position `position(i, i as f32)`.
     #[inline(always)]
-    pub(crate) fn locate(
+    pub(crate) fn locate<const INSIDE: bool>(
         &mut self,
         source: &Source<C>,
         n: usize,
@@ -164,7 +164,8 @@ impl<const C: usize> Taps<C> {
         for ((((i, lane), column), row), (fx, fy)) in pixels.zip(weights) {
             let (u, v) = position(i, *lane);
             // `&` rather than `&&`: no branches, so the loop stays on vectors.
-            let inside = (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
+            let inside =
+                INSIDE || (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
             let (xi, yi) = ((u * sx).round() as u32, (v * sy).round() as u32);
             let (x0, y0) = (
                 (xi >> X_BITS).min(source.last.0),
@@ -307,7 +308,7 @@ mod tests {
         for (k, chunk) in positions.chunks(CHUNK - 1).enumerate() {
             // Every chunk length from 1 up, so that odd lengths and the very end of the output are covered.
             for n in [chunk.len(), k % chunk.len() + 1] {
-                taps.locate(&source, n, |i, _| chunk[i]);
+                taps.locate::<false>(&source, n, |i, _| chunk[i]);
                 let (mut got, mut want) = (vec![1u8; n * C], vec![2u8; n * C]);
                 taps.blend(&source, &mut got);
                 taps.blend_portable(&source, &mut want);
