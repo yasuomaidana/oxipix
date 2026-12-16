@@ -17,6 +17,14 @@ fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &
     assert_eq!(done.as_ptr(), ptr);
 }
 
+/// Writes `bytes` to `slots`, which are as many.
+#[inline(always)]
+fn write_group<const N: usize>(slots: &mut [MaybeUninit<u8>], bytes: [u8; N]) {
+    for (slot, byte) in slots.iter_mut().zip(bytes) {
+        slot.write(byte);
+    }
+}
+
 /// Write-only destination buffer backed by potentially uninitialised bytes.
 ///
 /// The inner slice is private so safe callers can only turn it into `&mut [u8]`
@@ -67,6 +75,28 @@ impl<'a> OutBuf<'a> {
             check_slice(&mut self.0[written..], tail);
         }
         // SAFETY: `0..written` is guaranteed initialised and `written..` was filled by `tail`.
+        unsafe { self.assume_init() }
+    }
+
+    /// Writes one row of `row_len` bytes, or two, `N` bytes at a time: `group(start)` gives the bytes from
+    /// `start` of the first and of the second row. The last group of a row overlaps the one before it, so every
+    /// `start` is at most `row_len - N`: kernels may rely on it for unchecked loads.
+    pub(crate) fn write_groups<const N: usize>(
+        self,
+        row_len: usize,
+        mut group: impl FnMut(usize) -> [[u8; N]; 2],
+    ) -> &'a mut [u8] {
+        assert!(row_len >= N && (self.0.len() == row_len || self.0.len() == 2 * row_len));
+        let (upper, lower) = self.0.split_at_mut(row_len);
+        for i in 0..row_len.div_ceil(N) {
+            let start = (i * N).min(row_len - N);
+            let [above, below] = group(start);
+            write_group(&mut upper[start..][..N], above);
+            if !lower.is_empty() {
+                write_group(&mut lower[start..][..N], below);
+            }
+        }
+        // SAFETY: the groups cover `0..row_len`, so every byte of the one or two rows was written.
         unsafe { self.assume_init() }
     }
 
