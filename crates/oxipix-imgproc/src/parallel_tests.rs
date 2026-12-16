@@ -1,6 +1,7 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
 use super::geometry::resize::{ResizeCompat, resize as resized};
+use super::threshold::{HsvRange, in_range_hsv};
 use super::undistort::{Distortion, Intrinsics};
 use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
 use crate::rows::with_min_elements;
@@ -33,6 +34,16 @@ fn pyr(image: &RgbImage) -> Vec<u8> {
 
 fn pyr_enlarged(image: &RgbImage) -> Vec<u8> {
     pyramid::pyr_up(image).into_raw()
+}
+
+fn hsv_range(image: &RgbImage) -> Vec<u8> {
+    let range = HsvRange {
+        hue_low: 200,
+        hue_high: 90,
+        saturation: 60,
+        value: 40,
+    };
+    in_range_hsv(image, &[range]).into_raw()
 }
 
 fn median_small(image: &RgbImage) -> Vec<u8> {
@@ -145,6 +156,7 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(carotene_down)]
 #[case(unsharp)]
 #[case(laplacian)]
+#[case(hsv_range)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
     let image = picture();
     let sequential = with_min_elements(usize::MAX, || kernel(&image));

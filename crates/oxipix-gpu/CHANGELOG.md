@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `InRangeHsv` chain operation (with `imgproc`): the HSV range test of an RGBA picture into a grey mask, byte-equal to
+  `oxipix_imgproc::threshold::in_range_hsv` (OXI-167).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
