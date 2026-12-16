@@ -55,71 +55,106 @@ pub(super) struct Pyramid<'a> {
     pub(super) levels: Vec<Level<'a>>,
 }
 
-/// The size of the input seen at `scale`; `cvRound` of each side times the inverse scale.
-fn size_at(image: &GrayImage, scale: f32) -> (u32, u32) {
-    let inverse = 1.0f32 / scale;
-    let side = |n: u32| (n as f32 * inverse).round_ties_even() as u32;
-    (side(image.width()), side(image.height()))
+/// The size and scale of one level, and the level it is resized from.
+#[derive(Clone, Copy, Debug)]
+pub struct Shape {
+    /// Width in pixels; zero with the height when the level has no pixel.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Size of the input relative to the level.
+    pub scale: f32,
+    /// The level it is resized from: `None` for the input itself.
+    pub source: Option<usize>,
 }
 
-/// [`ResizeCompat::Exact`] to `width x height`; empty when either picture has no pixel.
-fn shrink(image: &GrayImage, (width, height): (u32, u32)) -> GrayImage {
-    if image.is_empty() || width == 0 || height == 0 {
+/// The `levels` levels of a `width` x `height` picture. Level `first_level` is the picture itself; the levels up
+/// to the one after it are resized from the picture, and each later level from the one before it.
+pub(super) fn shapes((width, height): (u32, u32), params: &OrbParams, levels: u32) -> Vec<Shape> {
+    let first = params.first_level;
+    let factor = f64::from(params.scale_factor);
+    let mut shapes: Vec<Shape> = Vec::with_capacity(levels as usize);
+    for level in 0..levels {
+        let scale = factor.powf(f64::from(level) - f64::from(first)) as f32;
+        let inverse = 1.0f32 / scale;
+        let side = |n: u32| (n as f32 * inverse).round_ties_even() as u32;
+        let source = (level > first + 1).then(|| level as usize - 1);
+        let (from_w, from_h) =
+            source.map_or((width, height), |i| (shapes[i].width, shapes[i].height));
+        let (width, height) = match (side(width), side(height)) {
+            _ if level == first => (width, height),
+            (w, h) if w == 0 || h == 0 || from_w == 0 || from_h == 0 => (0, 0),
+            size => size,
+        };
+        shapes.push(Shape {
+            width,
+            height,
+            scale,
+            source,
+        });
+    }
+    shapes
+}
+
+/// [`ResizeCompat::Exact`] to the size of `shape`; empty when that has no pixel.
+fn shrink(image: &GrayImage, shape: &Shape) -> GrayImage {
+    if shape.width == 0 {
         return GrayImage::new(0, 0);
     }
-    resize(image, width, height, ResizeCompat::Exact)
+    resize(image, shape.width, shape.height, ResizeCompat::Exact)
+}
+
+/// The mask of every level: the input's made binary, resized along the pyramid, and above the first level only
+/// its fully set pixels kept.
+pub(super) fn masks(mask: &GrayImage, shapes: &[Shape], first: u32) -> Vec<GrayImage> {
+    let mut binary = mask.clone();
+    binary
+        .iter_mut()
+        .for_each(|v| *v = if *v == 0 { 0 } else { 255 });
+    let mut masks: Vec<GrayImage> = Vec::with_capacity(shapes.len());
+    for (level, shape) in shapes.iter().enumerate() {
+        if level == first as usize {
+            masks.push(binary.clone());
+            continue;
+        }
+        let mut next = shrink(shape.source.map_or(&binary, |i| &masks[i]), shape);
+        if level > first as usize {
+            next.iter_mut()
+                .for_each(|v| *v = if *v > 254 { *v } else { 0 });
+        }
+        masks.push(next);
+    }
+    masks
 }
 
 impl<'a> Pyramid<'a> {
-    /// `levels` levels of `image`. Level `first_level` is the picture itself; the levels up to the one after it
-    /// are resized from the picture, and each later level from the one before it.
+    /// The `levels` levels of `image` and of `mask`, as [`shapes`] lays them out.
     pub(super) fn new(
         image: &'a GrayImage,
         mask: Option<&GrayImage>,
         params: &OrbParams,
         levels: u32,
     ) -> Self {
+        let shapes = shapes(image.dimensions(), params, levels);
         let first = params.first_level;
-        let factor = f64::from(params.scale_factor);
-        let binary = mask.map(|m| {
-            let mut m = m.clone();
-            m.iter_mut()
-                .for_each(|v| *v = if *v == 0 { 0 } else { 255 });
-            m
-        });
-        let mut built: Vec<Level<'a>> = Vec::with_capacity(levels as usize);
-        for level in 0..levels {
-            let scale = factor.powf(f64::from(level) - f64::from(first)) as f32;
-            let size = size_at(image, scale);
-            let previous = (level > first + 1).then(|| &built[level as usize - 1]);
-            let (pixels, mask) = if level == first {
-                (Cow::Borrowed(image), binary.clone())
+        let masks = mask.map(|m| masks(m, &shapes, first));
+        let mut masks = masks.map(Vec::into_iter);
+        let mut built: Vec<Level<'a>> = Vec::with_capacity(shapes.len());
+        for (level, shape) in shapes.iter().enumerate() {
+            let pixels = if level == first as usize {
+                Cow::Borrowed(image)
             } else {
-                let source = previous.map_or(image, |p| &*p.image);
-                let mask_source = previous.map_or(binary.as_ref(), |p| p.mask.as_ref());
-                (
-                    Cow::Owned(shrink(source, size)),
-                    mask_source.map(|m| resized_mask(m, size, level > first)),
-                )
+                let source = shape.source.map_or(image, |i| &*built[i].image);
+                Cow::Owned(shrink(source, shape))
             };
             built.push(Level {
                 image: pixels,
-                mask,
-                scale,
+                mask: masks.as_mut().and_then(Iterator::next),
+                scale: shape.scale,
             });
         }
         Self { levels: built }
     }
-}
-
-/// The mask of the next level: interpolated, and above the first level only its fully set pixels kept.
-fn resized_mask(mask: &GrayImage, size: (u32, u32), threshold: bool) -> GrayImage {
-    let mut mask = shrink(mask, size);
-    if threshold {
-        mask.iter_mut()
-            .for_each(|v| *v = if *v > 254 { *v } else { 0 });
-    }
-    mask
 }
 
 /// How many keypoints each level may keep: a geometric series over the levels, the last taking what is left.

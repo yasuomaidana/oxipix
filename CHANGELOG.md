@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `oxipix_gpu::orb::detect_and_compute`: ORB on a resident grey picture, equal to the CPU (OXI-155).
 - `imgproc::orb`: the ORB detector and descriptor, equal to `cv::ORB` of OpenCV 5.1.0 keypoint for keypoint and
   byte for byte on macOS arm64 and Linux x86_64/arm64 (OXI-153).
 

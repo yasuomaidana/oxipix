@@ -1,23 +1,24 @@
 //! The 7x7 Gaussian (sigma 2) that ORB runs on a level before sampling it: a float separable filter, not the
 //! fixed-point one of `cv::GaussianBlur` on a whole picture.
 
-use super::math::filters_fuse;
+use super::super::math::filters_fuse;
 use super::simd;
 use crate::filter::pyramid::reflect_101;
 use image::GrayImage;
 use std::ops::Range;
 
 /// The taps from the outer one to the middle one.
-const TAPS: [u32; 4] = [0x3d8f_afb1, 0x3e06_387e, 0x3e43_4a39, 0x3e5d_4ae0];
+pub(in crate::detect::orb) const TAPS: [u32; 4] =
+    [0x3d8f_afb1, 0x3e06_387e, 0x3e43_4a39, 0x3e5d_4ae0];
 
 /// Blurs rectangles of a picture. It keeps its buffers, so one value serves every keypoint of a level.
-pub(super) struct Blurrer {
+pub(in crate::detect::orb) struct Blurrer {
     fused: bool,
     buffers: Buffers,
 }
 
 #[derive(Default)]
-pub(super) struct Buffers {
+pub(in crate::detect::orb) struct Buffers {
     /// One row of the source, three mirrored pixels on each side of the rectangle included.
     line: Vec<f32>,
     /// The rows blurred across, three above and three below the rectangle included.
@@ -29,13 +30,13 @@ pub(super) struct Buffers {
 impl Buffers {
     /// The pixels of the last rectangle blurred.
     #[cfg(test)]
-    pub(super) fn blurred(&self) -> &[u8] {
+    pub(in crate::detect::orb) fn blurred(&self) -> &[u8] {
         &self.out
     }
 }
 
 impl Blurrer {
-    pub(super) fn new() -> Self {
+    pub(in crate::detect::orb) fn new() -> Self {
         Self::with_rounding(filters_fuse())
     }
 
@@ -48,7 +49,12 @@ impl Blurrer {
 
     /// The blurred pixels of the columns `xs` and rows `ys`, row by row. Both ranges lie inside the picture,
     /// whose borders are mirrored.
-    pub(super) fn patch(&mut self, image: &GrayImage, xs: Range<usize>, ys: Range<usize>) -> &[u8] {
+    pub(in crate::detect::orb) fn patch(
+        &mut self,
+        image: &GrayImage,
+        xs: Range<usize>,
+        ys: Range<usize>,
+    ) -> &[u8] {
         let out_len = xs.len() * ys.len();
         self.buffers.out.clear();
         if out_len > 0 {
@@ -123,7 +129,7 @@ fn blur_down<const FUSED: bool>(across: &[f32], y: usize, sums: &mut [f32], out:
 
 /// The body of [`Blurrer::patch`], inlined into each instruction set.
 #[inline(always)]
-pub(super) fn patch_with<const FUSED: bool>(
+pub(in crate::detect::orb) fn patch_with<const FUSED: bool>(
     image: &GrayImage,
     xs: Range<usize>,
     ys: Range<usize>,

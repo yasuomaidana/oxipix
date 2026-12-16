@@ -53,6 +53,9 @@ pub struct GpuContext {
     warp: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
+    pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,20 +104,7 @@ impl GpuContext {
             .await
             .map_err(|e| GpuError::Unavailable(format!("{e:?}")))?;
 
-        let pipeline = |label: &str, src: &str| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(src.into()),
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            })
-        };
+        let pipeline = |label: &str, src: &str| compile(&device, label, src);
         let convolve = pipeline("oxipix convolution 3x3", CONVOLUTION_2D_WGSL);
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
@@ -127,6 +117,8 @@ impl GpuContext {
             warp,
             undistort,
             resize_exact,
+            #[cfg(feature = "imgproc")]
+            orb: std::sync::OnceLock::new(),
         })
     }
 
@@ -236,7 +228,21 @@ impl GpuContext {
         let resources = std::iter::once(src)
             .chain(buffers.iter().map(|b| &**b))
             .chain(std::iter::once(dst));
-        let entries: Vec<wgpu::BindGroupEntry> = resources
+        let resources: Vec<&wgpu::Buffer> = resources.collect();
+        self.record(encoder, pipeline, &resources, step.grid);
+        buffers
+    }
+
+    /// Records one compute pass of `pipeline` with `buffers` bound from 0 on, `grid` invocations wide and high.
+    pub(crate) fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        buffers: &[&wgpu::Buffer],
+        (x, y): (u32, u32),
+    ) {
+        let entries: Vec<wgpu::BindGroupEntry> = buffers
+            .iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
                 binding: binding as u32,
@@ -257,9 +263,13 @@ impl GpuContext {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        let (x, y) = step.grid;
         pass.dispatch_workgroups(x.div_ceil(WORKGROUP), y.div_ceil(WORKGROUP), 1);
-        buffers
+    }
+
+    /// A pooled buffer holding `contents`, for a module of the crate.
+    #[cfg(feature = "imgproc")]
+    pub(crate) fn contents(&self, contents: &[u8], usage: wgpu::BufferUsages) -> PooledBuffer {
+        self.init_buffer(contents, usage)
     }
 
     /// Uploads `input`, runs one pass and reads `out_len` bytes back.
@@ -274,6 +284,22 @@ impl GpuContext {
         let _uniforms = self.dispatch(&mut encoder, step, (&input_buf, &output_buf));
         self.gpu.read_blocking(encoder, &output_buf, out_len)
     }
+}
+
+/// The compute pipeline of a shader whose entry point is `main`.
+pub(crate) fn compile(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    })
 }
 
 /// Bytes of a `width` x `height` RGBA8 picture, saturating instead of overflowing.

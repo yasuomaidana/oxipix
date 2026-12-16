@@ -24,6 +24,8 @@ mod context;
 pub mod cpu;
 mod ext;
 mod op;
+#[cfg(feature = "imgproc")]
+pub mod orb;
 mod pool;
 mod resident;
 mod run;

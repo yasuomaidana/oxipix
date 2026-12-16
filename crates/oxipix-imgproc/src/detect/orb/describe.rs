@@ -9,7 +9,7 @@ use super::{KeyPoint, OrbParams, random, simd};
 use std::ops::Range;
 
 /// The 512 points of the pattern for `patch_size`.
-fn pattern(patch_size: u32) -> Pattern {
+pub(super) fn pattern(patch_size: u32) -> Pattern {
     let points: Vec<(i32, i32)> = if patch_size == 31 {
         BIT_PATTERN_31
             .iter()
