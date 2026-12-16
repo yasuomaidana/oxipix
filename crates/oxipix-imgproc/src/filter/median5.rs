@@ -88,7 +88,7 @@ pub(super) fn band5<'a, const CN: usize>(
         let chunks: [[&[[u8; LANES]]; 5]; 6] = std::array::from_fn(|line| {
             std::array::from_fn(|column| &lines[line][column * CN..].as_chunks().0[..whole])
         });
-        pair.write_groups::<LANES>(len, |start| {
+        let group = |start: usize| {
             let both = if start.is_multiple_of(LANES) {
                 let group = start / LANES;
                 medians(|line, column| Lane::from(chunks[line][column][group]))
@@ -96,6 +96,8 @@ pub(super) fn band5<'a, const CN: usize>(
                 medians(|line, column| load(&lines[line], start + column * CN))
             };
             both.map(Lane::to_array)
-        })
+        };
+        // Every group is read from the scratch lines, which reach past both ends of the row.
+        pair.write_groups::<LANES>(len, len, |_| [[0; LANES]; 2], group)
     })
 }

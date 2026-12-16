@@ -3,7 +3,7 @@
 mod simd;
 
 pub(crate) use simd::{
-    OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
+    Lines, OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
 };
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
