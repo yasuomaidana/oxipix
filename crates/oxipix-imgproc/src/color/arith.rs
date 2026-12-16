@@ -99,26 +99,17 @@ impl Fixed {
         };
         (0u8..=255)
             .zip(want)
-            .all(|(x, &value)| value == fixed.eval(x))
+            .all(|(x, &value)| value == fixed.apply(x))
             .then_some(fixed)
     }
 
-    /// [`Fixed::apply`] with the direction taken from `self`.
-    fn eval(self, x: u8) -> u8 {
-        if self.falling {
-            self.apply::<true>(x)
-        } else {
-            self.apply::<false>(x)
-        }
-    }
-
-    /// The result for one value; `FALLING` is [`Fixed::falling`], fixed at compile time so the loop vectorises.
+    /// The result for one value. The direction is a constant where the loop runs, so that the loop vectorises.
     #[inline(always)]
-    fn apply<const FALLING: bool>(self, x: u8) -> u8 {
+    fn apply(self, x: u8) -> u8 {
         // Widening 16 x 16 bit multiplication, then a narrowing to 16 bits before the clamp: both are what makes
         // this faster than the same work in `f32` or with saturating 32-bit operations.
         let product = (u32::from(u16::from(x)) * u32::from(self.mul)) as i32;
-        let sum = if FALLING {
+        let sum = if self.falling {
             self.offset.wrapping_sub(product)
         } else {
             product.wrapping_add(self.offset)
@@ -161,14 +152,30 @@ where
     P: Pixel<Subpixel = u8>,
 {
     let row_len = image.width() as usize * usize::from(P::CHANNEL_COUNT);
-    let raw = image.as_raw().as_slice();
-    let data = match Fixed::exact(alpha, beta) {
-        Some(fixed) if fixed.falling => map_each(row_len, raw, move |x| fixed.apply::<true>(x)),
-        Some(fixed) => map_each(row_len, raw, move |x| fixed.apply::<false>(x)),
-        None => map_each(row_len, raw, move |x| float_scale(x, alpha, beta)),
-    };
+    let data = scale_bytes(row_len, image.as_raw(), alpha, beta);
     ImageBuffer::from_raw(image.width(), image.height(), data)
         .expect("same length as the input buffer")
+}
+
+/// The bytes of [`convert_scale`], in integers when they give the same results as `f32`.
+fn scale_bytes(row_len: usize, raw: &[u8], alpha: f32, beta: f32) -> Vec<u8> {
+    match Fixed::exact(alpha, beta) {
+        Some(fixed) if fixed.falling => map_each(row_len, raw, move |x| {
+            Fixed {
+                falling: true,
+                ..fixed
+            }
+            .apply(x)
+        }),
+        Some(fixed) => map_each(row_len, raw, move |x| {
+            Fixed {
+                falling: false,
+                ..fixed
+            }
+            .apply(x)
+        }),
+        None => map_each(row_len, raw, move |x| float_scale(x, alpha, beta)),
+    }
 }
 
 /// [`map_slices`] of one input, element by element.
@@ -252,7 +259,7 @@ mod tests {
                 integer += 1;
                 for x in 0..=255 {
                     assert_eq!(
-                        fixed.eval(x),
+                        fixed.apply(x),
                         float_scale(x, alpha, beta),
                         "{alpha} {beta} {x}"
                     );
