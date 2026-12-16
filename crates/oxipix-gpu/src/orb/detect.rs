@@ -86,7 +86,7 @@ impl<'a> Run<'a> {
             let step = resize.step(source.width(), source.height());
             held.extend(
                 self.ctx
-                    .dispatch(encoder, &step, (source.buffer(), target.buffer())),
+                    .dispatch(encoder, &step, &[source.buffer()], target.buffer()),
             );
         }
         held

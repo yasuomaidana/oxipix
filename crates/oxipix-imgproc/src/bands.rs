@@ -2,7 +2,7 @@
 
 mod simd;
 
-pub(crate) use simd::{OutBuf, filled};
+pub(crate) use simd::{OutBuf, extend_filled, filled};
 
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
 /// cores) are used.
@@ -22,6 +22,11 @@ fn effective(threshold: usize) -> usize {
 #[cfg(not(target_os = "macos"))]
 fn effective(threshold: usize) -> usize {
     threshold
+}
+
+/// Whether [`for_each_band`] spreads an output of `len` elements over threads at this threshold.
+pub(crate) fn splits(threshold: usize, len: usize) -> bool {
+    cfg!(feature = "parallel") && len >= effective(threshold)
 }
 
 /// Calls `work(first_row, band)` on bands of whole rows of `out`, one band per thread below [`FINE_FROM`]

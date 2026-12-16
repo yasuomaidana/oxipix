@@ -9,7 +9,7 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
-    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -61,6 +61,7 @@ pub struct GpuContext {
     convert_scale: wgpu::ComputePipeline,
     add_weighted: wgpu::ComputePipeline,
     morph: wgpu::ComputePipeline,
+    subtract: wgpu::ComputePipeline,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -129,6 +130,7 @@ impl GpuContext {
         #[cfg(feature = "imgproc")]
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
         let morph = pipeline("oxipix rectangular morphology", RECT_MORPH_WGSL);
+        let subtract = pipeline("oxipix saturating subtraction", SUBTRACT_WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -144,6 +146,7 @@ impl GpuContext {
             convert_scale,
             add_weighted,
             morph,
+            subtract,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -233,28 +236,19 @@ impl GpuContext {
         buffer
     }
 
-    /// Binds `src` (0), each uniform and table (`1..`), and `dst` (last), then records one compute pass.
+    /// Binds the first of `read` (0), each uniform and table (`1..`), the rest of `read`, and `dst` (last), then
+    /// records one compute pass.
     /// The returned buffers must live until the encoder is submitted.
     pub(crate) fn dispatch(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         step: &Step,
-        buffers: (&wgpu::Buffer, &wgpu::Buffer),
-    ) -> Vec<PooledBuffer> {
-        self.dispatch_with(encoder, step, buffers, None)
-    }
-
-    /// [`GpuContext::dispatch`] with the buffer of a second picture, bound just before `dst`.
-    pub(crate) fn dispatch_with(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        step: &Step,
-        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
-        second: Option<&wgpu::Buffer>,
+        read: &[&wgpu::Buffer],
+        dst: &wgpu::Buffer,
     ) -> Vec<PooledBuffer> {
         #[cfg(feature = "imgproc")]
         if matches!(step.kernel, KernelId::Canny) {
-            return crate::ops::canny::record(self, encoder, step, (src, dst));
+            return crate::ops::canny::record(self, encoder, step, (read[0], dst));
         }
         let pipeline = self.pipeline_of(step.kernel);
         let bindings = [
@@ -266,9 +260,11 @@ impl GpuContext {
             .flat_map(|(contents, usage)| contents.iter().map(move |bytes| (bytes, usage)))
             .map(|(bytes, usage)| self.init_buffer(bytes, usage))
             .collect();
-        let resources = std::iter::once(src)
+        let resources = read[..1]
+            .iter()
+            .copied()
             .chain(buffers.iter().map(|b| &**b))
-            .chain(second)
+            .chain(read[1..].iter().copied())
             .chain(std::iter::once(dst));
         let resources: Vec<&wgpu::Buffer> = resources.collect();
         #[cfg(feature = "imgproc")]
@@ -292,9 +288,10 @@ impl GpuContext {
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
-            KernelId::ConvertScale | KernelId::AddWeighted | KernelId::Morph => {
-                self.pointwise_pipeline_of(kernel)
-            }
+            KernelId::ConvertScale
+            | KernelId::AddWeighted
+            | KernelId::Morph
+            | KernelId::Subtract => self.pointwise_pipeline_of(kernel),
         }
     }
 
@@ -303,6 +300,7 @@ impl GpuContext {
         match kernel {
             KernelId::ConvertScale => &self.convert_scale,
             KernelId::AddWeighted => &self.add_weighted,
+            KernelId::Subtract => &self.subtract,
             _ => &self.morph,
         }
     }
@@ -355,7 +353,7 @@ impl GpuContext {
         self.gpu.write(&input_buf, input);
         let output_buf = self.gpu.storage(out_len);
         let mut encoder = self.gpu.encoder();
-        let _uniforms = self.dispatch(&mut encoder, step, (&input_buf, &output_buf));
+        let _uniforms = self.dispatch(&mut encoder, step, &[&input_buf], &output_buf);
         self.gpu.read_blocking(encoder, &output_buf, out_len)
     }
 }

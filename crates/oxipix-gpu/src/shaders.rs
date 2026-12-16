@@ -33,3 +33,6 @@ pub const CONVERT_SCALE_WGSL: &str = include_str!("shaders/arith/convert_scale.w
 pub const ADD_WEIGHTED_WGSL: &str = include_str!("shaders/arith/add_weighted.wgsl");
 /// WGSL compute shader for rectangular erosion and dilation of packed grey pictures.
 pub const RECT_MORPH_WGSL: &str = include_str!("shaders/morph/rect.wgsl");
+
+/// WGSL compute shader for the saturating difference of two packed grey pictures, the last pass of the hats.
+pub const SUBTRACT_WGSL: &str = include_str!("shaders/morph/subtract.wgsl");

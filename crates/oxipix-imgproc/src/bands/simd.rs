@@ -119,14 +119,26 @@ impl<'a> OutBuf<'a> {
 
 /// Allocates `len` bytes without zeroing, fills them via `fill`, and returns the initialised `Vec`.
 pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
-    // SAFETY: `out.as_mut_ptr()` owns `len` spare bytes exclusively until the borrow ends.
-    let done = fill(unsafe { OutBuf::from_raw_parts_mut(out.as_mut_ptr(), len) });
-    assert_eq!(done.len(), len);
-    assert_eq!(done.as_ptr(), out.as_ptr());
-    // SAFETY: `done` proves all `len` bytes at `out.as_ptr()` were initialised.
-    unsafe { out.set_len(len) };
+    let mut out = Vec::new();
+    extend_filled(&mut out, len, fill);
     out
+}
+
+/// Appends `len` bytes to `out` without zeroing them first, filled via `fill`.
+pub(crate) fn extend_filled(
+    out: &mut Vec<u8>,
+    len: usize,
+    fill: impl FnOnce(OutBuf<'_>) -> &mut [u8],
+) {
+    let old = out.len();
+    out.reserve_exact(len);
+    let spare = out.spare_capacity_mut()[..len].as_mut_ptr().cast::<u8>();
+    // SAFETY: `spare` points at `len` bytes of capacity that `out` owns and nothing else borrows.
+    let done = fill(unsafe { OutBuf::from_raw_parts_mut(spare, len) });
+    assert_eq!(done.len(), len);
+    assert_eq!(done.as_ptr(), spare.cast_const());
+    // SAFETY: `done` proves the `len` bytes after `old` were initialised.
+    unsafe { out.set_len(old + len) };
 }
 
 pub(super) fn run_rows<'a>(
