@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 - `core::rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 - `oxipix_gpu::WarpHomography`: the perspective warp as a GPU chain operation, byte-equal to the CPU (OXI-170).
 - `oxipix_gpu::Remap`: remap as a GPU chain operation, byte-equal to the CPU (OXI-176).
+- `oxipix_gpu::InRangeHsv`: the same test as a GPU chain operation (OXI-167).
 
 ### Changed
 
@@ -47,6 +48,8 @@ All notable changes to this project are documented here. The format follows
 - `hough::hough_circles`: each centre reads its radius from the edge pixels around it (a row index of the edge list) instead of
   from all of them, and the votes are counted band by band on the worker threads with `parallel`. The circles are
   unchanged; 4K goes from 396 ms to 71 ms on one thread, and the 1080p and 4K cells that lost to OpenCV now win (OXI-179).
+- `imgproc::threshold::in_range_hsv` is vectorised and runs on row bands with `parallel`; results are unchanged
+  (OXI-167).
 
 ## [0.2.1] - 2026-12-15
 

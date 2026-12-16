@@ -6,6 +6,7 @@ mod arith_neon;
 pub mod clahe;
 pub mod equalize;
 pub mod hash;
+mod hsv;
 mod lut;
 pub mod quality;
 pub mod threshold;
