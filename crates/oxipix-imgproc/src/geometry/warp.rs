@@ -19,6 +19,28 @@ struct RowMap {
     dw: f32,
 }
 
+/// Whether every position of a projective row of `n` pixels is certain to be inside the source. Without a sign change
+/// of `w` each coordinate only rises or only falls along the row, so it stays between its values at the two ends;
+/// both ends are asked to be a whole pixel inside, far more than rounding can move a position when the terms are no
+/// larger than these bounds.
+fn row_is_inside<const C: usize>(
+    source: &Source<C>,
+    n: usize,
+    map: &RowMap,
+    position: impl Fn(f32) -> (f32, f32),
+) -> bool {
+    let last = n.saturating_sub(1) as f32;
+    let (first_w, last_w) = (map.w, map.w + map.dw * last);
+    let smallest = first_w.abs().min(last_w.abs());
+    let bounded =
+        |start: f32, step: f32, most: f32| start.abs() + step.abs() * last <= most * smallest;
+    first_w * last_w > 0.0
+        && bounded(map.w, map.dw, 16.0)
+        && bounded(map.u, map.du, 1e5)
+        && bounded(map.v, map.dv, 1e5)
+        && source.well_inside([position(0.0), position(last)])
+}
+
 /// Fills one destination row of `C`-channel pixels from its map. When `w` is constant along the row (affine maps
 /// have `w = 1`), the row takes one reciprocal rather than one per pixel; `w + 0 * x` is exactly `w`, so the
 /// positions are bit for bit those of the general case. Such a row also reads the source in one run of columns:
@@ -39,10 +61,15 @@ fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap, bl
         fill::<C, true>(source, inside, span.start, position);
     } else {
         let (w, dw) = (map.w, map.dw);
-        fill::<C, false>(source, row, 0, |x| {
+        let position = |x: f32| {
             let inverse = (w + dw * x).recip();
             ((u + du * x) * inverse, (v + dv * x) * inverse)
-        });
+        };
+        if row_is_inside(source, row.len() / C, map, position) {
+            fill::<C, true>(source, row, 0, position);
+        } else {
+            fill::<C, false>(source, row, 0, position);
+        }
     }
 }
 
@@ -483,6 +510,59 @@ mod tests {
                 assert!(
                     warp_affine(&image, m, size) == warp_by_map(&image, m, size),
                     "map {m:?}, size {size:?}"
+                );
+            }
+        }
+    }
+
+    /// Perspective maps whose rows lie well inside the source, cross its border, graze it or cross the horizon,
+    /// each against the sampler given every position.
+    #[test]
+    fn perspective_warps_equal_the_per_pixel_map_wherever_the_source_lies() {
+        let image = image::RgbImage::from_fn(97, 61, |x, y| {
+            Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let mut maps = vec![
+            [0.5, 0.01, 10.0, 0.02, 0.5, 8.0, 0.0001, 0.0002, 1.0],
+            [
+                -0.5, -0.01, -10.0, -0.02, -0.5, -8.0, -0.0001, -0.0002, -1.0,
+            ],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1e-7, 0.0, 1.0],
+            [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1e-7, 0.0, 1.0],
+            [1.0, 0.0, 5.0, 0.0, 1.0, 5.0, -0.02, 0.0, 1.0],
+            [1e8, 0.0, 3e9, 0.0, 1e8, 2e9, 1e6, 0.0, 1e8],
+            [1.0, 0.0, f32::NAN, 0.0, 1.0, 0.0, 0.001, 0.0, 1.0],
+        ];
+        for k in 0..60 {
+            let k = k as f32;
+            let tilt = 0.00002 * k;
+            maps.push([
+                0.4 + 0.02 * k,
+                0.003 * k - 0.09,
+                30.0 - k,
+                0.002 * k,
+                0.3 + 0.015 * k,
+                20.0 - 0.5 * k,
+                tilt,
+                -tilt / 2.0,
+                1.0,
+            ]);
+        }
+        for m in &maps {
+            for (ow, oh) in [(1, 1), (63, 5), (97, 61), (200, 130)] {
+                let map: Vec<(f32, f32)> = (0..oh)
+                    .flat_map(|y| (0..ow).map(move |x| (x as f32, y as f32)))
+                    .map(|(x, y)| {
+                        let inverse = (m[7] * y + m[8] + m[6] * x).recip();
+                        (
+                            (m[1] * y + m[2] + m[0] * x) * inverse,
+                            (m[4] * y + m[5] + m[3] * x) * inverse,
+                        )
+                    })
+                    .collect();
+                assert!(
+                    warp_perspective(&image, m, (ow, oh)) == remap(&image, &map, (ow, oh)),
+                    "map {m:?}, size ({ow}, {oh})"
                 );
             }
         }

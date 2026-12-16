@@ -9,11 +9,12 @@
 use super::bilinear::CHUNK;
 use std::arch::aarch64::{
     uint8x8_t, uint8x16_t, uint16x4_t, uint16x8_t, vcombine_u8, vcombine_u16, vcreate_u8,
-    vdup_lane_u16, vdup_n_u16, vdupq_n_s64, vget_high_u16, vget_lane_u64, vget_low_u16, vld1_u8,
-    vld1q_u8, vld1q_u32, vmlal_lane_u16, vmlal_u16, vmlaq_u16, vmlsl_u16, vmovn_u32, vmovn_u64,
-    vmull_lane_u16, vqtbl1q_u8, vreinterpret_u64_u8, vreinterpretq_u16_u32, vreinterpretq_u64_u8,
-    vrshrn_high_n_u16, vrshrn_n_u16, vshll_n_u8, vshll_n_u16, vshlq_u64, vshrn_n_u32, vst1q_u8,
-    vsub_u16, vsubl_u8, vuzp2q_u16,
+    vdup_lane_u16, vdup_n_u16, vdupq_n_s64, vget_high_u16, vget_lane_u64, vget_low_u8,
+    vget_low_u16, vld1_u8, vld1q_u8, vld1q_u32, vmlal_lane_u16, vmlal_u16, vmlaq_u16, vmlsl_u16,
+    vmovn_u32, vmovn_u64, vmull_lane_u16, vqtbl1q_u8, vreinterpret_u64_u8, vreinterpretq_u8_u32,
+    vreinterpretq_u16_u32, vreinterpretq_u32_u8, vreinterpretq_u32_u64, vreinterpretq_u64_u8,
+    vrshrn_high_n_u16, vrshrn_n_u16, vshll_high_n_u8, vshll_n_u8, vshll_n_u16, vshlq_u64,
+    vshrn_n_u32, vst1q_u8, vsub_u16, vsubl_high_u8, vsubl_u8, vuzp1q_u32, vuzp2q_u16,
 };
 
 /// The source picture: interleaved bytes, `width` pixels per row, `down` bytes to the lower neighbour.
@@ -192,8 +193,8 @@ unsafe fn quad<const C: usize>(
     };
     let fx01 = vcombine_u16(vdup_lane_u16::<0>(fx), vdup_lane_u16::<1>(fx));
     let fx23 = vcombine_u16(vdup_lane_u16::<2>(fx), vdup_lane_u16::<3>(fx));
-    let (top01, top23) = (lerp::<C>(top01, fx01), lerp::<C>(top23, fx23));
-    let (bottom01, bottom23) = (lerp::<C>(bottom01, fx01), lerp::<C>(bottom23, fx23));
+    let (top01, top23) = lerp_four::<C>(top01, top23, [fx01, fx23]);
+    let (bottom01, bottom23) = lerp_four::<C>(bottom01, bottom23, [fx01, fx23]);
     let gy = vsub_u16(vdup_n_u16(4096), fy);
     // `top * (4096 - fy) + bottom * fy` of each pixel, four channels in 32-bit lanes.
     macro_rules! sum {
@@ -215,6 +216,33 @@ unsafe fn quad<const C: usize>(
         sum!(vget_high_u16, top23, bottom23, 3),
     );
     vrshrn_high_n_u16::<4>(vrshrn_n_u16::<4>(first), second)
+}
+
+/// [`lerp`] of one row of four pixels, two in the halves of each vector: the left neighbours of all four are
+/// gathered into one vector and the right ones into another.
+#[inline]
+#[target_feature(enable = "neon")]
+fn lerp_four<const C: usize>(
+    first: uint8x16_t,
+    second: uint8x16_t,
+    [fx01, fx23]: [uint16x8_t; 2],
+) -> (uint16x8_t, uint16x8_t) {
+    let shift = vdupq_n_s64(-8 * C as i64);
+    let right_of =
+        |both: uint8x16_t| vreinterpretq_u32_u64(vshlq_u64(vreinterpretq_u64_u8(both), shift));
+    let left = vreinterpretq_u8_u32(vuzp1q_u32(
+        vreinterpretq_u32_u8(first),
+        vreinterpretq_u32_u8(second),
+    ));
+    let right = vreinterpretq_u8_u32(vuzp1q_u32(right_of(first), right_of(second)));
+    (
+        vmlaq_u16(
+            vshll_n_u8::<8>(vget_low_u8(left)),
+            vsubl_u8(vget_low_u8(right), vget_low_u8(left)),
+            fx01,
+        ),
+        vmlaq_u16(vshll_high_n_u8::<8>(left), vsubl_high_u8(right, left), fx23),
+    )
 }
 
 /// The bytes of four `C`-channel pixels, side by side from lane 0, taken from pixels of four channels each. The
