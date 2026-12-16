@@ -9,6 +9,9 @@ pub const CONVOLUTION_2D_WGSL: &str = include_str!("shaders/convolution_2d.wgsl"
 /// WGSL compute shader for perspective rectification with bilinear sampling and a white background.
 pub const PERSPECTIVE_WARP_WGSL: &str = include_str!("shaders/perspective_warp.wgsl");
 
+/// WGSL compute shader for bilinear affine warps with a black background, equal to the CPU bit for bit.
+pub const WARP_AFFINE_WGSL: &str = include_str!("shaders/geometry/warp_affine.wgsl");
+
 /// WGSL compute shader for lens distortion removal (OpenCV model: radial `k1 k2 k3`, tangential `p1 p2`).
 /// Bilinear samples; positions outside the source give transparent black, like the CPU `undistort`.
 pub const UNDISTORT_WGSL: &str = include_str!("shaders/undistort.wgsl");

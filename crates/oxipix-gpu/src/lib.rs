@@ -58,5 +58,7 @@ pub use ops::hough::hough_lines_async;
 pub use ops::laplacian::Laplacian;
 #[cfg(feature = "imgproc")]
 pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
+#[cfg(feature = "imgproc")]
+pub use ops::WarpAffine;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};

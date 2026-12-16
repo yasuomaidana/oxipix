@@ -19,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   run large pictures on several threads. Outputs are unchanged (OXI-162).
 - `morph::{open, close, top_hat, black_hat, gradient}` subtract on the same threads as the filters, and on one
   thread radii up to 3 keep no whole intermediate picture. Outputs are unchanged (OXI-168).
+- `warp_affine` skips the destination pixels outside the source, and the bilinear blend of 3- and 4-channel pictures
+  (the warps and `remap`) uses NEON on aarch64. Outputs are unchanged (OXI-165).
 
 ## [0.2.1] - 2026-12-15
 
