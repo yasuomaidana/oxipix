@@ -44,7 +44,7 @@ where
 }
 
 /// Rows in each band of [`for_each_fine_band`].
-#[cfg(feature = "parallel")]
+#[cfg(any(test, feature = "parallel"))]
 const FINE_ROWS: usize = 8;
 
 /// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
