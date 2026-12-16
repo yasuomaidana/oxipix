@@ -6,3 +6,4 @@ pub(crate) mod canny;
 pub(crate) mod gaussian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod hough;
+pub(crate) mod laplacian;

@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   non-maximum suppression and hysteresis run on the worker threads. The edge maps are unchanged (OXI-169).
 - `hough::hough_lines` is faster on one thread (the votes are counted one angle at a time), and with `parallel` the
   angles are split over the worker threads. The lines and their order are unchanged (OXI-164).
+- `gradient::laplacian` sums three rows in one pass instead of building intermediate planes, `gradient::normalize_abs`
+  divides in vectorisable `f32`, and both run on row bands with `parallel`. Every output value is unchanged (OXI-174).
 
 ## [0.2.1] - 2026-12-15
 
