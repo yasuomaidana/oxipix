@@ -33,6 +33,8 @@ All notable changes to this project are documented here. The format follows
   unchanged (OXI-165).
 - Faster `imgproc::warp::warp_perspective`: a four-pixel NEON blend on aarch64, and a new picture is cleared by the
   threads that fill it; outputs unchanged (OXI-170).
+- `core::rows::for_each_fine_band` runs bands on the calling thread too, so short calls do not wait for the pool to
+  wake (OXI-170).
 
 ## [0.2.1] - 2026-12-15
 

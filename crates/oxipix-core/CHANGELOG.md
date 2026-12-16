@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Performance
+
+- `rows::for_each_fine_band`: the calling thread takes bands too, so calls of a few hundred microseconds do not
+  wait for the rayon pool to wake (OXI-170).
+
 ### Added
 
 - `rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).

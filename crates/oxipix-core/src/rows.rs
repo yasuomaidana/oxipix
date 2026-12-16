@@ -44,11 +44,12 @@ where
 }
 
 /// Rows in each band of [`for_each_fine_band`].
+#[cfg(feature = "parallel")]
 const FINE_ROWS: usize = 8;
 
 /// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
-/// or whose cores differ in speed: idle threads steal the bands that are left, so no thread is left alone with a
-/// long one at the end.
+/// or whose cores differ in speed: free threads take the bands that are left, so no thread is left alone with a
+/// long one at the end. The calling thread takes bands too.
 #[inline(always)]
 pub fn for_each_fine_band<T, F>(out: &mut [T], row_len: usize, work: F)
 where
@@ -61,16 +62,41 @@ where
     let min = PARALLEL_MIN_ELEMENTS;
     #[cfg(feature = "parallel")]
     {
-        use rayon::prelude::*;
         if row_len > 0 && out.len() >= min {
-            out.par_chunks_mut(FINE_ROWS * row_len)
-                .enumerate()
-                .for_each(|(band, rows)| work(band * FINE_ROWS, rows));
+            share_bands(out, FINE_ROWS * row_len, &|band, rows| {
+                work(band * FINE_ROWS, rows)
+            });
             return;
         }
     }
     let _ = (min, row_len);
     work(0, out);
+}
+
+/// Calls `work(index, band)` on every `band_len` elements of `out`, the calling thread and the rest of the rayon
+/// pool each taking the next band when free. The calling thread starts at once, so a call that takes tens of
+/// microseconds does not wait for the pool to wake.
+#[cfg(feature = "parallel")]
+fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
+    let drain = || {
+        // The lock is held only to take a band, never while `work` runs.
+        let next = || {
+            bands
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next()
+        };
+        while let Some((band, rows)) = next() {
+            work(band, rows);
+        }
+    };
+    rayon::in_place_scope(|scope| {
+        for _ in 1..rayon::current_num_threads() {
+            scope.spawn(|_| drain());
+        }
+        drain();
+    });
 }
 
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
