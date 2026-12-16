@@ -68,20 +68,9 @@ pub(super) fn band3<'a, const CN: usize>(
         for (i, line) in lines.iter_mut().enumerate().skip(kept) {
             widen::<CN>(rows, y, i, line);
         }
-        assert!(lines.iter().all(|line| line.len() == len + 2 * CN));
-        let parts: [*const u8; 4] = std::array::from_fn(|line| lines[line].as_ptr());
-        pair.write_groups::<LANES>(len, |start| {
-            medians(|line, column| {
-                // SAFETY: a group starts at most `len - LANES` bytes into the row and there are three columns,
-                // so the load ends inside the line of `len + 2 * CN` bytes.
-                Lane::from(unsafe {
-                    parts[line]
-                        .add(start + column * CN)
-                        .cast::<[u8; LANES]>()
-                        .read_unaligned()
-                })
-            })
-            .map(Lane::to_array)
+        let parts = lines.each_ref().map(Vec::as_slice);
+        pair.write_groups_from::<LANES, 4>(len, parts, 2 * CN, |group| {
+            medians(|line, column| Lane::from(group.load(line, column * CN))).map(Lane::to_array)
         })
     })
 }

@@ -25,6 +25,32 @@ fn write_group<const N: usize>(slots: &mut [MaybeUninit<u8>], bytes: [u8; N]) {
     }
 }
 
+/// The `N`-byte loads of one group of [`OutBuf::write_groups_from`], which alone makes it: `start + N` is at
+/// most the row length, and every line is at least `reach` bytes longer than the row.
+#[derive(Clone, Copy)]
+pub(crate) struct Group<'a, const N: usize, const LINES: usize> {
+    lines: [&'a [u8]; LINES],
+    start: usize,
+    reach: usize,
+}
+
+impl<const N: usize, const LINES: usize> Group<'_, N, LINES> {
+    /// The `N` bytes of `line` that lie `offset <= reach` bytes right of the group's start.
+    #[inline(always)]
+    pub(crate) fn load(&self, line: usize, offset: usize) -> [u8; N] {
+        assert!(offset <= self.reach);
+        let line = self.lines[line];
+        // SAFETY: `start + offset + N <= row_len + reach <= line.len()`, by the invariants of the type and the
+        // assertion above.
+        unsafe {
+            line.as_ptr()
+                .add(self.start + offset)
+                .cast::<[u8; N]>()
+                .read_unaligned()
+        }
+    }
+}
+
 /// Write-only destination buffer backed by potentially uninitialised bytes.
 ///
 /// The inner slice is private so safe callers can only turn it into `&mut [u8]`
@@ -92,6 +118,25 @@ impl<'a> OutBuf<'a> {
         });
         // SAFETY: `fine_bands` hands every element to one band, and each band was zeroed above.
         unsafe { self.assume_init() }
+    }
+
+    /// [`OutBuf::write_groups`] for a kernel that reads `lines` at and right of each group, up to `reach` bytes
+    /// further. The lengths of the lines are checked here once, so the loads of [`Group`] check nothing per group.
+    pub(crate) fn write_groups_from<const N: usize, const LINES: usize>(
+        self,
+        row_len: usize,
+        lines: [&[u8]; LINES],
+        reach: usize,
+        mut group: impl FnMut(Group<'_, N, LINES>) -> [[u8; N]; 2],
+    ) -> &'a mut [u8] {
+        assert!(lines.iter().all(|line| line.len() >= row_len + reach));
+        self.write_groups::<N>(row_len, |start| {
+            group(Group {
+                lines,
+                start,
+                reach,
+            })
+        })
     }
 
     /// Writes one row of `row_len` bytes, or two, `N` bytes at a time: `group(start)` gives the bytes from
