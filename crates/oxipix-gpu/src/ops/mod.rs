@@ -17,4 +17,8 @@ pub(crate) mod morph;
 #[cfg(feature = "imgproc")]
 mod warp_affine;
 #[cfg(feature = "imgproc")]
+mod warp_perspective;
+#[cfg(feature = "imgproc")]
 pub use warp_affine::WarpAffine;
+#[cfg(feature = "imgproc")]
+pub use warp_perspective::WarpHomography;

@@ -14,6 +14,8 @@ pub(crate) mod sealed {
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         WarpAffine,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        WarpHomography,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         Undistort,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ResizeExact,

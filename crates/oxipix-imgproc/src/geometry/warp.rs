@@ -5,6 +5,7 @@
 //! them with `WARP_INVERSE_MAP`.
 
 use super::bilinear::{CHUNK, Source, Taps};
+use crate::bands::filled;
 use crate::rows::for_each_fine_band;
 use image::{ImageBuffer, Pixel};
 
@@ -89,41 +90,43 @@ fn fill_band<const C: usize>(
     }
 }
 
-/// Samples `C`-channel `raw` (of `size`) into `out`, `width` pixels per row, on bands of whole rows. Every byte
-/// of `out` is written.
-fn sample<const C: usize>(
+/// What fills a band of whole destination rows: the number of its first row, and its bytes.
+type BandWork<'a> = dyn Fn(usize, &mut [u8]) + Sync + 'a;
+
+/// Hands `run` the work that samples `C`-channel `raw` (of `size`) into a band of rows `width` pixels wide,
+/// and returns what `run` returns. The work writes every byte of its band.
+fn sample<const C: usize, R>(
     raw: &[u8],
     size: (usize, usize),
-    (out, width): (&mut [u8], usize),
+    width: usize,
     positions: &Positions,
-) {
+    run: impl FnOnce(&BandWork) -> R,
+) -> R {
     if size.0 == 0 || size.1 == 0 {
-        out.fill(0);
-        return;
+        return run(&|_, band: &mut [u8]| band.fill(0));
     }
     let source = Source::<C>::new(raw, size);
-    for_each_fine_band(out, (width * C).max(1), |first, band| {
-        fill_band(&source, positions, width, (first, band));
-    });
+    run(&|first, band: &mut [u8]| fill_band(&source, positions, width, (first, band)))
 }
 
-/// Samples `channels`-channel `raw` (of `size`) into `out`, `width` pixels per row. Not generic over the pixel
-/// type, so the channel dispatch is compiled once.
+/// [`sample`] for `channels`-channel pixels. Not generic over the pixel type, so the channel dispatch is
+/// compiled once per `run`.
 ///
 /// # Panics
 ///
 /// If `channels` is more than 4.
-fn sample_raw(
+fn sample_raw<R>(
     (raw, size, channels): (&[u8], (usize, usize), usize),
-    out: (&mut [u8], usize),
+    width: usize,
     positions: &Positions,
-) {
+    run: impl FnOnce(&BandWork) -> R,
+) -> R {
     assert!(channels <= 4, "the warps take pixels of 1 to 4 channels");
     match channels {
-        1 => sample::<1>(raw, size, out, positions),
-        2 => sample::<2>(raw, size, out, positions),
-        3 => sample::<3>(raw, size, out, positions),
-        _ => sample::<4>(raw, size, out, positions),
+        1 => sample::<1, R>(raw, size, width, positions, run),
+        2 => sample::<2, R>(raw, size, width, positions, run),
+        3 => sample::<3, R>(raw, size, width, positions, run),
+        _ => sample::<4, R>(raw, size, width, positions, run),
     }
 }
 
@@ -148,7 +151,30 @@ fn sample_into<P>(
 {
     let source = raw_source(image);
     let width = out.width() as usize;
-    sample_raw(source, (&mut **out, width), positions);
+    let row = (width * usize::from(P::CHANNEL_COUNT)).max(1);
+    sample_raw(source, width, positions, |work| {
+        for_each_fine_band(out, row, work);
+    });
+}
+
+/// [`sample_into`] a new `width` x `height` picture. Its memory is not cleared up front, as a new
+/// [`ImageBuffer`] would be, but band by band on the threads that fill it.
+fn sample_new<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    (width, height): (u32, u32),
+    positions: &Positions,
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let row = width as usize * usize::from(P::CHANNEL_COUNT);
+    let len = row
+        .checked_mul(height as usize)
+        .expect("the size of the picture overflows usize");
+    let data = sample_raw(raw_source(image), width as usize, positions, |work| {
+        filled(len, |out| out.zeroed_fine_bands(row.max(1), work))
+    });
+    ImageBuffer::from_raw(width, height, data).expect("the buffer has the size of the picture")
 }
 
 /// The row map of the projective matrix `m`.
@@ -223,9 +249,8 @@ pub fn warp_perspective<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let mut out = ImageBuffer::new(ow, oh);
-    warp_perspective_into(image, m, &mut out);
-    out
+    // The bands arrive black.
+    sample_new(image, (ow, oh), &Positions::Rows(&projective_rows(m), true))
 }
 
 /// [`warp_perspective`] into every pixel of an existing picture, whose size is the destination size.
@@ -470,6 +495,22 @@ mod tests {
         let mut out = GrayImage::from_pixel(40, 30, Luma([255]));
         warp_affine_into(&image, &m, &mut out);
         assert_eq!(out, warp_affine(&image, &m, (40, 30)));
+    }
+
+    #[test]
+    fn a_new_perspective_warp_equals_one_into_a_used_picture() {
+        let image = noise(64, 48, 11);
+        let m = [1.1f32, 0.1, -9.0, 0.05, 0.9, -4.0, 0.0007, 0.0003, 1.0];
+        for size in [(0, 0), (0, 5), (1, 1), (80, 70), (700, 500)] {
+            let mut used = GrayImage::from_pixel(size.0, size.1, Luma([255]));
+            warp_perspective_into(&image, &m, &mut used);
+            assert_eq!(warp_perspective(&image, &m, size), used, "size {size:?}");
+        }
+        assert!(
+            warp_perspective(&GrayImage::new(0, 0), &m, (3, 3))
+                .iter()
+                .all(|v| *v == 0)
+        );
     }
 
     #[test]

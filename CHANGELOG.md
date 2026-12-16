@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::{TopHat, BlackHat, Gradient}`: the composites as chain operations, without a readback (OXI-168).
 - `oxipix_gpu::WarpAffine`: the affine warp as a GPU chain operation, byte-equal to the CPU (OXI-165).
 - `core::rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
+- `oxipix_gpu::WarpHomography`: the perspective warp as a GPU chain operation, byte-equal to the CPU (OXI-170).
 
 ### Changed
 
@@ -30,6 +31,8 @@ All notable changes to this project are documented here. The format follows
 - Faster `imgproc::morph` opening, closing, hats and gradient; outputs unchanged (OXI-168).
 - Faster `imgproc::warp::warp_affine`, and faster colour `warp_perspective` and `remap` on aarch64; outputs
   unchanged (OXI-165).
+- Faster `imgproc::warp::warp_perspective`: a four-pixel NEON blend on aarch64, and a new picture is cleared by the
+  threads that fill it; outputs unchanged (OXI-170).
 
 ## [0.2.1] - 2026-12-15
 

@@ -70,6 +70,22 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
+    /// Fills the buffer on bands of a few rows of `row_len` bytes ([`crate::rows::for_each_fine_band`]): each
+    /// band is zeroed by the thread that takes it and then handed to `work` with the number of its first row.
+    pub(crate) fn zeroed_fine_bands(
+        self,
+        row_len: usize,
+        work: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) -> &'a mut [u8] {
+        crate::rows::for_each_fine_band(&mut *self.0, row_len, |first, band| {
+            band.fill(MaybeUninit::new(0));
+            // SAFETY: every byte of `band` has just been written.
+            work(first, unsafe { OutBuf(band).assume_init() });
+        });
+        // SAFETY: `for_each_fine_band` hands every element to one band, and each band was zeroed above.
+        unsafe { self.assume_init() }
+    }
+
     /// Writes the buffer one `row_len`-byte chunk at a time, verifying every row's returned slice.
     pub(crate) fn write_rows(
         self,
