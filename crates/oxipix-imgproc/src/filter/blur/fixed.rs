@@ -1,0 +1,111 @@
+//! Small symmetric windows (up to 9 taps) in 16-bit fixed point, all taps summed in one pass.
+//!
+//! The weights add up to 256, so a window of 8-bit values plus the rounding term fits in 16 bits and the
+//! compiler vectorises one output byte per lane. Only the rows that the vertical pass still needs are kept, in
+//! a ring per band, instead of a whole intermediate picture. The results equal the general separable path.
+
+use crate::rows::{clamp_row, for_each_band};
+use image::{ImageBuffer, Pixel};
+
+/// Rows that are handed out together, so that the rows two bands filter twice stay a small share.
+const BAND_ROWS: usize = 16;
+
+/// The picture blurred by the symmetric `weights`, or `None` when the window is not one of 3, 5, 7 or 9 taps.
+pub(super) fn blur<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    weights: &[u16],
+) -> Option<ImageBuffer<P, Vec<u8>>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let kernel = match weights.len() {
+        3 => windowed::<3>,
+        5 => windowed::<5>,
+        7 => windowed::<7>,
+        9 => windowed::<9>,
+        _ => return None,
+    };
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return Some(image.clone());
+    }
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let row_len = w as usize * channels;
+    let mut out = vec![0u8; row_len * h as usize];
+    kernel(
+        &image.as_raw()[..out.len()],
+        (row_len, channels),
+        weights,
+        &mut out,
+    );
+    Some(ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer"))
+}
+
+/// Filters `raw` into `out` with a window of `N` taps, one band of rows at a time.
+fn windowed<const N: usize>(
+    raw: &[u8],
+    (row_len, channels): (usize, usize),
+    weights: &[u16],
+    out: &mut [u8],
+) {
+    let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
+    let height = out.len() / row_len;
+    for_each_band(out, row_len * BAND_ROWS, |unit, band| {
+        let first = unit * BAND_ROWS;
+        // Horizontally filtered rows; row `y` sits in slot `y % N`.
+        let mut ring = vec![0u8; N * row_len];
+        let mut next = first.saturating_sub(N / 2);
+        for (k, dst) in band.chunks_exact_mut(row_len).enumerate() {
+            let y = first + k;
+            while next <= (y + N / 2).min(height - 1) {
+                let slot = &mut ring[(next % N) * row_len..][..row_len];
+                horizontal(&raw[next * row_len..][..row_len], channels, &weights, slot);
+                next += 1;
+            }
+            let rows = std::array::from_fn(|t| {
+                let row = clamp_row(y, t as isize - (N / 2) as isize, height);
+                &ring[(row % N) * row_len..][..row_len]
+            });
+            combine(rows, &weights, dst);
+        }
+    });
+}
+
+/// `out[i] = (sum of weights[t] * rows[t][i] + 128) >> 8`, adding the two taps that share a weight first.
+#[inline(always)]
+fn combine<const N: usize>(rows: [&[u8]; N], weights: &[u16; N], out: &mut [u8]) {
+    let n = out.len();
+    let rows = rows.map(|row| &row[..n]);
+    for (i, o) in out.iter_mut().enumerate() {
+        let mut sum = weights[N / 2]
+            .wrapping_mul(rows[N / 2][i].into())
+            .wrapping_add(128);
+        for t in 0..N / 2 {
+            let pair = u16::from(rows[t][i]) + u16::from(rows[N - 1 - t][i]);
+            sum = sum.wrapping_add(weights[t].wrapping_mul(pair));
+        }
+        *o = (sum >> 8) as u8;
+    }
+}
+
+/// The horizontal pass of one row: the columns whose window is inside the row run through [`combine`] on
+/// shifted views of it, and the `N / 2` pixels at each end repeat the edge pixel.
+#[inline(always)]
+fn horizontal<const N: usize>(src: &[u8], channels: usize, weights: &[u16; N], out: &mut [u8]) {
+    let len = src.len();
+    let border = (N / 2 * channels).min(len);
+    let end = len.saturating_sub(border).max(border);
+    if end > border {
+        let rows = std::array::from_fn(|t| &src[t * channels..]);
+        combine(rows, weights, &mut out[border..end]);
+    }
+    let last = len / channels - 1;
+    for i in (0..border).chain(end..len) {
+        let (pixel, channel) = (i / channels, i % channels);
+        let taps = weights.iter().enumerate().map(|(t, weight)| {
+            let from = clamp_row(pixel, t as isize - (N / 2) as isize, last + 1);
+            weight.wrapping_mul(src[from * channels + channel].into())
+        });
+        out[i] = (taps.fold(128u16, u16::wrapping_add) >> 8) as u8;
+    }
+}

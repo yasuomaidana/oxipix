@@ -53,6 +53,8 @@ pub struct GpuContext {
     warp: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
+    gaussian: wgpu::ComputePipeline,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -110,7 +112,12 @@ impl GpuContext {
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
 
+        #[cfg(feature = "imgproc")]
+        let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
+
         Ok(Self {
+            #[cfg(feature = "imgproc")]
+            gaussian,
             gpu: Arc::new(Gpu::new(device, queue)),
             adapter_name,
             convolve,
@@ -215,6 +222,8 @@ impl GpuContext {
             KernelId::WarpPerspective => &self.warp,
             KernelId::Undistort => &self.undistort,
             KernelId::ResizeExact => &self.resize_exact,
+            #[cfg(feature = "imgproc")]
+            KernelId::GaussianBlur => &self.gaussian,
         };
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),

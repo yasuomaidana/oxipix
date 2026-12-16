@@ -1,9 +1,12 @@
 //! Box and Gaussian blur on 8-bit images with integer weights.
 //!
-//! Both are separable. Each pass sums `weight * pixel` over shifted copies of a row into 16-bit lanes (the
-//! weights add up to at most 257, so a sum of 8-bit values cannot overflow) and divides once at the end.
+//! Both are separable. Gaussian windows of up to 9 taps sum all taps in one pass (see `fixed`); the others
+//! sum `weight * pixel` over shifted copies of a row into 16-bit lanes (the weights add up to at most 257, so
+//! a sum of 8-bit values cannot overflow) and divide once at the end. Both ways give the same bytes.
 //! Pixels outside the picture repeat the nearest edge pixel. Results differ from an exact floating-point
 //! blur by at most 1 level, because the intermediate image is rounded to 8 bits as well.
+
+mod fixed;
 
 use crate::rows::{accumulate, clamp_row, for_each_band, pad_row};
 use image::{ImageBuffer, Pixel};
@@ -11,8 +14,11 @@ use image::{ImageBuffer, Pixel};
 /// Largest radius whose weights still fit a 16-bit sum of 8-bit values.
 const MAX_RADIUS: u32 = 128;
 
-/// Integer Gaussian weights for `2 * radius + 1` taps that add up to exactly 256.
-fn gaussian_weights(sigma: f32, radius: u32) -> Vec<u16> {
+/// Integer Gaussian weights for `2 * radius + 1` taps that add up to exactly 256. Public so that the GPU twin
+/// uses the same ones.
+#[doc(hidden)]
+#[must_use]
+pub fn gaussian_weights(sigma: f32, radius: u32) -> Vec<u16> {
     let raw: Vec<f32> = (0..=2 * radius)
         .map(|i| {
             let d = i as f32 - radius as f32;
@@ -118,7 +124,8 @@ where
         radius <= MAX_RADIUS,
         "the radius must be at most {MAX_RADIUS}"
     );
-    separable(image, &gaussian_weights(sigma, radius))
+    let weights = gaussian_weights(sigma, radius);
+    fixed::blur(image, &weights).unwrap_or_else(|| separable(image, &weights))
 }
 
 /// Gaussian blur with spread `sigma`, using `ceil(2 * sigma)` taps on each side like `imageproc`.
@@ -207,6 +214,32 @@ mod tests {
             gaussian_blur(&image, sigma),
             gaussian_blur_radius(&image, sigma, (2.0 * sigma).ceil() as u32)
         );
+    }
+
+    #[rstest]
+    fn small_windows_equal_the_general_path(
+        #[values(1, 2, 3, 4)] radius: u32,
+        #[values(0.1, 1.1, 9.0)] sigma: f32,
+        #[values((1, 1), (2, 7), (9, 3), (8, 1), (37, 41), (129, 70))] size: (u32, u32),
+    ) {
+        let grey = noise(size.0, size.1, 11);
+        let rgb = RgbImage::from_fn(size.0, size.1, |x, y| {
+            let v = grey.get_pixel(x, y).0[0];
+            Rgb([v, 255 - v, v / 3])
+        });
+        let weights = gaussian_weights(sigma, radius);
+        let want = separable(&rgb, &weights);
+        assert_eq!(fixed::blur(&rgb, &weights), Some(want));
+        let banded = || fixed::blur(&grey, &weights);
+        let threaded = crate::rows::with_min_elements(0, banded);
+        assert_eq!(threaded, Some(separable(&grey, &weights)));
+    }
+
+    #[test]
+    fn wide_and_empty_windows_take_the_general_path() {
+        let image = noise(12, 5, 1);
+        assert_eq!(fixed::blur(&image, &gaussian_weights(1.0, 0)), None);
+        assert_eq!(fixed::blur(&image, &gaussian_weights(3.0, 5)), None);
     }
 
     #[test]
