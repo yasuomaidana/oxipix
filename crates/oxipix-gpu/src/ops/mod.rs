@@ -7,6 +7,8 @@ pub(crate) mod convert_scale;
 #[cfg(feature = "imgproc")]
 mod detect;
 #[cfg(feature = "imgproc")]
+pub(crate) mod distance;
+#[cfg(feature = "imgproc")]
 pub(crate) mod equalize;
 #[cfg(feature = "imgproc")]
 pub(crate) mod gaussian;
