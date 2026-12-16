@@ -24,3 +24,6 @@ pub const ORB_BRIEF_WGSL: &str = include_str!("shaders/orb_brief.wgsl");
 
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");
+
+/// WGSL compute shader for `alpha * x + beta` on every byte, through a table computed on the CPU.
+pub const CONVERT_SCALE_WGSL: &str = include_str!("shaders/arith/convert_scale.wgsl");

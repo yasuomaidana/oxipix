@@ -8,7 +8,8 @@ use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
-    CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+    CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, RESIZE_EXACT_WGSL,
+    UNDISTORT_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -57,6 +58,7 @@ pub struct GpuContext {
     gaussian: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
     laplacian: crate::ops::laplacian::Pipelines,
+    convert_scale: wgpu::ComputePipeline,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -119,6 +121,7 @@ impl GpuContext {
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
+        let convert_scale = pipeline("oxipix convert scale", CONVERT_SCALE_WGSL);
 
         #[cfg(feature = "imgproc")]
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
@@ -134,6 +137,7 @@ impl GpuContext {
             warp,
             undistort,
             resize_exact,
+            convert_scale,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -242,6 +246,7 @@ impl GpuContext {
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
+            KernelId::ConvertScale => &self.convert_scale,
         };
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),

@@ -3,6 +3,8 @@
 #[cfg(feature = "imgproc")]
 pub(crate) mod canny;
 #[cfg(feature = "imgproc")]
+pub(crate) mod convert_scale;
+#[cfg(feature = "imgproc")]
 pub(crate) mod gaussian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod hough;
