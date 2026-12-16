@@ -17,14 +17,14 @@ fn sort4(values: &mut [Lane; 4]) {
 
 /// The values of ranks 7 to 12 of the 20 in five ascending columns of four, `values[4 * column + rank]`.
 #[inline(always)]
-fn shared_middle(values: &mut [Lane; 20]) -> [Lane; 6] {
+pub(super) fn shared_middle(values: &mut [Lane; 20]) -> [Lane; 6] {
     median25_shared!(values, exchange)
 }
 
 /// The median of a 5x5 window from the ascending shared middle, `values[..6]`, and the five values of its own
 /// row, `values[6..]`.
 #[inline(always)]
-fn select_median(values: &mut [Lane; 11]) -> Lane {
+pub(super) fn select_median(values: &mut [Lane; 11]) -> Lane {
     median25_of_shared!(values, exchange)
 }
 
@@ -46,31 +46,26 @@ fn sort_shared<const CN: usize>(rows: Rows<'_>, y: usize, lines: &mut [Vec<u8>])
     }
 }
 
-/// Copies `row` into `line`, widened by two pixels on both sides.
+/// Copies `row` into the middle of `line` and repeats its edge pixels in the `pad` bytes on both sides.
 #[inline(always)]
-fn widen<const CN: usize>(row: &[u8], line: &mut [u8]) {
-    line[2 * CN..][..row.len()].copy_from_slice(row);
-    repeat_edges(line, 2 * CN, row.len(), CN);
+fn widen(row: &[u8], line: &mut [u8], pad: usize, channels: usize) {
+    line[pad..][..row.len()].copy_from_slice(row);
+    repeat_edges(line, pad, row.len(), channels);
 }
 
-/// The medians of the lane group at the start of `lines` in the upper and in the lower row. The lines are the
-/// four ranks of the sorted shared columns, then the row above them and the row below.
+/// The medians of one lane group, in the upper and in the lower row. `at(line, column)` loads the group of `line`
+/// that lies `column` pixels to the right of the leftmost one of the windows. The lines are the four ranks of the
+/// sorted shared columns, then the row above them and the row below.
 #[inline(always)]
-fn medians<const CN: usize>(lines: [&[u8]; 6]) -> [Lane; 2] {
-    let at = |i: usize| load(lines[i % 4], i / 4 * CN);
-    let shared = shared_middle(&mut listed!(at;
+fn medians(at: impl Fn(usize, usize) -> Lane + Copy) -> [Lane; 2] {
+    let rank = |i: usize| at(i % 4, i / 4);
+    let shared = shared_middle(&mut listed!(rank;
         0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19));
-    let of_row = |line: &[u8]| {
-        let at = |i: usize| {
-            if i < 6 {
-                shared[i]
-            } else {
-                load(line, (i - 6) * CN)
-            }
-        };
-        select_median(&mut listed!(at; 0 1 2 3 4 5 6 7 8 9 10))
+    let of_row = |line: usize| {
+        let value = |i: usize| if i < 6 { shared[i] } else { at(line, i - 6) };
+        select_median(&mut listed!(value; 0 1 2 3 4 5 6 7 8 9 10))
     };
-    [of_row(lines[4]), of_row(lines[5])]
+    [of_row(4), of_row(5)]
 }
 
 /// Filters pairs of rows into `band`, the first being the rows `2 * first` and `2 * first + 1`. The last pair of
@@ -81,70 +76,27 @@ pub(super) fn band5<'a, const CN: usize>(
     band: OutBuf<'a>,
 ) -> &'a mut [u8] {
     let len = rows.row_len;
-    // A constant, like the offsets of the loads, so that they need no bounds checks.
-    let span = LANES + 4 * CN;
+    let whole = len / LANES;
     let mut lines: [Vec<u8>; 6] = std::array::from_fn(|_| vec![0; len + 4 * CN]);
-    let mut out = vec![0u8; 2 * len];
     band.write_rows(2 * len, |k, pair| {
         let y = 2 * (first + k);
         sort_shared::<CN>(rows, y, &mut lines[..4]);
-        widen::<CN>(rows.window(y, 0, 2), &mut lines[4]);
-        widen::<CN>(rows.window(y, 5, 2), &mut lines[5]);
-        let (upper, lower) = out.split_at_mut(len);
-        for start in groups(len) {
-            let parts: [&[u8]; 6] = std::array::from_fn(|i| &lines[i][start..][..span]);
-            let [above, below] = medians::<CN>(parts);
-            upper[start..][..LANES].copy_from_slice(&above.to_array());
-            lower[start..][..LANES].copy_from_slice(&below.to_array());
-        }
-        let done = &out[..pair.len()];
-        pair.zip_from(done, done, |value, _| value)
+        widen(rows.window(y, 0, 2), &mut lines[4], 2 * CN, CN);
+        widen(rows.window(y, 5, 2), &mut lines[5], 2 * CN, CN);
+        // The groups that start at a multiple of the lane width, as slices of one length for every line and
+        // column, so that one bounds check covers all the loads of a group.
+        let chunks: [[&[[u8; LANES]]; 5]; 6] = std::array::from_fn(|line| {
+            std::array::from_fn(|column| &lines[line][column * CN..].as_chunks().0[..whole])
+        });
+        let group = |start: usize| {
+            let both = if start.is_multiple_of(LANES) {
+                let group = start / LANES;
+                medians(|line, column| Lane::from(chunks[line][column][group]))
+            } else {
+                medians(|line, column| load(&lines[line], start + column * CN))
+            };
+            both.map(Lane::to_array)
+        };
+        pair.write_groups::<LANES>(len, group)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Lanes of `count` bytes of zeros and ones whose first `count - ones` are zero.
-    fn ascending<const N: usize>(ones: usize, at: usize) -> u8 {
-        u8::from(at >= N - ones)
-    }
-
-    /// The 0-1 principle on every input whose columns of four are sorted: five columns, 0 to 4 ones each.
-    #[test]
-    fn the_shared_network_gives_the_middle_ranks() {
-        for case in 0..5_usize.pow(5) {
-            let ones: [usize; 5] = std::array::from_fn(|c| case / 5_usize.pow(c as u32) % 5);
-            let mut wires: [Lane; 20] =
-                std::array::from_fn(|i| Lane::from([ascending::<4>(ones[i / 4], i % 4); LANES]));
-            let total: usize = ones.iter().sum();
-            let want: [Lane; 6] =
-                std::array::from_fn(|r| Lane::from([ascending::<20>(total, 7 + r); LANES]));
-            assert_eq!(shared_middle(&mut wires), want, "ones per column {ones:?}");
-        }
-    }
-
-    /// Every sorted shared middle with every row: the median of 25 is the sixth smallest of these eleven.
-    #[test]
-    fn the_selection_gives_the_median_of_the_window() {
-        for shared in 0..=6_usize {
-            for row in 0..32_usize {
-                let mut wires: [Lane; 11] = std::array::from_fn(|i| {
-                    let bit = if i < 6 {
-                        ascending::<6>(shared, i)
-                    } else {
-                        (row >> (i - 6) & 1) as u8
-                    };
-                    Lane::from([bit; LANES])
-                });
-                let want = u8::from(shared + row.count_ones() as usize >= 6);
-                assert_eq!(
-                    select_median(&mut wires),
-                    Lane::from([want; LANES]),
-                    "shared {shared} row {row}"
-                );
-            }
-        }
-    }
 }

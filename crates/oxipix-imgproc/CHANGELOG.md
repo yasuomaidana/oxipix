@@ -7,7 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 ### Changed
 
 - `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
-  neighbouring windows and runs rows on the worker threads (`parallel`); same output, several times faster (OXI-158).
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 
