@@ -1,6 +1,6 @@
 // Median of a 5x5 window, per channel, with repeated edge pixels. Four bytes are one `vec4`: the channels
 // of one pixel of an RGBA picture, or four neighbouring pixels of a packed grey one. Every column of the window is
-// sorted, then the network of the CPU kernel (`median_networks.rs`) places the median.
+// sorted, then a network over the sorted columns places the median.
 
 struct Dims {
     width: u32,
