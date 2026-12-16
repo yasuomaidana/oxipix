@@ -103,7 +103,7 @@ pub(super) fn band3<'a, const CN: usize>(
             let group = lines.group::<LANES>(at, 2 * CN);
             medians(|line, column| Lane::from(group.load(line, column * CN))).map(Lane::to_array)
         };
-        pair.write_groups::<LANES>(
+        pair.write_groups_inside::<LANES>(
             len,
             CN,
             |start| filter(inside, start - CN),
