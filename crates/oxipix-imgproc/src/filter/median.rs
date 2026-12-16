@@ -292,6 +292,19 @@ mod tests {
         check_channels::<Luma<u8>>(w, h, radius);
     }
 
+    /// Every width around the lane group, so that each way a row can end after whole groups is covered.
+    #[test]
+    fn every_row_length_equals_the_sorted_window() {
+        for w in 1..=100 {
+            check_channels::<Luma<u8>>(w, 4, 1);
+            check_channels::<image::Rgb<u8>>(w, 3, 1);
+        }
+        for w in 1..=40 {
+            check_channels::<image::LumaA<u8>>(w, 3, 1);
+            check_channels::<image::Rgba<u8>>(w, 4, 1);
+        }
+    }
+
     fn check_channels<P: Pixel<Subpixel = u8>>(w: u32, h: u32, radius: u32) {
         let cn = usize::from(P::CHANNEL_COUNT);
         let data = seeded(w * cn as u32, h, 0x0DD5_EED5).into_raw();

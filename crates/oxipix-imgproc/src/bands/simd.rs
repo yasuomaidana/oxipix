@@ -25,8 +25,37 @@ fn write_group<const N: usize>(slots: &mut [MaybeUninit<u8>], bytes: [u8; N]) {
     }
 }
 
-/// The `N`-byte loads of one group of [`OutBuf::write_groups_from`], which alone makes it: `start + N` is at
-/// most the row length, and every line is at least `reach` bytes longer than the row.
+/// Lines of one length that a kernel loads neighbouring columns from, without a bounds check per load.
+#[derive(Clone, Copy)]
+pub(crate) struct Lines<'a, const LINES: usize> {
+    lines: [&'a [u8]; LINES],
+    len: usize,
+}
+
+impl<'a, const LINES: usize> Lines<'a, LINES> {
+    pub(crate) fn new(lines: [&'a [u8]; LINES]) -> Self {
+        let len = lines.first().map_or(0, |line| line.len());
+        assert!(lines.iter().all(|line| line.len() == len));
+        Self { lines, len }
+    }
+
+    /// The `N`-byte loads that start at most `reach` bytes right of `start`. This is the one check for all of them.
+    #[inline(always)]
+    pub(crate) fn group<const N: usize>(self, start: usize, reach: usize) -> Group<'a, N, LINES> {
+        let last = self
+            .len
+            .checked_sub(N)
+            .and_then(|end| end.checked_sub(reach));
+        assert!(last.is_some_and(|last| start <= last));
+        Group {
+            lines: self.lines,
+            start,
+            reach,
+        }
+    }
+}
+
+/// The loads of one lane group, made by [`Lines::group`] alone: every line has `start + reach + N` bytes or more.
 #[derive(Clone, Copy)]
 pub(crate) struct Group<'a, const N: usize, const LINES: usize> {
     lines: [&'a [u8]; LINES],
@@ -40,7 +69,7 @@ impl<const N: usize, const LINES: usize> Group<'_, N, LINES> {
     pub(crate) fn load(&self, line: usize, offset: usize) -> [u8; N] {
         assert!(offset <= self.reach);
         let line = self.lines[line];
-        // SAFETY: `start + offset + N <= row_len + reach <= line.len()`, by the invariants of the type and the
+        // SAFETY: `start + offset + N <= start + reach + N <= line.len()`, by the check in `Lines::group` and the
         // assertion above.
         unsafe {
             line.as_ptr()
@@ -48,6 +77,20 @@ impl<const N: usize, const LINES: usize> Group<'_, N, LINES> {
                 .cast::<[u8; N]>()
                 .read_unaligned()
         }
+    }
+}
+
+/// Writes the groups that begin `start` bytes into the upper row and, where there is one, into the lower row.
+#[inline(always)]
+fn write_pair<const N: usize>(
+    upper: &mut [MaybeUninit<u8>],
+    lower: &mut [MaybeUninit<u8>],
+    start: usize,
+    [above, below]: [[u8; N]; 2],
+) {
+    write_group(&mut upper[start..][..N], above);
+    if !lower.is_empty() {
+        write_group(&mut lower[start..][..N], below);
     }
 }
 
@@ -120,42 +163,32 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
-    /// [`OutBuf::write_groups`] for a kernel that reads `lines` at and right of each group, up to `reach` bytes
-    /// further. The lengths of the lines are checked here once, so the loads of [`Group`] check nothing per group.
-    pub(crate) fn write_groups_from<const N: usize, const LINES: usize>(
-        self,
-        row_len: usize,
-        lines: [&[u8]; LINES],
-        reach: usize,
-        mut group: impl FnMut(Group<'_, N, LINES>) -> [[u8; N]; 2],
-    ) -> &'a mut [u8] {
-        assert!(lines.iter().all(|line| line.len() >= row_len + reach));
-        self.write_groups::<N>(row_len, |start| {
-            group(Group {
-                lines,
-                start,
-                reach,
-            })
-        })
-    }
-
     /// Writes one row of `row_len` bytes, or two, `N` bytes at a time: `group(start)` gives the bytes from
-    /// `start` of the first and of the second row. The last group of a row overlaps the one before it, so every
-    /// `start` is at most `row_len - N`: kernels may rely on it for unchecked loads.
+    /// `start` of the first and of the second row. The last group of a row overlaps the one before it.
+    ///
+    /// The groups that start at least `N` bytes into the row and end at least `reach` bytes before its end come
+    /// from `inside`, which may therefore read that far around them; the others come from `group`. They are two
+    /// closures so that the loop over the inside of a row has no choice to make. A `reach` of the whole row leaves
+    /// every group to `group`, which has one place where it is called so that it is inlined there.
     pub(crate) fn write_groups<const N: usize>(
         self,
         row_len: usize,
+        reach: usize,
+        mut inside: impl FnMut(usize) -> [[u8; N]; 2],
         mut group: impl FnMut(usize) -> [[u8; N]; 2],
     ) -> &'a mut [u8] {
         assert!(row_len >= N && (self.0.len() == row_len || self.0.len() == 2 * row_len));
         let (upper, lower) = self.0.split_at_mut(row_len);
-        for i in 0..row_len.div_ceil(N) {
-            let start = (i * N).min(row_len - N);
-            let [above, below] = group(start);
-            write_group(&mut upper[start..][..N], above);
-            if !lower.is_empty() {
-                write_group(&mut lower[start..][..N], below);
-            }
+        let groups = row_len.div_ceil(N);
+        let after_inside = (row_len.saturating_sub(reach) / N).clamp(1, groups);
+        for i in 1..after_inside {
+            write_pair(upper, lower, i * N, inside(i * N));
+        }
+        // The first group, then those after the inside.
+        for i in 0..=groups - after_inside {
+            let index = if i == 0 { 0 } else { after_inside + i - 1 };
+            let start = (index * N).min(row_len - N);
+            write_pair(upper, lower, start, group(start));
         }
         // SAFETY: the groups cover `0..row_len`, so every byte of the one or two rows was written.
         unsafe { self.assume_init() }
