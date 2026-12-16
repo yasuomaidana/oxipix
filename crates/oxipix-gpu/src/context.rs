@@ -8,7 +8,8 @@ use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
-    CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+    CONVOLUTION_2D_WGSL, MEDIAN_3X3_WGSL, MEDIAN_5X5_WGSL, PERSPECTIVE_WARP_WGSL,
+    RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -53,6 +54,7 @@ pub struct GpuContext {
     warp: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
+    median: [wgpu::ComputePipeline; 2],
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -109,6 +111,10 @@ impl GpuContext {
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
+        let median = [
+            pipeline("oxipix median 3x3", MEDIAN_3X3_WGSL),
+            pipeline("oxipix median 5x5", MEDIAN_5X5_WGSL),
+        ];
 
         Ok(Self {
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -117,6 +123,7 @@ impl GpuContext {
             warp,
             undistort,
             resize_exact,
+            median,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
         })
@@ -215,6 +222,8 @@ impl GpuContext {
             KernelId::WarpPerspective => &self.warp,
             KernelId::Undistort => &self.undistort,
             KernelId::ResizeExact => &self.resize_exact,
+            KernelId::Median3x3 => &self.median[0],
+            KernelId::Median5x5 => &self.median[1],
         };
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),
