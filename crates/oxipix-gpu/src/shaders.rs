@@ -24,3 +24,7 @@ pub const ORB_BRIEF_WGSL: &str = include_str!("shaders/orb_brief.wgsl");
 
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");
+
+/// WGSL compute shader for the bilateral filter of packed grey or RGBA pictures, with the weight tables
+/// computed on the CPU.
+pub const BILATERAL_WGSL: &str = include_str!("shaders/filter/bilateral.wgsl");

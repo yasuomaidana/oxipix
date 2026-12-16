@@ -1,45 +1,85 @@
 //! Bilateral filter with precomputed weights, as in OpenCV.
 //!
 //! Each output pixel is the average of the neighbours inside a disc, weighted by the distance in the picture
-//! (a table built once from `sigma_space`) and by how different the neighbour looks: the sum of absolute
-//! channel differences indexes a 256-entry-per-channel table built from `sigma_color`, so a tap costs two
-//! table reads and a few multiply-adds instead of an `exp`. Pixels outside the picture repeat the nearest
-//! edge pixel.
+//! and by how different the neighbour looks: the sum of absolute channel differences indexes a table built
+//! once from `sigma_color`, so a tap costs a table read and a few multiply-adds instead of an `exp`. Pixels
+//! outside the picture repeat the nearest edge pixel.
 
-use crate::rows::{for_each_band, pad_row};
+use crate::rows::for_each_band;
 use image::{ImageBuffer, Pixel};
 
-/// A neighbour offset inside the window with its spatial weight.
+mod rows;
+
+/// [`rows::filter_band`] for one number of channels.
+type BandKernel = fn(&[u8], usize, &Plan, usize, &mut [u8]);
+
+/// The kernel for each number of channels, from one to four.
+const BY_CHANNELS: [BandKernel; 4] = [
+    rows::filter_band::<1>,
+    rows::filter_band::<2>,
+    rows::filter_band::<3>,
+    rows::filter_band::<4>,
+];
+
+/// Entries of the colour table: enough for the largest sum of differences of four channels.
+const TABLE: usize = 1024;
+
+/// A neighbour inside the disc, as an offset from the centre, and `exp(-d^2 / (2 sigma_space^2))` of its
+/// distance `d`.
 struct Tap {
-    dx: usize,
-    dy: usize,
+    dx: isize,
+    dy: isize,
     weight: f32,
 }
 
-/// The taps inside the disc of `radius` (offsets are from the window's top-left corner).
-fn taps(radius: usize, sigma_space: f32) -> Vec<Tap> {
-    let side = 2 * radius as isize + 1;
-    let coefficient = -0.5 / (sigma_space * sigma_space);
-    (0..side)
-        .flat_map(|y| (0..side).map(move |x| (x, y)))
-        .filter_map(|(x, y)| {
-            let (dx, dy) = ((x - radius as isize) as f32, (y - radius as isize) as f32);
-            let distance2 = dx * dx + dy * dy;
-            (distance2 <= (radius * radius) as f32).then(|| Tap {
-                dx: x as usize,
-                dy: y as usize,
-                weight: (distance2 * coefficient).exp(),
-            })
-        })
-        .collect()
+/// The taps of the disc, row by row, and `colour[a] = exp(-a^2 / (2 sigma_color^2))`.
+struct Plan {
+    radius: usize,
+    taps: Vec<Tap>,
+    colour: [f32; TABLE],
 }
 
-/// `weights[a] = exp(-a^2 / (2 sigma^2))` for every possible sum `a` of channel differences.
-fn color_weights(channels: usize, sigma_color: f32) -> Vec<f32> {
-    let coefficient = -0.5 / (sigma_color * sigma_color);
-    (0..=255 * channels)
-        .map(|a| ((a * a) as f32 * coefficient).exp())
-        .collect()
+impl Plan {
+    fn new(radius: usize, sigma_color: f32, sigma_space: f32) -> Self {
+        let space = -0.5 / (sigma_space * sigma_space);
+        let coefficient = -0.5 / (sigma_color * sigma_color);
+        let reach = radius as isize;
+        let taps = (-reach..=reach)
+            .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
+            .filter(|(dx, dy)| dx * dx + dy * dy <= reach * reach)
+            .map(|(dx, dy)| Tap {
+                dx,
+                dy,
+                weight: ((dx * dx + dy * dy) as f32 * space).exp(),
+            })
+            .collect();
+        Self {
+            radius,
+            taps,
+            colour: std::array::from_fn(|a| ((a * a) as f32 * coefficient).exp()),
+        }
+    }
+}
+
+/// The plan of [`bilateral_filter`] as flat buffers, for the GPU twin: `[dx, dy, weight]` for each tap (the
+/// offsets as two's complement, the spatial weight as its bits), and the colour table of `255 * channels + 1`
+/// weights.
+#[doc(hidden)]
+#[must_use]
+pub fn plan_buffers(
+    radius: u32,
+    channels: u8,
+    sigma_color: f32,
+    sigma_space: f32,
+) -> (Vec<u32>, Vec<f32>) {
+    let plan = Plan::new(radius as usize, sigma_color, sigma_space);
+    let taps = plan
+        .taps
+        .iter()
+        .flat_map(|tap| [tap.dx as u32, tap.dy as u32, tap.weight.to_bits()])
+        .collect();
+    let colour = plan.colour[..=255 * usize::from(channels)].to_vec();
+    (taps, colour)
 }
 
 /// Edge-preserving smoothing: `radius` is the window half-size, `sigma_color` says how different two pixels
@@ -66,44 +106,14 @@ where
     if w == 0 || h == 0 || radius == 0 {
         return image.clone();
     }
-    let c = usize::from(P::CHANNEL_COUNT);
-    let (r, width, height) = (radius as usize, w as usize, h as usize);
-    let stride = (width + 2 * r) * c;
-    let mut padded: Vec<u8> = Vec::with_capacity(stride * (height + 2 * r));
-    let mut row = Vec::new();
-    for y in 0..height + 2 * r {
-        let src = &image.as_raw()[y.saturating_sub(r).min(height - 1) * width * c..][..width * c];
-        pad_row(src, c, r, &mut row);
-        padded.extend_from_slice(&row);
-    }
-    let (spatial, colour) = (taps(r, sigma_space), color_weights(c, sigma_color));
-    let row_len = width * c;
-    let mut out = vec![0u8; row_len * height];
+    let width = w as usize;
+    let plan = Plan::new(radius as usize, sigma_color, sigma_space);
+    let row_len = width * usize::from(P::CHANNEL_COUNT);
+    let mut out = vec![0u8; row_len * h as usize];
+    let source = image.as_raw().as_slice();
     for_each_band(&mut out, row_len, |first, band| {
-        // Derived from the type inside the closure, so it is a constant however the closure is compiled.
-        let c = usize::from(P::CHANNEL_COUNT);
-        let mut local = Vec::with_capacity(band.len());
-        for y in first..first + band.len() / row_len {
-            for x in 0..width {
-                let centre = &padded[(y + r) * stride + (x + r) * c..][..c];
-                let (mut sum, mut total) = ([0.0f32; 4], 0.0f32);
-                for tap in &spatial {
-                    let at = &padded[(y + tap.dy) * stride + (x + tap.dx) * c..][..c];
-                    let difference: usize = at
-                        .iter()
-                        .zip(centre)
-                        .map(|(a, b)| usize::from(a.abs_diff(*b)))
-                        .sum();
-                    let weight = tap.weight * colour[difference];
-                    total += weight;
-                    at.iter()
-                        .zip(&mut sum)
-                        .for_each(|(a, s)| *s += weight * f32::from(*a));
-                }
-                local.extend(sum[..c].iter().map(|s| (s / total + 0.5) as u8));
-            }
-        }
-        band.copy_from_slice(&local);
+        let kernel = BY_CHANNELS[usize::from(P::CHANNEL_COUNT) - 1];
+        kernel(source, width, &plan, first, band);
     });
     ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer")
 }
@@ -114,6 +124,96 @@ mod tests {
     use crate::testing::noise;
     use image::{GrayImage, Luma, Rgb, RgbImage};
     use rstest::rstest;
+
+    /// The definition, pixel by pixel: the taps in row order, coordinates clamped to the picture.
+    fn by_definition<P: Pixel<Subpixel = u8>>(
+        image: &ImageBuffer<P, Vec<u8>>,
+        radius: i64,
+        sigma_color: f32,
+        sigma_space: f32,
+    ) -> Vec<u8> {
+        let (w, h) = (i64::from(image.width()), i64::from(image.height()));
+        let at =
+            |x: i64, y: i64| image.get_pixel(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
+        let space = -0.5 / (sigma_space * sigma_space);
+        let colour = -0.5 / (sigma_color * sigma_color);
+        let mut out = Vec::new();
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            let (mut sum, mut total) = ([0.0f32; 4], 0.0f32);
+            for (dx, dy) in (-radius..=radius)
+                .flat_map(|dy| (-radius..=radius).map(move |dx| (dx, dy)))
+                .filter(|(dx, dy)| dx * dx + dy * dy <= radius * radius)
+            {
+                let near = at(x + dx, y + dy).channels();
+                let a: u32 = near
+                    .iter()
+                    .zip(at(x, y).channels())
+                    .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                    .sum();
+                let weight =
+                    ((dx * dx + dy * dy) as f32 * space).exp() * ((a * a) as f32 * colour).exp();
+                total += weight;
+                near.iter()
+                    .zip(&mut sum)
+                    .for_each(|(v, s)| *s += weight * f32::from(*v));
+            }
+            let c = usize::from(P::CHANNEL_COUNT);
+            out.extend(sum[..c].iter().map(|s| (s / total + 0.5) as u8));
+        }
+        out
+    }
+
+    fn assert_as_defined<P: Pixel<Subpixel = u8>>(width: u32, height: u32, radius: u32) {
+        let c = u32::from(P::CHANNEL_COUNT);
+        let bytes = noise(width * c, height, radius + 3).into_raw();
+        let image = ImageBuffer::<P, _>::from_raw(width, height, bytes).expect("sized to fit");
+        // Narrow and wide colour kernels, on one band and on many.
+        for sigma_color in [12.0, 90.0] {
+            let expected = by_definition(&image, i64::from(radius), sigma_color, 2.0);
+            let filtered = bilateral_filter(&image, radius, sigma_color, 2.0);
+            assert_eq!(filtered.into_raw(), expected, "{width}x{height} r{radius}");
+            let banded = crate::rows::with_min_elements(1, || {
+                bilateral_filter(&image, radius, sigma_color, 2.0)
+            });
+            assert_eq!(
+                banded.into_raw(),
+                expected,
+                "banded {width}x{height} r{radius}"
+            );
+        }
+    }
+
+    #[rstest]
+    fn every_size_radius_and_layout_matches_the_definition(
+        #[values((1, 1), (2, 9), (15, 4), (16, 16), (17, 3), (33, 40), (47, 1))] size: (u32, u32),
+        #[values(1, 2, 3, 4, 5, 6)] radius: u32,
+    ) {
+        let (w, h) = size;
+        assert_as_defined::<Luma<u8>>(w, h, radius);
+        assert_as_defined::<image::LumaA<u8>>(w, h, radius);
+        assert_as_defined::<Rgb<u8>>(w, h, radius);
+        assert_as_defined::<image::Rgba<u8>>(w, h, radius);
+    }
+
+    #[test]
+    fn the_flat_plan_lists_the_disc_and_the_colour_weights() {
+        let (taps, colour) = plan_buffers(1, 2, 30.0, 2.0);
+        let near = (-0.125f32).exp().to_bits();
+        let back = u32::MAX;
+        assert_eq!(
+            taps,
+            [
+                [0, back, near],
+                [back, 0, near],
+                [0, 0, 1.0f32.to_bits()],
+                [1, 0, near],
+                [0, 1, near],
+            ]
+            .concat()
+        );
+        assert_eq!(colour.len(), 511);
+        assert_eq!(colour[30], (-0.5f32).exp());
+    }
 
     #[test]
     fn flat_regions_stay_flat_and_steps_stay_sharp() {
