@@ -8,16 +8,15 @@ use rstest::{fixture, rstest};
 
 #[fixture]
 fn context() -> Option<GpuContext> {
-    let ctx = pollster::block_on(GpuContext::new_async());
-    if ctx.is_err() {
-        eprintln!("skipped: no GPU adapter");
-    }
-    ctx.ok()
+    GpuContext::new()
+        .map_err(|error| eprintln!("skipped: {error}"))
+        .ok()
 }
 
+/// Uneven content: the bits of a product mixed with a diagonal ramp.
 fn noisy(width: u32, height: u32) -> GrayImage {
     GrayImage::from_fn(width, height, |x, y| {
-        Luma([((x.wrapping_mul(2654435761) >> 7).wrapping_add(y * 40503) % 256) as u8])
+        Luma([((x * y) ^ (x * 89 + y * 151)).to_le_bytes()[0]])
     })
 }
 
