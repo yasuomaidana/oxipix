@@ -205,11 +205,10 @@ impl<const C: usize> Taps<C> {
     }
 
     /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[inline(always)]
     fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
-        let colour =
-            cfg!(all(target_arch = "aarch64", target_feature = "neon")) && (C == 3 || C == 4);
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        let colour = C == 3 || C == 4;
         colour.then(|| {
             let picture = simd::Picture::new(
                 source.pixels.as_flattened(),
@@ -225,6 +224,13 @@ impl<const C: usize> Taps<C> {
             simd::blend::<C>(picture, located, out);
         });
         colour
+    }
+
+    /// There is no vector kernel for this target.
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    #[inline(always)]
+    fn blend_vector(&self, _: &Source<C>, _: &mut [u8]) -> bool {
+        false
     }
 
     /// [`Taps::blend`] in plain Rust.
