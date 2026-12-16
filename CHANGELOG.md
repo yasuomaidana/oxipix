@@ -14,8 +14,8 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
-  threads; without `apple-pool` the calling thread takes bands too, through the new
-  `oxipix_core::rows::for_each_chunk_helped`. The results are unchanged (OXI-159).
+  threads; without `apple-pool` the calling thread takes bands too. The `parallel` feature of `oxipix-imgproc`
+  now depends on `rayon` directly. The results are unchanged (OXI-159).
 
 ## [0.2.1] - 2026-12-15
 

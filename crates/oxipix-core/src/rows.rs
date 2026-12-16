@@ -97,49 +97,6 @@ where
     work(0, out);
 }
 
-/// Calls `work(offset, chunk)` on chunks of `chunk_len` elements of `out`, for kernels that finish within some tens
-/// of microseconds.
-///
-/// With the `parallel` feature and at least `min_elements` elements, the calling thread takes chunks alongside the
-/// threads of the rayon pool instead of sleeping until they wake, so a worker that is late costs next to nothing.
-/// Otherwise `work` gets everything at once. Each element must depend only on shared input.
-#[inline(always)]
-pub fn for_each_chunk_helped<T, F>(min_elements: usize, out: &mut [T], chunk_len: usize, work: F)
-where
-    T: Send,
-    F: Fn(usize, &mut [T]) + Sync,
-{
-    #[cfg(any(test, feature = "test-hooks"))]
-    let min_elements = FORCED_MIN.get().unwrap_or(min_elements);
-    #[cfg(feature = "parallel")]
-    {
-        if chunk_len > 0 && out.len() >= min_elements {
-            let chunks = std::sync::Mutex::new(out.chunks_mut(chunk_len).enumerate());
-            let run = || {
-                loop {
-                    // The lock is released before the work, so a panic in `work` does not poison it.
-                    let next = chunks
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .next();
-                    let Some((index, chunk)) = next else { break };
-                    work(index * chunk_len, chunk);
-                }
-            };
-            // Returns once every helper has run, and passes a panic of any of them on.
-            rayon::in_place_scope(|scope| {
-                for _ in 1..rayon::current_num_threads() {
-                    scope.spawn(|_| run());
-                }
-                run();
-            });
-            return;
-        }
-    }
-    let _ = (min_elements, chunk_len);
-    work(0, out);
-}
-
 /// Calls `work` on bands of consecutive rows that together cover `rows`, and returns the results in row order.
 ///
 /// For kernels whose output length is not known in advance (point lists). With the `parallel` feature and at
@@ -260,37 +217,6 @@ mod tests {
             map_row_bands(rows.clone(), 5, Iterator::collect::<Vec<_>>)
         });
         assert_eq!(bands.concat(), rows.collect::<Vec<_>>());
-    }
-
-    #[rstest]
-    #[case(usize::MAX, 100, 7)]
-    #[case(0, 100, 7)]
-    #[case(0, 5, 64)]
-    #[case(0, 0, 4)]
-    #[case(0, 3, 0)]
-    fn helped_chunks_cover_every_element_once_at_their_offset(
-        #[case] min: usize,
-        #[case] len: usize,
-        #[case] chunk_len: usize,
-    ) {
-        let mut out = vec![0usize; len];
-        for_each_chunk_helped(min, &mut out, chunk_len, |offset, chunk| {
-            for (i, v) in chunk.iter_mut().enumerate() {
-                *v += offset + i + 1;
-            }
-        });
-        assert_eq!(out, (1..=len).collect::<Vec<_>>());
-    }
-
-    // Without `parallel` there is one chunk, at offset 0.
-    #[cfg(feature = "parallel")]
-    #[test]
-    #[should_panic(expected = "chunk failed")]
-    fn a_panic_in_a_helped_chunk_reaches_the_caller() {
-        let mut out = vec![0u8; 64];
-        for_each_chunk_helped(0, &mut out, 8, |offset, _| {
-            assert!(offset != 32, "chunk failed");
-        });
     }
 
     #[rstest]

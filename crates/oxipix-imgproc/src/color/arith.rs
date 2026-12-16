@@ -211,7 +211,6 @@ fn map_each(row_len: usize, input: &[u8], op: impl Fn(u8) -> u8 + Copy + Sync) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rows::with_min_elements;
     use crate::testing::noise;
     use image::{GrayImage, Luma, Rgb, RgbImage};
     use rstest::rstest;
@@ -307,28 +306,32 @@ mod tests {
         assert!(Fixed::exact(f32::NAN, 0.0).is_none());
     }
 
+    /// Large enough to be split among threads when `parallel` is on.
     #[rstest]
     #[case(1.3, 40.0)]
+    #[case(-0.7, 210.0)]
+    #[case(1.3, -90.0)]
     #[case(0.39, -10.0)]
-    fn scaling_in_bands_equals_one_thread(#[case] alpha: f32, #[case] beta: f32) {
-        let image = noise(301, 47, 5);
-        let serial = convert_scale(&image, alpha, beta);
-        let banded = with_min_elements(0, || convert_scale(&image, alpha, beta));
-        assert_eq!(banded, serial);
+    fn a_large_picture_is_scaled_like_every_value_on_its_own(
+        #[case] alpha: f32,
+        #[case] beta: f32,
+    ) {
+        let image = noise(601, 450, 5);
+        assert!(image.len() > THREADS_FROM);
+        let want: Vec<u8> = image.iter().map(|x| float_scale(*x, alpha, beta)).collect();
+        assert_eq!(convert_scale(&image, alpha, beta).into_raw(), want);
     }
 
     #[rstest]
-    #[case(64 * 40, 64)]
-    #[case(64 * 40 + 7, 64)]
+    #[case(THREADS_FROM + 64 * 40, 64)]
+    #[case(THREADS_FROM + 7, 64)]
     #[case(5, 64)]
     #[case(0, 0)]
     fn every_band_reads_its_own_slice_of_every_input(#[case] len: usize, #[case] row_len: usize) {
         let first: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let second: Vec<u8> = (0..len).map(|i| (i % 7) as u8).collect();
-        let sum = with_min_elements(0, || {
-            map_slices(row_len, [&first, &second], |[a, b], out| {
-                out.zip_from(a, b, u8::wrapping_add)
-            })
+        let sum = map_slices(row_len, [&first, &second], |[a, b], out| {
+            out.zip_from(a, b, u8::wrapping_add)
         });
         let want: Vec<u8> = first
             .iter()

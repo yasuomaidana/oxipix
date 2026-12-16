@@ -1,5 +1,6 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod helped;
 mod simd;
 
 pub(crate) use simd::{OutBuf, filled};

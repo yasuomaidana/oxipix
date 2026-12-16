@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use super::helped;
 use std::mem::MaybeUninit;
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -130,8 +131,8 @@ pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> 
 }
 
 /// Fills `out` in pieces of `piece_len` bytes on the rayon pool. With `helped`, the calling thread takes pieces
-/// too ([`crate::rows::for_each_chunk_helped`]) and `work` gets each piece's byte offset; otherwise it gets the
-/// number of pieces of `piece_len` before it.
+/// too ([`helped::for_each_piece`]) and `work` gets each piece's byte offset; otherwise it gets the number of
+/// pieces of `piece_len` before it.
 pub(super) fn run_rows<'a>(
     out: OutBuf<'a>,
     threshold: usize,
@@ -144,7 +145,7 @@ pub(super) fn run_rows<'a>(
     };
     // The same threshold in tests and in production; tests force it through `with_min_elements`.
     if helped {
-        crate::rows::for_each_chunk_helped(threshold, &mut *out.0, piece_len, adapter);
+        helped::for_each_piece(threshold, &mut *out.0, piece_len, &adapter);
     } else {
         crate::rows::for_each_band_from(threshold, &mut *out.0, piece_len, adapter);
     }
