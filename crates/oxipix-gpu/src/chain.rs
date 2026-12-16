@@ -111,7 +111,7 @@ impl GpuChain<'_> {
             }
             let step = op.step_for(width, height, channels);
             let len = out_channels.buffer_len(out_w, out_h);
-            gpu.check_size(len)?;
+            gpu.check_size(len.max(op.scratch_len(width, height)))?;
             gpu.check_grid(step.grid, len)?;
             shape = (out_w, out_h, out_channels);
             plan.push(Planned { step, shape });

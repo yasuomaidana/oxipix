@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `GaussianBlur` chain operation (with `imgproc`): Gaussian blur of resident grey and RGBA pictures with a radius of
   at most 32, byte-equal to the CPU twin (OXI-172).
+- `Canny` chain operation (with `imgproc`): Canny edges of a resident grey picture, hysteresis included, byte-equal to
+  the CPU `canny_from_gradients` of the Sobel responses; after `GaussianBlur::new(1.4)` it is `canny::canny`
+  (OXI-169).
 
 ## [0.2.1] - 2026-12-15
 

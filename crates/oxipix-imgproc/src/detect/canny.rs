@@ -1,111 +1,117 @@
 //! Canny edge detector without trigonometry.
 //!
-//! The picture is smoothed (Gaussian, sigma 1.4), differentiated with the separable Sobel kernels, and the
-//! gradient direction is classified into four sectors by comparing `|gy|` with `tan(22.5 deg) * |gx|` in
-//! fixed point, as OpenCV does. Pixels that are not the strongest along their gradient are dropped, and
-//! hysteresis grows the edges from the strong pixels with an explicit stack. Edge strength is
-//! `sqrt(gx^2 + gy^2)`, the definition `imageproc` uses (`cv::Canny` with `L2gradient = true`).
+//! The picture is smoothed (Gaussian, sigma 1.4), differentiated with the 3x3 Sobel kernels, and the gradient
+//! direction is classified into four sectors by comparing `|gy|` with `tan(22.5 deg) * |gx|` in fixed point, as
+//! OpenCV does. Pixels that are not the strongest along their gradient are dropped, and hysteresis grows the
+//! edges from the strong pixels. Edge strength is `sqrt(gx^2 + gy^2)`, the definition `imageproc` uses
+//! (`cv::Canny` with `L2gradient = true`).
+//!
+//! Derivatives, suppression and the flood run together on bands of rows (with `parallel`, on the worker threads).
+//! Each band floods from its own strong pixels; a last flood from the pixels on the band borders follows the edges
+//! that cross them, so the result does not depend on the number of bands.
 
+mod flood;
+mod rows;
+
+use crate::bands::{filled, for_each_band};
 use crate::blur::gaussian_blur;
-use crate::gradient::{Response, sobel_x, sobel_y};
+use crate::gradient::Response;
+use flood::{flood, strong};
 use image::GrayImage;
+use rows::{Candidates, Derivatives, sobel_row};
+use std::sync::{Mutex, PoisonError};
 
-/// `tan(22.5 deg)` and `tan(67.5 deg)` times 2^15.
-const TAN_22_5: i64 = 13_573;
-const TAN_67_5: i64 = 79_109;
 const SIGMA: f32 = 1.4;
 
-/// Candidate state of a pixel during non-maximum suppression and hysteresis.
-const NONE: u8 = 0;
+/// State of a pixel during non-maximum suppression and hysteresis. [`STRONG`] is also the value of an edge in the
+/// result.
 const WEAK: u8 = 1;
-const STRONG: u8 = 2;
+const STRONG: u8 = 255;
 
-/// Offsets of the two neighbours to compare with, along the gradient direction `(gx, gy)`.
-fn neighbours(gx: i16, gy: i16, width: isize) -> (isize, isize) {
-    let (ax, ay) = (i64::from(gx).abs(), i64::from(gy).abs());
-    let (y, tan_22, tan_67) = (ay << 15, ax * TAN_22_5, ax * TAN_67_5);
-    if y < tan_22 {
-        (-1, 1)
-    } else if y > tan_67 {
-        (-width, width)
-    } else if (gx < 0) == (gy < 0) {
-        (-width - 1, width + 1)
-    } else {
-        (-width + 1, width - 1)
+/// Pixels from which the rows are split into bands: about 3 ns of work each.
+const PARALLEL_FROM: usize = 1 << 16;
+
+/// Pixels from which the last pass, which only clears the weak pixels, is split too.
+const CLEAR_PARALLEL_FROM: usize = 1 << 21;
+
+/// The candidate map of the whole picture with the flood done, and only edges left non-zero.
+fn edges(
+    (width, height): (usize, usize),
+    thresholds: (f32, f32),
+    source: &impl Derivatives,
+) -> Vec<u8> {
+    if width < 3 || height < 3 {
+        return vec![0; width * height];
     }
-}
-
-/// Strongest-along-the-gradient pixels at least as strong as `low` become [`WEAK`], and [`STRONG`] from `high`.
-fn suppress(gx: &Response, gy: &Response, low: f32, high: f32) -> Vec<u8> {
-    let (w, h) = (gx.width() as usize, gx.height() as usize);
-    let magnitude: Vec<f32> = gx
-        .iter()
-        .zip(gy.iter())
-        .map(|(a, b)| (f32::from(*a) * f32::from(*a) + f32::from(*b) * f32::from(*b)).sqrt())
-        .collect();
-    let mut state = vec![NONE; w * h];
-    for y in 1..h.saturating_sub(1) {
-        for x in 1..w.saturating_sub(1) {
-            let i = y * w + x;
-            let m = magnitude[i];
-            if m < low {
-                continue;
-            }
-            let (before, after) = neighbours(gx.as_raw()[i], gy.as_raw()[i], w as isize);
-            let (a, b) = (
-                magnitude[i.wrapping_add_signed(before)],
-                magnitude[i.wrapping_add_signed(after)],
-            );
-            if m >= a && m > b {
-                state[i] = if m >= high { STRONG } else { WEAK };
-            }
+    let thresholds = (
+        thresholds.0.min(thresholds.1),
+        thresholds.0.max(thresholds.1),
+    );
+    // Strong pixels on the first and last row of each band.
+    let seams = Mutex::new(Vec::new());
+    let mut state = filled(width * height, |out| {
+        for_each_band(PARALLEL_FROM, out, width, |first, band| {
+            let mut candidates = Candidates::new(source, (width, height), thresholds, first);
+            let mut line = vec![0u8; width];
+            let done = band.write_rows(width, |k, row| {
+                candidates.row(first + k, &mut line);
+                row.zip_from(&line, &line, |state, _| state)
+            });
+            let found = strong(done, 0);
+            flood(done, width, found);
+            let mut border = strong(&done[..width], first * width);
+            let last = done.len() - width;
+            border.extend(strong(&done[last..], first * width + last));
+            seams
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .append(&mut border);
+            done
+        })
+    });
+    let seams = seams.into_inner().unwrap_or_else(PoisonError::into_inner);
+    flood(&mut state, width, seams);
+    crate::rows::for_each_band_from(CLEAR_PARALLEL_FROM, &mut state, width, |_, band| {
+        for s in band {
+            *s = if *s == STRONG { STRONG } else { 0 };
         }
-    }
+    });
     state
 }
 
-/// Promotes every [`WEAK`] pixel connected (8 neighbours) to a [`STRONG`] one.
-fn hysteresis(state: &mut [u8], width: usize) {
-    let mut stack: Vec<usize> = (0..state.len()).filter(|&i| state[i] == STRONG).collect();
-    while let Some(i) = stack.pop() {
-        for offset in [
-            -1isize,
-            1,
-            -(width as isize),
-            width as isize,
-            -(width as isize) - 1,
-            -(width as isize) + 1,
-            width as isize - 1,
-            width as isize + 1,
-        ] {
-            let n = i.wrapping_add_signed(offset);
-            if state.get(n) == Some(&WEAK) {
-                state[n] = STRONG;
-                stack.push(n);
-            }
-        }
-    }
+fn picture(width: u32, height: u32, data: Vec<u8>) -> GrayImage {
+    GrayImage::from_raw(width, height, data).expect("one byte per pixel")
 }
 
 /// Edges (255) of already computed Sobel responses, with hysteresis thresholds `low` and `high`.
 #[must_use]
 pub fn canny_from_gradients(gx: &Response, gy: &Response, low: f32, high: f32) -> GrayImage {
-    let (low, high) = (low.min(high), low.max(high));
-    let mut state = suppress(gx, gy, low, high);
-    hysteresis(&mut state, gx.width() as usize);
-    let data = state
-        .iter()
-        .map(|s| if *s == STRONG { 255 } else { 0 })
-        .collect();
-    GrayImage::from_raw(gx.width(), gx.height(), data).expect("one byte per pixel")
+    let (width, height) = gx.dimensions();
+    let size = (width as usize, height as usize);
+    let (across, down) = (gx.as_raw().as_slice(), gy.as_raw().as_slice());
+    let copy = |y: usize, x_out: &mut [i16], y_out: &mut [i16], _: &mut [i16]| {
+        x_out.copy_from_slice(&across[y * size.0..][..size.0]);
+        y_out.copy_from_slice(&down[y * size.0..][..size.0]);
+    };
+    picture(width, height, edges(size, (low, high), &copy))
 }
 
 /// Canny edges of `image`: Gaussian smoothing (sigma 1.4), Sobel, non-maximum suppression, hysteresis.
 #[must_use]
 pub fn canny(image: &GrayImage, low: f32, high: f32) -> GrayImage {
     let smooth = gaussian_blur(image, SIGMA);
-    canny_from_gradients(&sobel_x(&smooth), &sobel_y(&smooth), low, high)
+    let (width, height) = smooth.dimensions();
+    let size = (width as usize, height as usize);
+    let pixels = smooth.as_raw().as_slice();
+    let sobel = |y: usize, gx: &mut [i16], gy: &mut [i16], scratch: &mut [i16]| {
+        sobel_row(pixels, size, y, (gx, gy), scratch);
+    };
+    picture(width, height, edges(size, (low, high), &sobel))
 }
+
+#[cfg(test)]
+#[path = "canny/tests.rs"]
+mod parity;
 
 #[cfg(test)]
 mod tests {
@@ -181,28 +187,50 @@ mod tests {
         assert!(count(0.0, 0.0) >= count(40.0, 120.0));
     }
 
+    /// The middle pixel of a 3x3 window against the two neighbours at `(dx, dy)` of the gradient `(gx, gy)`.
     #[rstest]
-    #[case(100, 10, (-1, 1))]
-    #[case(10, 100, (-8, 8))]
-    #[case(60, 60, (-9, 9))]
-    #[case(60, -60, (-7, 7))]
-    #[case(-60, -60, (-9, 9))]
+    #[case(100, 10, (1, 0))]
+    #[case(10, 100, (0, 1))]
+    #[case(60, 60, (1, 1))]
+    #[case(60, -60, (-1, 1))]
+    #[case(-60, -60, (1, 1))]
     fn the_gradient_direction_picks_the_comparison_neighbours(
         #[case] gx: i16,
         #[case] gy: i16,
-        #[case] want: (isize, isize),
+        #[case] (dx, dy): (isize, isize),
     ) {
-        assert_eq!(neighbours(gx, gy, 8), want);
+        let compared = [4 + dx + 3 * dy, 4 - dx - 3 * dy];
+        let kept = |high_where: &dyn Fn(isize) -> bool| {
+            let mag: Vec<f32> = (0..9)
+                .map(|i| {
+                    if i != 4 && high_where(i) {
+                        9.0
+                    } else {
+                        5.0 - f32::from(u8::from(i != 4))
+                    }
+                })
+                .collect();
+            let mut out = [7u8; 3];
+            let rows = [&mag[..3], &mag[3..6], &mag[6..]];
+            rows::suppress_row(rows, (&[gx; 3], &[gy; 3]), (1.0, 2.0), &mut out);
+            assert_eq!((out[0], out[2]), (0, 0));
+            out[1] == STRONG
+        };
+        assert!(kept(&|i| !compared.contains(&i)));
+        for neighbour in compared {
+            assert!(!kept(&|i| i == neighbour), "{neighbour}");
+        }
     }
 
     #[test]
     fn weak_edges_survive_only_next_to_strong_ones() {
-        let mut state = vec![NONE; 25];
+        let mut state = vec![0; 25];
         state[6] = STRONG;
         state[7] = WEAK;
         state[8] = WEAK;
         state[20] = WEAK;
-        hysteresis(&mut state, 5);
+        let found = strong(&state, 0);
+        flood(&mut state, 5, found);
         assert_eq!((state[7], state[8], state[20]), (STRONG, STRONG, WEAK));
     }
 }
