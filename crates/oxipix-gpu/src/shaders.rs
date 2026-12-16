@@ -43,6 +43,12 @@ pub const DISTANCE_COLUMNS_WGSL: &str = include_str!("shaders/distance/columns.w
 /// WGSL compute shader for the row pass of the exact Euclidean distance transform.
 pub const DISTANCE_ROWS_WGSL: &str = include_str!("shaders/distance/rows.wgsl");
 
+/// WGSL compute shader for the 3x3 median of grey or RGBA pictures.
+pub const MEDIAN_3X3_WGSL: &str = include_str!("shaders/filter/median3.wgsl");
+
+/// WGSL compute shader for the 5x5 median of grey or RGBA pictures.
+pub const MEDIAN_5X5_WGSL: &str = include_str!("shaders/filter/median5.wgsl");
+
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");
 
