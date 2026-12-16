@@ -5,6 +5,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub(super) mod morph;
 pub(super) mod pyramid;
 pub(super) mod pyramid_up;
 

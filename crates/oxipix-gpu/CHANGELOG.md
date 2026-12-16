@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   (OXI-164).
 - `Laplacian` chain operation (with `imgproc`): `normalize_abs` or `scale_abs` of `gradient::laplacian` on a resident
   grey picture, byte-equal to the CPU twin (OXI-174).
+- `Erode` and `Dilate` chain operations (with `imgproc`): rectangular morphology on resident grey pictures, byte-equal
+  to the CPU twins (OXI-162).
 
 ## [0.2.1] - 2026-12-15
 

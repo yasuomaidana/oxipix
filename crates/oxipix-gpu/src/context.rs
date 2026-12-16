@@ -9,7 +9,7 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
-    RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -60,6 +60,7 @@ pub struct GpuContext {
     laplacian: crate::ops::laplacian::Pipelines,
     convert_scale: wgpu::ComputePipeline,
     add_weighted: wgpu::ComputePipeline,
+    morph: wgpu::ComputePipeline,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -127,6 +128,7 @@ impl GpuContext {
 
         #[cfg(feature = "imgproc")]
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
+        let morph = pipeline("oxipix rectangular morphology", RECT_MORPH_WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -141,6 +143,7 @@ impl GpuContext {
             resize_exact,
             convert_scale,
             add_weighted,
+            morph,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -291,6 +294,7 @@ impl GpuContext {
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
             KernelId::ConvertScale => &self.convert_scale,
             KernelId::AddWeighted => &self.add_weighted,
+            KernelId::Morph => &self.morph,
         }
     }
 

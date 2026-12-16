@@ -31,3 +31,5 @@ pub const CONVERT_SCALE_WGSL: &str = include_str!("shaders/arith/convert_scale.w
 /// WGSL compute shader for `alpha * x + beta * y + gamma` on every byte of two pictures, through a table computed on
 /// the CPU.
 pub const ADD_WEIGHTED_WGSL: &str = include_str!("shaders/arith/add_weighted.wgsl");
+/// WGSL compute shader for rectangular erosion and dilation of packed grey pictures.
+pub const RECT_MORPH_WGSL: &str = include_str!("shaders/morph/rect.wgsl");

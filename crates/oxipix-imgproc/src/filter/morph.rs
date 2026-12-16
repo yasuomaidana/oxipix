@@ -1,118 +1,181 @@
 //! Grey-scale morphology with a rectangular window: erosion, dilation, opening, closing and the hats.
 //!
-//! A window minimum or maximum is computed with a doubling table instead of a loop over the window:
-//! after `j` rounds `cur[x]` holds the extreme of `x..x + 2^j`, and one more combination of two entries
-//! covers any window length. That is `O(log window)` whole-row passes, each a plain element-wise `min` or
-//! `max` of two slices, which compiles to 16 byte lanes per instruction. Pixels outside the picture do
-//! not take part (OpenCV's default border for `erode` and `dilate`).
+//! The window is separable, so every output row is the extreme of the source rows in reach (down), followed by
+//! the extreme of the shifted copies of that row (across). Radii up to 3 fold all their slices at once; larger
+//! ones use a doubling table: after `j` rounds `cur[x]` holds the extreme of `x..x + 2^j`, and one more
+//! combination of two entries covers any window length, `O(log window)` passes. Each fold works on one vector of
+//! 16 pixels at a time. Pixels outside the picture do not take part (OpenCV's default border for `erode` and
+//! `dilate`). With the `parallel` feature large pictures are filtered in bands of rows.
 
 use image::GrayImage;
 
-/// Which extreme a window pass keeps.
-#[derive(Clone, Copy)]
-enum Op {
-    Min,
-    Max,
+use super::simd::morph::{fold, fold_into};
+use crate::bands::{OutBuf, filled, for_each_band};
+
+/// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
+/// (dilation, `MAX`) from 0.
+const fn neutral<const MAX: bool>() -> u8 {
+    if MAX { u8::MIN } else { u8::MAX }
 }
 
-impl Op {
-    /// The value that never wins, used to pad the picture.
-    fn neutral(self) -> u8 {
-        match self {
-            Op::Min => u8::MAX,
-            Op::Max => u8::MIN,
+/// Largest radius whose window is folded in one pass.
+const FOLD_RADIUS: usize = 3;
+
+/// Work buffers of the doubling table.
+#[derive(Default)]
+struct Table {
+    cur: Vec<u8>,
+    next: Vec<u8>,
+}
+
+impl Table {
+    /// Turns `cur`, rows of `stride` bytes, into the extremes of `span` rows each, `span` being the largest
+    /// power of two up to `len`; returns it. A `stride` of 1 runs along a single row.
+    fn double<const MAX: bool>(&mut self, len: usize, stride: usize) -> usize {
+        let mut span = 1;
+        while span * 2 <= len {
+            let n = self.cur.len() - span * stride;
+            self.next.resize(n, 0);
+            fold::<MAX, 2>([&self.cur, &self.cur[span * stride..]], &mut self.next);
+            std::mem::swap(&mut self.cur, &mut self.next);
+            span *= 2;
+        }
+        span
+    }
+}
+
+/// The picture and the radii of one filter.
+struct Plane<'a> {
+    data: &'a [u8],
+    width: usize,
+    height: usize,
+    rx: usize,
+    ry: usize,
+}
+
+impl Plane<'_> {
+    fn row(&self, y: usize) -> &[u8] {
+        &self.data[y * self.width..(y + 1) * self.width]
+    }
+
+    /// The extreme down the columns of the `N` rows around row `y`; rows outside the picture repeat the edge
+    /// row, which is inside the window already.
+    #[inline(always)]
+    fn down<const MAX: bool, const N: usize>(&self, y: usize, out: &mut [u8]) {
+        let top = y as isize - (N / 2) as isize;
+        let rows = std::array::from_fn(|k| {
+            self.row((top + k as isize).clamp(0, self.height as isize - 1) as usize)
+        });
+        fold::<MAX, N>(rows, out);
+    }
+
+    /// The doubling table of the rows that the output rows `first..first + count` read.
+    fn table<const MAX: bool>(&self, first: usize, count: usize) -> (Table, usize) {
+        let (width, ry) = (self.width, self.ry);
+        let mut table = Table {
+            cur: vec![neutral::<MAX>(); width * (count + 2 * ry)],
+            ..Table::default()
+        };
+        let (from, to) = (
+            first.saturating_sub(ry),
+            (first + count + ry).min(self.height),
+        );
+        let at = (from + ry - first) * width;
+        let source = &self.data[from * width..to * width];
+        table.cur[at..at + source.len()].copy_from_slice(source);
+        let span = table.double::<MAX>(2 * ry + 1, width);
+        (table, span)
+    }
+}
+
+/// The extreme along `line`, a row with `rx` neutral values on each side, into the `out.len()` window centres.
+#[inline(always)]
+fn across<'a, const MAX: bool>(
+    line: &[u8],
+    rx: usize,
+    table: &mut Table,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    match rx {
+        0 => out.zip_from(line, line, |a, _| a),
+        1 => fold_into::<MAX, 3>(std::array::from_fn(|k| &line[k..]), out),
+        2 => fold_into::<MAX, 5>(std::array::from_fn(|k| &line[k..]), out),
+        3 => fold_into::<MAX, 7>(std::array::from_fn(|k| &line[k..]), out),
+        _ => {
+            let len = 2 * rx + 1;
+            table.cur.clear();
+            table.cur.extend_from_slice(line);
+            let span = table.double::<MAX>(len, 1);
+            fold_into::<MAX, 2>([&table.cur, &table.cur[len - span..]], out)
         }
     }
+}
 
-    /// `out[i] = op(a[i], b[i])` for the whole slice.
-    fn zip(self, a: &[u8], b: &[u8], out: &mut [u8]) {
-        let pairs = a.iter().zip(b).zip(out);
-        match self {
-            Op::Min => pairs.for_each(|((x, y), o)| *o = *x.min(y)),
-            Op::Max => pairs.for_each(|((x, y), o)| *o = *x.max(y)),
+/// Writes the output rows from `first` on into `band`.
+fn filter_band<'a, const MAX: bool>(plane: &Plane, first: usize, band: OutBuf<'a>) -> &'a mut [u8] {
+    let (width, rx, ry) = (plane.width, plane.rx, plane.ry);
+    let count = band.len() / width;
+    let columns = (ry > FOLD_RADIUS).then(|| plane.table::<MAX>(first, count));
+    let mut line = vec![neutral::<MAX>(); width + 2 * rx];
+    let mut table = Table::default();
+    band.write_rows(width, |k, dst| {
+        let y = first + k;
+        let middle = &mut line[rx..rx + width];
+        match (&columns, ry) {
+            (Some((down, span)), _) => {
+                let lower = (k + 2 * ry + 1 - span) * width;
+                fold::<MAX, 2>([&down.cur[k * width..], &down.cur[lower..]], middle);
+            }
+            (None, 1) => plane.down::<MAX, 3>(y, middle),
+            (None, 2) => plane.down::<MAX, 5>(y, middle),
+            (None, 3) => plane.down::<MAX, 7>(y, middle),
+            (None, _) => middle.copy_from_slice(plane.row(y)),
         }
-    }
+        across::<MAX>(&line, rx, &mut table, dst)
+    })
 }
 
-/// Extreme over every window of `len` consecutive items of `line`, written to `out[..line.len() + 1 - len]`.
-/// `cur` and `scratch` are work buffers reused between rows.
-fn window(op: Op, line: &[u8], len: usize, buffers: (&mut Vec<u8>, &mut [u8]), out: &mut [u8]) {
-    let (cur, scratch) = buffers;
-    let count = line.len() + 1 - len;
-    cur.clear();
-    cur.extend_from_slice(line);
-    let mut span = 1;
-    while span * 2 <= len {
-        let n = cur.len() - span;
-        op.zip(&cur[..n], &cur[span..], &mut scratch[..n]);
-        cur[..n].copy_from_slice(&scratch[..n]);
-        span *= 2;
-    }
-    op.zip(
-        &cur[..count],
-        &cur[len - span..len - span + count],
-        &mut out[..count],
-    );
-}
+/// Output pixels from which the bands run in parallel (macOS raises it to the floor of [`for_each_band`]).
+const PARALLEL_MIN: usize = 1 << 17;
 
-/// One extreme filter along the rows (`horizontal`) or columns of a `width` x `height` byte image.
-fn pass(op: Op, data: &[u8], size: (usize, usize), radius: usize, horizontal: bool) -> Vec<u8> {
-    let (width, height) = size;
-    let len = 2 * radius + 1;
-    if horizontal {
-        let mut out = vec![0u8; width * height];
-        let mut padded = vec![op.neutral(); width + 2 * radius];
-        let mut scratch = vec![0u8; padded.len()];
-        let mut cur = Vec::with_capacity(padded.len());
-        for (src, dst) in data.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
-            padded[radius..radius + width].copy_from_slice(src);
-            window(op, &padded, len, (&mut cur, &mut scratch), dst);
-        }
-        return out;
-    }
-    // Columns: treat every row as one lane, so the passes run over whole rows.
-    let mut rows = vec![op.neutral(); width * (height + 2 * radius)];
-    rows[radius * width..(radius + height) * width].copy_from_slice(data);
-    let mut cur = rows;
-    let mut scratch = vec![0u8; cur.len()];
-    let mut span = 1;
-    while span * 2 <= len {
-        let n = (cur.len() / width - span) * width;
-        op.zip(&cur[..n], &cur[span * width..], &mut scratch[..n]);
-        cur[..n].copy_from_slice(&scratch[..n]);
-        span *= 2;
-    }
-    let mut out = vec![0u8; width * height];
-    let start = (len - span) * width;
-    op.zip(
-        &cur[..width * height],
-        &cur[start..start + width * height],
-        &mut out,
-    );
-    out
-}
-
-fn filter(op: Op, image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
+fn filter<const MAX: bool>(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 {
         return image.clone();
     }
-    let size = (w as usize, h as usize);
-    let across = pass(op, image.as_raw(), size, rx as usize, true);
-    let down = pass(op, &across, size, ry as usize, false);
-    GrayImage::from_raw(w, h, down).expect("the buffer has width * height bytes")
+    let (width, height) = (w as usize, h as usize);
+    // A radius beyond the far edge reaches no further pixel.
+    let plane = Plane {
+        data: &image.as_raw()[..width * height],
+        width,
+        height,
+        rx: (rx as usize).min(width - 1),
+        ry: (ry as usize).min(height - 1),
+    };
+    // A band with a column table reads `2 * ry` rows beyond its own, so it gets rows to match.
+    let block = if plane.ry > FOLD_RADIUS {
+        4 * plane.ry
+    } else {
+        1
+    };
+    let out = filled(width * height, |out| {
+        for_each_band(PARALLEL_MIN, out, width * block, |first, band| {
+            filter_band::<MAX>(&plane, first * block, band)
+        })
+    });
+    GrayImage::from_raw(w, h, out).expect("the buffer has width * height bytes")
 }
 
 /// Erosion: the minimum over the `(2 * rx + 1) x (2 * ry + 1)` window around every pixel.
 #[must_use]
 pub fn erode(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    filter(Op::Min, image, rx, ry)
+    filter::<false>(image, rx, ry)
 }
 
 /// Dilation: the maximum over the `(2 * rx + 1) x (2 * ry + 1)` window around every pixel.
 #[must_use]
 pub fn dilate(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    filter(Op::Max, image, rx, ry)
+    filter::<true>(image, rx, ry)
 }
 
 /// Opening: erosion then dilation; removes bright specks smaller than the window.
@@ -194,6 +257,38 @@ mod tests {
         let image = noise(w, h);
         assert_eq!(erode(&image, rx, ry), naive(&image, rx, ry, true));
         assert_eq!(dilate(&image, rx, ry), naive(&image, rx, ry, false));
+    }
+
+    /// Widths around the block of the fold, every radius that has its own branch and some that reach past the
+    /// picture.
+    #[rstest]
+    fn every_radius_matches_the_direct_window(
+        #[values((1, 9), (31, 8), (32, 8), (33, 9), (71, 40))] size: (u32, u32),
+        #[values(0, 1, 2, 3, 4, 7, 100)] rx: u32,
+        #[values(0, 1, 2, 3, 4, 7, 100)] ry: u32,
+    ) {
+        let image = noise(size.0, size.1);
+        assert_eq!(erode(&image, rx, ry), naive(&image, rx, ry, true));
+        assert_eq!(dilate(&image, rx, ry), naive(&image, rx, ry, false));
+    }
+
+    /// Forces the bands on (with the `parallel` feature they run on the pool).
+    #[rstest]
+    fn bands_equal_one_pass(#[values(0, 2, 5, 11)] rx: u32, #[values(0, 2, 5, 11)] ry: u32) {
+        let image = noise(97, 301);
+        let banded = crate::testing::with_min_elements(0, || {
+            (erode(&image, rx, ry), dilate(&image, rx, ry))
+        });
+        assert_eq!(banded, (erode(&image, rx, ry), dilate(&image, rx, ry)));
+    }
+
+    #[test]
+    fn bytes_after_the_picture_are_ignored() {
+        let exact = noise(40, 12);
+        let mut long = exact.as_raw().clone();
+        long.extend([0, 255, 7]);
+        let long = GrayImage::from_raw(40, 12, long).unwrap();
+        assert_eq!(erode(&long, 2, 2), erode(&exact, 2, 2));
     }
 
     #[test]

@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   angles are split over the worker threads. The lines and their order are unchanged (OXI-164).
 - `gradient::laplacian` sums three rows in one pass instead of building intermediate planes, `gradient::normalize_abs`
   divides in vectorisable `f32`, and both run on row bands with `parallel`. Every output value is unchanged (OXI-174).
+- `morph::{erode, dilate}` (and so opening, closing, the hats and the gradient) are faster and, with `parallel`,
+  run large pictures on several threads. Outputs are unchanged (OXI-162).
 
 ## [0.2.1] - 2026-12-15
 

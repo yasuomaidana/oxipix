@@ -31,6 +31,8 @@ pub(crate) mod sealed {
             allow(dead_code)
         )]
         AddWeighted,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Morph,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the second
