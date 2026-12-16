@@ -11,6 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   is unchanged (OXI-172).
 - `canny::canny` and `canny::canny_from_gradients` are faster on one thread, and with `parallel` the gradient,
   non-maximum suppression and hysteresis run on the worker threads. The edge maps are unchanged (OXI-169).
+- `hough::hough_lines` is faster on one thread (the votes are counted one angle at a time), and with `parallel` the
+  angles are split over the worker threads. The lines and their order are unchanged (OXI-164).
 
 ## [0.2.1] - 2026-12-15
 
