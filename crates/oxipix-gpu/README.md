@@ -26,6 +26,7 @@ pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `
 found on the device), `DistanceColumns` and `DistanceRows` (the exact Euclidean distance transform of a grey mask,
 appended together by `then_distance_transform`), `ConvertScale` (grey and RGBA, `alpha * x + beta` on every byte), `EqualizeHist` (grey only), `InRangeHsv` (RGBA in, grey mask out: the HSV range test, byte-equal to the CPU), `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (grey only, rectangular window) and, on native targets, `AddWeighted` (grey and RGBA, `alpha * x + beta * y + gamma` with a second resident picture).
 `WarpAffine` and `WarpHomography` equal `oxipix_imgproc::warp::warp_affine` and `warp_perspective` on every byte (checked on Metal) and are black outside the source, unlike `WarpPerspective`, which is white there. `Remap` equals `oxipix_imgproc::warp::remap`; it uploads its map on every run.
+`Bilateral` (with `imgproc`) takes grey or RGBA pictures; its bytes are within one of the CPU.
 Each has a CPU twin, `GpuOp::run_cpu`. An image of another context is `GpuError::ForeignImage`.
 
 ```rust
@@ -47,7 +48,7 @@ assert_eq!(levels.len(), 2);
 
 | Feature | Default | Effect |
 |---|---|---|
-| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort`, `ResizeExact`, `WarpAffine`, `WarpHomography`, `Remap`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `ConvertScale`, `EqualizeHist`, `InRangeHsv`, `Threshold`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` operations and the distance operations |
+| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort`, `ResizeExact`, `WarpAffine`, `WarpHomography`, `Remap`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `ConvertScale`, `EqualizeHist`, `InRangeHsv`, `Bilateral`, `Threshold`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` operations and the distance operations |
 
 ## Hough lines on the device
 
@@ -114,7 +115,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuChain::then_distance_transform`, `DistanceColumns`, `DistanceRows`, `distance_values` (with `imgproc`) | the exact Euclidean distance transform, equal to the CPU |
 | `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
 | `ssim`, `ssim_async` (with `imgproc`) | SSIM of two resident grey pictures, within 1e-4 of the CPU |
-| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `WarpAffine`, `WarpHomography`, `Remap`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `ConvertScale`, `EqualizeHist`, `InRangeHsv`, `Threshold`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (with `imgproc`) | the operations and their CPU twins |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `WarpAffine`, `WarpHomography`, `Remap`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `ConvertScale`, `EqualizeHist`, `InRangeHsv`, `Bilateral`, `Threshold`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |

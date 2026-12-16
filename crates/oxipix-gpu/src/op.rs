@@ -54,6 +54,8 @@ pub(crate) mod sealed {
         DistanceColumns,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         DistanceRows,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Bilateral,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the second

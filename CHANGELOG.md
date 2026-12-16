@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
 - `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
   of a resident grey mask, bit for bit equal to the CPU (OXI-160).
+- `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
 
 ### Changed
 
@@ -51,6 +52,8 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::quality::ssim` is within `cv`'s time for the same formula, on one thread and on all (OXI-171). Its value
   moves by at most about 1e-4, towards the exact definition.
 - `distance::euclidean` is faster and uses the threads with `parallel`; its values do not change (OXI-160).
+- `imgproc::bilateral::bilateral_filter` is faster (planar `f32` rows, 16 pixels at a time, weights shared between
+  the two pixels of a pair). Outputs are unchanged (OXI-161).
 
 ## [0.2.1] - 2026-12-15
 
