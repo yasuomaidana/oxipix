@@ -1,20 +1,32 @@
 # Gap record: `median::median_blur` 3x3
 
-Status: open, not proposed for acceptance (OXI-173). What is left is the portable rayon path (`apple-pool` turned off) and a borderline one-thread cell
-at 4K.
+Status: open, not proposed for acceptance (OXI-173). What is left is the portable rayon path (`apple-pool` turned off).
 
 ## Failing cells
 
-RGB, ratio to OpenCV 5.1.0 `medianBlur` (tolerance 1.05), code of commit `468df78`, Apple M3, shared machine with a
-load of 6 to 26, probes of this repository's public API against a C++ probe (not the guide harness). Each cell is the
-lowest and highest of three to five sessions; bold where a session read above 1.05. 5x5 passes every cell.
+RGB, ratio to OpenCV 5.1.0 `medianBlur` (tolerance 1.05), Apple M3, shared machine with a load of 6 to 26, probes of
+this repository's public API against a C++ probe (not the guide harness). 5x5 passes every cell.
+
+Commit `f5e921d`, two sessions:
 
 | size | 1 thread | all threads, `apple-pool` (default) | all threads, rayon |
 |---|---|---|---|
-| 451x300 | 0.89 to 0.93 | 0.38 to 0.56 | **1.00 to 1.16** |
-| 640x480 | 0.95 to 0.98 | 0.51 to 0.59 | **0.93 to 1.15** |
+| 451x300 | 0.88, 0.92 | 0.45, 0.50 | 0.96, **1.10** |
+| 640x480 | 0.88, 0.90 | 0.56, 0.64 | 0.88, 1.03 |
+| 1920x1080 | 0.92, 0.99 | 0.83, 0.82 | 0.94, 1.05 |
+| 3840x2160 | 0.95, 1.01 | 0.81, 0.96 | 0.89, **1.09** |
+
+Commit `468df78` has the same kernel with another group writer. Lowest and highest of three to six sessions, bold where
+a session read above 1.05:
+
+| size | 1 thread | all threads, `apple-pool` | all threads, rayon |
+|---|---|---|---|
+| 451x300 | 0.87 to 0.93 | 0.38 to 0.56 | **1.00 to 1.16** |
+| 640x480 | 0.92 to 0.98 | 0.51 to 0.59 | **0.93 to 1.15** |
 | 1920x1080 | 0.96 to 1.03 | 0.79 to 0.88 | **1.08 to 1.18** |
 | 3840x2160 | **1.01 to 1.08** | 0.98 to 1.02 | **0.98 to 1.21** |
+
+So no rayon cell passes reliably, and one-thread 4K has read above 1.05 before.
 
 ## Cause
 
@@ -40,5 +52,5 @@ workers behind OpenCV stay awake. This path is shared by every kernel of the cra
 - The calling thread taking bands itself (`rayon::in_place_scope`).
 - Fewer rayon threads (4 and 6 instead of 8): no consistent effect.
 
-The cause of the 4K one-thread reading is not established: a profile shows every sample in the kernel loop, a fresh
-output buffer costs the same as a reused one, and 16-byte lanes read the same.
+The cause of the higher one-thread 4K readings is not established: a profile shows every sample in the kernel loop, a
+fresh output buffer costs the same as a reused one, and 16-byte lanes read the same.
