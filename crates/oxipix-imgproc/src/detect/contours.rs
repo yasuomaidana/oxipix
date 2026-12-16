@@ -351,12 +351,16 @@ mod tests {
                     (at(c[0]), at(c[1]))
                 })
                 .collect();
+            // The same path ending where it started, so the outermost chord has no length.
+            let looped: Vec<_> = path.iter().chain(&path[..1]).copied().collect();
             for epsilon in [0.0, 1.5, 6.0] {
-                assert_eq!(
-                    approx_poly_dp(&path, epsilon, false),
-                    reference_open(&path, epsilon),
-                    "seed {seed} epsilon {epsilon}"
-                );
+                for chain in [&path, &looped] {
+                    assert_eq!(
+                        approx_poly_dp(chain, epsilon, false),
+                        reference_open(chain, epsilon),
+                        "seed {seed} epsilon {epsilon}"
+                    );
+                }
             }
         }
     }
