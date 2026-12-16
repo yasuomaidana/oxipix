@@ -235,7 +235,7 @@ mod tests {
         with_min_elements(min, || {
             for_each_fine_band(&mut out, 3, |first, band| {
                 assert!(min != 0 || band.len() <= FINE_ROWS * 3 || !cfg!(feature = "parallel"));
-                for (k, row) in band.chunks_exact_mut(3).enumerate() {
+                for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     row.fill(first + k);
                 }
             });
