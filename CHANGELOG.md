@@ -18,7 +18,10 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,
-  0.25, 1.5), and with `parallel` splits large pictures among threads. The results are unchanged (OXI-163).
+  0.25, 1.5); other weights keep the `f32` sum, which is narrowed in fewer steps and threaded from smaller pictures.
+  The results are unchanged (OXI-163).
+- With `parallel`, a rayon pool of one thread now runs the row bands on the calling thread instead of handing them to
+  that thread (OXI-163).
 
 ## [0.2.1] - 2026-12-15
 

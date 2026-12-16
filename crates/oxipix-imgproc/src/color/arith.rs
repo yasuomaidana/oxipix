@@ -5,20 +5,25 @@
 //! that are multiples of a power of two, such as 0.5 or 1.5. With the `parallel` feature both split large pictures
 //! into bands of rows on the worker pool.
 
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, filled, for_each_band, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
 /// Output elements from which [`map_slices`] splits its work among threads.
 const THREADS_FROM: usize = 1 << 18;
 
+/// Output elements from which the `f32` loop of [`add_weighted`] is split among threads. It costs several times
+/// what an integer kernel does, so threads pay off sooner.
+const FLOAT_THREADS_FROM: usize = 1 << 17;
+
 /// Fraction bits of the integer scale. The kernel drops the lowest 8 first, so it needs at least those, and slopes
 /// of 256 and more have no integer form.
 const SHIFTS: std::ops::RangeInclusive<u32> = 8..=15;
 
-/// `round(x)` saturated to 0..=255, and 0 for a `NaN`: the cast saturates, so no clamp is needed before it.
+/// `round(x)` saturated to 0..=255, and 0 for a `NaN`. The cast saturates and turns a `NaN` into 0, so nothing is
+/// clamped as `f32`; going through `i16` takes fewer vector instructions than clamping the floats.
 #[inline]
 fn narrow(x: f32) -> u8 {
-    x.round() as u8
+    (x.round() as i16).clamp(0, 255) as u8
 }
 
 /// `alpha * x + beta`, rounded and saturated: the definition of [`convert_scale`].
@@ -199,20 +204,33 @@ where
 /// The bytes of [`add_weighted`], in 16-bit integers when the weights have that form.
 fn add_bytes(row_len: usize, inputs: [&[u8]; 2], (alpha, beta, gamma): (f32, f32, f32)) -> Vec<u8> {
     match Dyadic::exact(alpha, beta, gamma) {
-        Some(fixed) => map_pairs(row_len, inputs, move |x, y| fixed.apply(x, y)),
-        None => map_pairs(row_len, inputs, move |x, y| {
+        Some(fixed) => map_slices(row_len, inputs, |[a, b], out| {
+            out.zip_from(a, b, |x, y| fixed.apply(x, y))
+        }),
+        // Without the addition, which changes no result when `gamma` is zero.
+        None if gamma == 0.0 => map_floats(row_len, inputs, move |x, y| {
+            narrow(f32::from(x) * alpha + f32::from(y) * beta)
+        }),
+        None => map_floats(row_len, inputs, move |x, y| {
             narrow(f32::from(x) * alpha + f32::from(y) * beta + gamma)
         }),
     }
 }
 
-/// [`map_slices`] of two inputs, element by element.
-fn map_pairs(
+/// [`map_slices`] of two inputs, element by element, for the `f32` loop: threaded from [`FLOAT_THREADS_FROM`]
+/// elements, in more bands.
+fn map_floats(
     row_len: usize,
-    inputs: [&[u8]; 2],
+    [a, b]: [&[u8]; 2],
     op: impl Fn(u8, u8) -> u8 + Copy + Sync,
 ) -> Vec<u8> {
-    map_slices(row_len, inputs, |[a, b], out| out.zip_from(a, b, op))
+    let row_len = row_len.max(1);
+    filled(a.len(), |out| {
+        for_each_short_band(FLOAT_THREADS_FROM, out, row_len, |first, band| {
+            let range = first * row_len..first * row_len + band.len();
+            band.zip_from(&a[range.clone()], &b[range], op)
+        })
+    })
 }
 
 /// `alpha * x + beta` per element, saturated (`Mat::convertTo(dst, -1, alpha, beta)`), rounding halves away from
@@ -326,6 +344,8 @@ mod tests {
     #[case::widest_integer(64.0, 64.0, 127.0)]
     #[case::too_wide(64.0, 64.0, 128.0)]
     #[case::not_dyadic(0.3, 0.7, 0.0)]
+    #[case::not_dyadic_negative_zero(-0.3, -0.7, -0.0)]
+    #[case::not_dyadic_saturating(900.0, 900.0, 0.0)]
     #[case::not_dyadic_offset(0.6, 0.4, -3.3)]
     #[case::huge(1.0e9, -1.0, 0.0)]
     #[case::not_a_number(f32::NAN, 1.0, 0.0)]
@@ -383,9 +403,15 @@ mod tests {
     #[case(0.3, 0.7)]
     fn adding_in_bands_equals_one_thread(#[case] alpha: f32, #[case] beta: f32) {
         let (a, b) = (noise(301, 47, 5), noise(301, 47, 6));
-        let serial = add_weighted(&a, &b, (alpha, beta, 1.0));
-        let banded = with_min_elements(0, || add_weighted(&a, &b, (alpha, beta, 1.0)));
-        assert_eq!(banded, serial);
+        for gamma in [0.0, 1.0] {
+            let want: Vec<u8> = a
+                .iter()
+                .zip(b.iter())
+                .map(|(x, y)| weighted(*x, *y, (alpha, beta, gamma)))
+                .collect();
+            let banded = with_min_elements(0, || add_weighted(&a, &b, (alpha, beta, gamma)));
+            assert_eq!(banded.unwrap().into_raw(), want);
+        }
     }
 
     #[test]

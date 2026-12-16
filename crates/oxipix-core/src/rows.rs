@@ -83,7 +83,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        if row_len > 0 && out.len() >= min_elements {
+        // A pool of one thread only adds the time it takes to wake it.
+        if row_len > 0 && out.len() >= min_elements && rayon::current_num_threads() > 1 {
             let per_band = (out.len() / row_len)
                 .div_ceil(rayon::current_num_threads() * 4)
                 .max(1);
