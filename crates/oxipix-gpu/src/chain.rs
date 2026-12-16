@@ -141,10 +141,7 @@ impl GpuChain<'_> {
         passes.extend(op.then(width, height));
         gpu.check_size(len.max(op.scratch_len(width, height)))?;
         for pass in &passes {
-            gpu.check_grid(pass.step.grid, len)?;
-            for table in &pass.step.tables {
-                gpu.check_size(table.len() as u64)?;
-            }
+            gpu.check_step(&pass.step, len)?;
         }
         Ok(passes)
     }
