@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
   `remap`), and a new picture is cleared by the threads that fill it (OXI-170).
+- With `apple-pool`, a warp or `remap` called from outside a rayon pool runs on the spinning worker pool, whose
+  threads do not have to be woken (OXI-170).
 
 ### Changed
 

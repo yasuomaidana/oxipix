@@ -5,8 +5,7 @@
 //! them with `WARP_INVERSE_MAP`.
 
 use super::bilinear::{CHUNK, Source, Taps};
-use crate::bands::filled;
-use crate::rows::for_each_fine_band;
+use crate::bands::{filled, fine_bands};
 use image::{ImageBuffer, Pixel};
 
 /// Source position of destination pixel `(x, y)` is `(u + du * x, v + dv * x)` divided by `w + dw * x` when
@@ -153,7 +152,7 @@ fn sample_into<P>(
     let width = out.width() as usize;
     let row = (width * usize::from(P::CHANNEL_COUNT)).max(1);
     sample_raw(source, width, positions, &mut |work| {
-        for_each_fine_band(out, row, work);
+        fine_bands(out, row, work);
     });
 }
 

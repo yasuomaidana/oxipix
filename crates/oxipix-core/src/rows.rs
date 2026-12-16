@@ -73,11 +73,28 @@ where
     work(0, out);
 }
 
-/// Calls `work(index, band)` on every `band_len` elements of `out`, the calling thread and the rest of the rayon
-/// pool each taking the next band when free. The calling thread starts at once, so a call that takes tens of
-/// microseconds does not wait for the pool to wake.
+/// Whether the calling thread belongs to a rayon pool, whose size then bounds how far its work spreads. Always
+/// false without the `parallel` feature.
+#[must_use]
+pub fn on_pool_thread() -> bool {
+    #[cfg(feature = "parallel")]
+    return rayon::current_thread_index().is_some();
+    #[cfg(not(feature = "parallel"))]
+    false
+}
+
+/// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
+/// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
+/// the pool woke and finished, so it takes bands itself, starting at once, alongside one task per other thread.
 #[cfg(feature = "parallel")]
 fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    if on_pool_thread() {
+        use rayon::prelude::*;
+        out.par_chunks_mut(band_len)
+            .enumerate()
+            .for_each(|(band, rows)| work(band, rows));
+        return;
+    }
     let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
     let drain = || {
         // The lock is held only to take a band, never while `work` runs.
@@ -271,6 +288,25 @@ mod tests {
                 .enumerate()
                 .all(|(y, row)| row.iter().all(|v| *v == y))
         );
+    }
+
+    /// A thread of a pool splits the bands itself; the test above calls from outside one.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn fine_bands_visit_every_row_once_from_a_pool_thread() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("a pool of two threads");
+        pool.install(|| {
+            assert!(on_pool_thread());
+            fine_bands_visit_every_row_once(0, 37);
+        });
+    }
+
+    #[test]
+    fn a_test_thread_is_on_no_pool() {
+        assert!(!on_pool_thread());
     }
 
     #[test]

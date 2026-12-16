@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `rows::on_pool_thread`: whether the calling thread belongs to a rayon pool (OXI-170).
 - `rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 
 ## [0.2.1] - 2026-12-15
