@@ -103,16 +103,13 @@ fn true_span(n: usize, guess: f32, holds: impl Fn(usize) -> bool) -> Range<usize
     let first = n > 0 && holds(0);
     let near = (guess as usize).min(n);
     let (below, above) = (near.saturating_sub(2), near.saturating_add(2));
-    let mut low = if below < n && holds(below) == first {
-        below
-    } else {
-        0
-    };
-    let mut high = if above < n && holds(above) != first {
-        above
-    } else {
-        n
-    };
+    // Each end of the window is kept only where it is on the expected side of the change.
+    let mut low = Some(below)
+        .filter(|&x| x < n && holds(x) == first)
+        .unwrap_or(0);
+    let mut high = Some(above)
+        .filter(|&x| x < n && holds(x) != first)
+        .unwrap_or(n);
     while low < high {
         let middle = low + (high - low) / 2;
         if holds(middle) == first {
@@ -203,8 +200,17 @@ impl<const C: usize> Taps<C> {
     /// pictures take the vector kernel where there is one; it equals [`Taps::blend_portable`] on every byte.
     #[inline(always)]
     pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [u8]) {
+        // One line each: coverage counts a generic function by its best instantiation, not by their union.
+        (!self.blend_vector(source, out)).then(|| self.blend_portable(source, out));
+    }
+
+    /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
+    #[inline(always)]
+    fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
+        let colour =
+            cfg!(all(target_arch = "aarch64", target_feature = "neon")) && (C == 3 || C == 4);
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        if C == 3 || C == 4 {
+        colour.then(|| {
             let picture = simd::Picture::new(
                 source.pixels.as_flattened(),
                 source.width,
@@ -217,9 +223,8 @@ impl<const C: usize> Taps<C> {
                 fy: &self.fy,
             };
             simd::blend::<C>(picture, located, out);
-            return;
-        }
-        self.blend_portable(source, out);
+        });
+        colour
     }
 
     /// [`Taps::blend`] in plain Rust.

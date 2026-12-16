@@ -8,9 +8,9 @@
 use super::bilinear::CHUNK;
 use std::arch::aarch64::{
     uint8x8_t, uint8x16_t, uint16x4_t, uint16x8_t, vcombine_u8, vcombine_u16, vcreate_u8,
-    vdup_n_u16, vget_high_u16, vget_lane_u64, vget_low_u16, vmlal_u16, vmlaq_u16, vmlsl_u16,
-    vmovn_u64, vreinterpret_u64_u8, vreinterpretq_u64_u8, vrshrn_n_u16, vshll_n_u8, vshll_n_u16,
-    vshrn_n_u32, vshrq_n_u64, vsubl_u8,
+    vdup_n_u16, vdupq_n_s64, vget_high_u16, vget_lane_u64, vget_low_u16, vmlal_u16, vmlaq_u16,
+    vmlsl_u16, vmovn_u64, vreinterpret_u64_u8, vreinterpretq_u64_u8, vrshrn_n_u16, vshll_n_u8,
+    vshll_n_u16, vshlq_u64, vshrn_n_u32, vsubl_u8,
 };
 
 /// The source picture: interleaved bytes, `width` pixels per row, `down` bytes to the lower neighbour.
@@ -113,11 +113,8 @@ fn words(both: uint8x16_t) -> uint8x8_t {
 fn across<const C: usize>(first: u64, second: u64, fx: uint16x8_t) -> uint16x8_t {
     let both = vcombine_u8(vcreate_u8(first), vcreate_u8(second));
     let halves = vreinterpretq_u64_u8(both);
-    let shifted = if C == 3 {
-        vshrq_n_u64::<24>(halves)
-    } else {
-        vshrq_n_u64::<32>(halves)
-    };
+    // A shift by a constant in every instantiation, written without a branch on `C`.
+    let shifted = vshlq_u64(halves, vdupq_n_s64(-8 * C as i64));
     let left = words(both);
     let right = std::arch::aarch64::vreinterpret_u8_u32(vmovn_u64(shifted));
     vmlaq_u16(vshll_n_u8::<8>(left), vsubl_u8(right, left), fx)
@@ -156,11 +153,9 @@ fn pair<const C: usize>(first: Tap, second: Tap) -> u64 {
 /// at once where there is room (the next pixels overwrite the excess), otherwise as many as `out` holds.
 #[inline(always)]
 fn store<const C: usize>(out: &mut [u8], bytes: u64) {
-    let packed = if C == 3 {
-        (bytes & 0x00FF_FFFF) | ((bytes >> 8) & 0xFFFF_FF00_0000)
-    } else {
-        bytes
-    };
+    // The first `C` bytes of each half, side by side; all eight bytes for four channels.
+    let kept = u64::MAX >> (64 - 8 * C);
+    let packed = (bytes & kept) | (((bytes >> 32) & kept) << (8 * C));
     match out.first_chunk_mut::<8>() {
         Some(slot) => *slot = packed.to_le_bytes(),
         None => store_the_end(out, packed, 2 * C),
