@@ -7,22 +7,23 @@
 //! worker threads (`parallel`). Larger windows fall back to selecting the middle value of each window. Pixels
 //! outside the picture repeat the nearest edge pixel.
 
+use super::median5::band5;
 use crate::bands::{OutBuf, filled, for_each_band};
 use image::{ImageBuffer, Pixel};
 use wide::u8x16;
 
 /// Bytes a network step handles at once.
-const LANES: usize = 16;
+pub(super) const LANES: usize = 16;
 
 /// Output bytes from which the rows are split into bands.
 const PARALLEL_FROM: usize = 1 << 14;
 
-type Lane = u8x16;
+pub(super) type Lane = u8x16;
 
 /// `values[a] = min(values[a], values[b])` and `values[b] = max(..)` for every lane, with literal indices so
 /// the lanes stay in vector registers.
 #[inline(always)]
-fn exchange<const N: usize>(values: &mut [Lane; N], a: usize, b: usize) {
+pub(super) fn exchange<const N: usize>(values: &mut [Lane; N], a: usize, b: usize) {
     let (x, y) = (values[a], values[b]);
     values[a] = x.min(y);
     values[b] = x.max(y);
@@ -34,22 +35,10 @@ fn sort3(values: &mut [Lane; 3]) {
     column3!(values, exchange);
 }
 
-/// Sorts a column of five pixels, smallest first.
-#[inline(always)]
-fn sort5(values: &mut [Lane; 5]) {
-    column5!(values, exchange);
-}
-
 /// The median of a 3x3 window given as three ascending columns, `values[3 * column + rank]`.
 #[inline(always)]
 fn median_of_columns3(values: &mut [Lane; 9]) -> Lane {
     median9_of_columns!(values, exchange)
-}
-
-/// The median of a 5x5 window given as five ascending columns, `values[5 * column + rank]`.
-#[inline(always)]
-fn median_of_columns5(values: &mut [Lane; 25]) -> Lane {
-    median25_of_columns!(values, exchange)
 }
 
 /// `[f(0), f(1), ...]` written out: around vector loads the compiler does not unroll `array::from_fn`, and builds
@@ -59,6 +48,7 @@ macro_rules! listed {
         [$($f($i)),*]
     };
 }
+pub(super) use listed;
 
 /// The two vector steps of a window of side `SIDE`. A trait, so that both are inlined into the row loop.
 trait Window<const SIDE: usize> {
@@ -88,38 +78,18 @@ impl Window<3> for Three {
     }
 }
 
-/// The 5x5 window.
-struct Five;
-
-impl Window<5> for Five {
-    #[inline(always)]
-    fn columns(source: [&[u8]; 5], start: usize) -> [Lane; 5] {
-        let at = |k: usize| load(source[k], start);
-        let mut values = listed!(at; 0 1 2 3 4);
-        sort5(&mut values);
-        values
-    }
-
-    #[inline(always)]
-    fn median(lines: [&[u8]; 5], channels: usize) -> Lane {
-        let at = |i: usize| load(lines[i % 5], i / 5 * channels);
-        median_of_columns5(&mut listed!(at;
-            0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24))
-    }
-}
-
 /// The picture and the window of one call, in bytes.
 #[derive(Clone, Copy)]
-struct Rows<'a> {
+pub(super) struct Rows<'a> {
     data: &'a [u8],
-    row_len: usize,
+    pub(super) row_len: usize,
     height: usize,
     channels: usize,
 }
 
 impl<'a> Rows<'a> {
     /// Row `y + k - radius`, clamped to the picture.
-    fn window(self, y: usize, k: usize, radius: usize) -> &'a [u8] {
+    pub(super) fn window(self, y: usize, k: usize, radius: usize) -> &'a [u8] {
         let row = (y + k).saturating_sub(radius).min(self.height - 1);
         &self.data[row * self.row_len..][..self.row_len]
     }
@@ -127,12 +97,12 @@ impl<'a> Rows<'a> {
 
 /// Starts of the lane groups that cover `len >= LANES` bytes; the last one overlaps the one before it.
 #[inline(always)]
-fn groups(len: usize) -> impl Iterator<Item = usize> {
+pub(super) fn groups(len: usize) -> impl Iterator<Item = usize> {
     (0..len.div_ceil(LANES)).map(move |i| (i * LANES).min(len - LANES))
 }
 
 #[inline(always)]
-fn load(row: &[u8], at: usize) -> Lane {
+pub(super) fn load(row: &[u8], at: usize) -> Lane {
     let bytes: [u8; LANES] = *row[at..].first_chunk().expect("a whole lane group");
     u8x16::from(bytes)
 }
@@ -155,11 +125,17 @@ fn sort_columns<W: Window<SIDE>, const SIDE: usize>(
         }
     }
     for line in sorted {
-        let end = pad + rows.row_len;
-        for i in 0..pad {
-            line[pad - 1 - i] = line[pad - 1 - i + channels];
-            line[end + i] = line[end + i - channels];
-        }
+        repeat_edges(line, pad, rows.row_len, channels);
+    }
+}
+
+/// Fills the `pad` bytes on both sides of the `len` bytes of `line` with copies of its edge pixels.
+#[inline(always)]
+pub(super) fn repeat_edges(line: &mut [u8], pad: usize, len: usize, channels: usize) {
+    let end = pad + len;
+    for i in 0..pad {
+        line[pad - 1 - i] = line[pad - 1 - i + channels];
+        line[end + i] = line[end + i - channels];
     }
 }
 
@@ -193,10 +169,6 @@ fn band3<'a, const CN: usize>(rows: Rows<'_>, first: usize, band: OutBuf<'a>) ->
     filter_band::<Three, 3, CN>(rows, first, band)
 }
 
-fn band5<'a, const CN: usize>(rows: Rows<'_>, first: usize, band: OutBuf<'a>) -> &'a mut [u8] {
-    filter_band::<Five, 5, CN>(rows, first, band)
-}
-
 /// The band function for `radius` 1 or 2 and the 1 to 4 channels of an `image` pixel.
 fn band_for(radius: usize, channels: usize) -> Band {
     let bands: [Band; 4] = if radius == 1 {
@@ -210,8 +182,10 @@ fn band_for(radius: usize, channels: usize) -> Band {
 /// Median with the column networks, `radius` 1 or 2, for rows of at least [`LANES`] bytes.
 fn network_rows(rows: Rows<'_>, radius: usize) -> Vec<u8> {
     let band = band_for(radius, rows.channels);
+    // The 5x5 band works on pairs of rows, and counts in them.
+    let unit = rows.row_len * if radius == 1 { 1 } else { 2 };
     filled(rows.data.len(), |out| {
-        for_each_band(PARALLEL_FROM, out, rows.row_len, |first, part| {
+        for_each_band(PARALLEL_FROM, out, unit, |first, part| {
             band(rows, first, part)
         })
     })
@@ -430,7 +404,6 @@ mod tests {
     #[test]
     fn the_networks_select_the_median_of_sorted_columns() {
         selects_every_zero_one_median::<3, 9>(median_of_columns3);
-        selects_every_zero_one_median::<5, 25>(median_of_columns5);
     }
 
     /// Every column of zeros and ones, which proves a comparison network by the 0-1 principle.
@@ -448,7 +421,6 @@ mod tests {
     #[test]
     fn columns_are_sorted_ascending() {
         sorts_every_column(sort3);
-        sorts_every_column(sort5);
     }
 
     #[test]
