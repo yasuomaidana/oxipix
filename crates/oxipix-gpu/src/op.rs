@@ -1,10 +1,10 @@
 //! The operations a [`GpuChain`](super::GpuChain) can run, each with its CPU twin.
 
-use super::{GpuChannels, GpuError, cpu};
+use super::{GpuChannels, GpuError, GpuImage, cpu};
 
 /// What the chain needs from an operation, out of the public API so that [`GpuOp`] stays sealed.
 pub(crate) mod sealed {
-    use crate::GpuChannels;
+    use crate::{GpuChannels, GpuError, GpuImage};
 
     /// The compiled pipeline an operation dispatches.
     #[derive(Clone, Copy, Debug)]
@@ -26,10 +26,15 @@ pub(crate) mod sealed {
         LaplacianNormalized,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ConvertScale,
+        #[cfg_attr(
+            any(not(feature = "imgproc"), target_arch = "wasm32"),
+            allow(dead_code)
+        )]
+        AddWeighted,
     }
 
-    /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the
-    /// destination.
+    /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the second
+    /// picture of [`Kernel::second`] if there is one, then the destination.
     #[derive(Debug)]
     pub struct Step {
         pub kernel: KernelId,
@@ -56,6 +61,22 @@ pub(crate) mod sealed {
 
         /// The CPU twin on a tightly packed, non-empty picture of a supported layout.
         fn cpu(&self, pixels: &[u8], width: u32, height: u32, channels: GpuChannels) -> Vec<u8>;
+
+        /// A second picture the pass reads, of the context, size and layout of the first.
+        fn second(&self) -> Option<&GpuImage> {
+            None
+        }
+
+        /// [`Kernel::cpu`] for kernels whose twin can fail, as when it has to read [`Kernel::second`] back.
+        fn try_cpu(
+            &self,
+            pixels: &[u8],
+            width: u32,
+            height: u32,
+            channels: GpuChannels,
+        ) -> Result<Vec<u8>, GpuError> {
+            Ok(self.cpu(pixels, width, height, channels))
+        }
     }
 }
 
@@ -100,8 +121,32 @@ pub trait GpuOp: Kernel + Send + Sync {
                 len: pixels.len(),
             });
         }
-        Ok(self.cpu(pixels, width, height, channels))
+        check_second(self.second(), (width, height, channels))?;
+        self.try_cpu(pixels, width, height, channels)
     }
+}
+
+/// Fails unless the second picture of an operation, if it has one, has the shape of the first.
+pub(crate) fn check_second(
+    second: Option<&GpuImage>,
+    (width, height, channels): (u32, u32, GpuChannels),
+) -> Result<(), GpuError> {
+    let Some(second) = second else {
+        return Ok(());
+    };
+    if second.channels() != channels {
+        return Err(GpuError::UnsupportedChannels(second.channels()));
+    }
+    if (second.width(), second.height()) != (width, height) {
+        return Err(GpuError::InvalidInput {
+            width: second.width(),
+            height: second.height(),
+            len: second
+                .channels()
+                .buffer_len(second.width(), second.height()) as usize,
+        });
+    }
+    Ok(())
 }
 
 /// 3x3 convolution over RGB with clamp-to-edge borders; alpha is copied through. RGBA only.

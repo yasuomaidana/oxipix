@@ -10,11 +10,15 @@ All notable changes to this project are documented here. The format follows
 
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
   `imgproc::arith::convert_scale` byte for byte (OXI-159).
+- `oxipix_gpu::AddWeighted` (with `imgproc`, native targets): `alpha * x + beta * y + gamma` of a chain's picture and a
+  second resident one, equal to `imgproc::arith::add_weighted` byte for byte (OXI-163).
 
 ### Changed
 
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
+- `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,
+  0.25, 1.5), and with `parallel` splits large pictures among threads. The results are unchanged (OXI-163).
 
 ## [0.2.1] - 2026-12-15
 

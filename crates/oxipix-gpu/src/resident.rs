@@ -176,6 +176,17 @@ impl GpuImage {
         Ok(copy)
     }
 
+    /// The pixels of a non-empty image as tightly packed rows, blocking the thread.
+    #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+    pub(crate) fn bytes_blocking(&self) -> Result<Vec<u8>, GpuError> {
+        let len = self.channels.buffer_len(self.width, self.height);
+        let packed = self
+            .gpu
+            .read_blocking(self.gpu.encoder(), self.buffer(), len)?;
+        let row = self.width as usize * usize::from(self.channels.count());
+        Ok(unpack(packed, row, self.words_per_row() as usize * 4))
+    }
+
     /// `u32` words in one row of the buffer.
     #[must_use]
     pub fn words_per_row(&self) -> u32 {
