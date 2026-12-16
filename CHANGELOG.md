@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `MedianBlur3x3` and `MedianBlur5x5` chain operations (with `imgproc`): per-channel medians of resident grey or RGBA
+  pictures, byte-equal to `imgproc::median::median_blur` (OXI-158).
+
+### Changed
+
+- `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
+  neighbouring windows and runs rows on the worker threads (`parallel`); same output, several times faster (OXI-158).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
