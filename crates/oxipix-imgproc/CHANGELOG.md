@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Changed
+
+- `distance::euclidean` (OXI-160): the column pass sweeps whole rows and the row pass works on runs of non-zero
+  pixels; both use the threads with `parallel`. The values do not change.
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

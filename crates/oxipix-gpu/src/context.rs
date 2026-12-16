@@ -8,7 +8,8 @@ use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
-    CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+    CONVOLUTION_2D_WGSL, DISTANCE_COLUMNS_WGSL, DISTANCE_ROWS_WGSL, PERSPECTIVE_WARP_WGSL,
+    RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -53,6 +54,8 @@ pub struct GpuContext {
     warp: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
+    /// The column and row passes of the distance transform.
+    distance: [wgpu::ComputePipeline; 2],
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -110,6 +113,11 @@ impl GpuContext {
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
 
+        let distance = [
+            pipeline("oxipix distance columns", DISTANCE_COLUMNS_WGSL),
+            pipeline("oxipix distance rows", DISTANCE_ROWS_WGSL),
+        ];
+
         Ok(Self {
             gpu: Arc::new(Gpu::new(device, queue)),
             adapter_name,
@@ -117,6 +125,7 @@ impl GpuContext {
             warp,
             undistort,
             resize_exact,
+            distance,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
         })
@@ -215,6 +224,8 @@ impl GpuContext {
             KernelId::WarpPerspective => &self.warp,
             KernelId::Undistort => &self.undistort,
             KernelId::ResizeExact => &self.resize_exact,
+            KernelId::DistanceColumns => &self.distance[0],
+            KernelId::DistanceRows => &self.distance[1],
         };
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),
