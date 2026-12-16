@@ -9,8 +9,8 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
-    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL, WARP_AFFINE_WGSL,
-    WARP_HOMOGRAPHY_WGSL,
+    RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
+    WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -55,6 +55,7 @@ pub struct GpuContext {
     warp: wgpu::ComputePipeline,
     warp_affine: wgpu::ComputePipeline,
     warp_homography: wgpu::ComputePipeline,
+    remap: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
@@ -127,6 +128,7 @@ impl GpuContext {
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
         let warp_affine = pipeline("oxipix affine warp", WARP_AFFINE_WGSL);
         let warp_homography = pipeline("oxipix homography warp", WARP_HOMOGRAPHY_WGSL);
+        let remap = pipeline("oxipix remap", REMAP_WGSL);
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
         let convert_scale = pipeline("oxipix convert scale", CONVERT_SCALE_WGSL);
@@ -148,6 +150,7 @@ impl GpuContext {
             warp,
             warp_affine,
             warp_homography,
+            remap,
             undistort,
             resize_exact,
             convert_scale,
@@ -310,6 +313,7 @@ impl GpuContext {
             KernelId::WarpPerspective => &self.warp,
             KernelId::WarpAffine => &self.warp_affine,
             KernelId::WarpHomography => &self.warp_homography,
+            KernelId::Remap => &self.remap,
             KernelId::Undistort => &self.undistort,
             _ => &self.resize_exact,
         }

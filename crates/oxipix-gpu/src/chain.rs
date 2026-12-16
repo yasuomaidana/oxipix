@@ -69,7 +69,7 @@ impl GpuChain<'_> {
     /// - [`GpuError::ForeignImage`] when `input`, or the second picture of an operation, belongs to another context;
     /// - [`GpuError::UnsupportedChannels`] when an operation does not accept the layout it is given;
     /// - [`GpuError::InvalidInput`] when an operation would read or write an empty picture;
-    /// - [`GpuError::TooLarge`] when a result exceeds the device limits.
+    /// - [`GpuError::TooLarge`] when a result, or an operation's table, exceeds the device limits.
     pub fn run(&self, input: &GpuImage) -> Result<GpuImage, GpuError> {
         let mut images = self.submit(input, false)?;
         Ok(images.pop().expect("submit returns at least one image"))
@@ -142,6 +142,9 @@ impl GpuChain<'_> {
         gpu.check_size(len.max(op.scratch_len(width, height)))?;
         for pass in &passes {
             gpu.check_grid(pass.step.grid, len)?;
+            for table in &pass.step.tables {
+                gpu.check_size(table.len() as u64)?;
+            }
         }
         Ok(passes)
     }

@@ -12,7 +12,9 @@ meet it in every paired round.
 
 **Update (OXI-165):** `warp_affine` and the colour blend were rewritten, and the warps now run on bands of 8 rows,
 which resolved next step 2 (1080p and 4K all-thread cells of `warp_affine` went from about 1.4 to about 1.1 by
-lower quartile when only the band size changed). What is left is in [`../gaps/warp_affine.md`](../gaps/warp_affine.md).
+lower quartile when only the band size changed). OXI-170 then let
+callers outside the pool take bands and run on the Apple pool, and OXI-176 closed the rest (bands zeroed by the
+filling thread for every warp, spinning on the band lock and for the last helpers), so `warp_affine` has no gap left.
 
 ## Setup
 

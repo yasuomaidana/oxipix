@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `rows::for_each_fine_band`: the calling thread takes bands too, so calls of a few hundred microseconds do not
   wait for the rayon pool to wake (OXI-170).
+- `rows::for_each_fine_band`: a caller outside a rayon pool and its helpers spin for the next band, and the caller
+  spins briefly for the last helper instead of sleeping (OXI-176).
 
 ### Added
 

@@ -120,7 +120,9 @@ fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &m
         drain();
         // Sleeping on the scope and being woken costs more than the last helpers usually still need.
         let begin = std::time::Instant::now();
-        while left.load(std::sync::atomic::Ordering::Acquire) != 0 && begin.elapsed().as_micros() < 50 {
+        while left.load(std::sync::atomic::Ordering::Acquire) != 0
+            && begin.elapsed().as_micros() < 50
+        {
             std::hint::spin_loop();
         }
     });
