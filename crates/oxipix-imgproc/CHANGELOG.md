@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Changed
+
+- `quality::ssim` (OXI-171): one pass over the pictures that keeps eleven rows, threaded over bands of rows with
+  `parallel`. The pixels are centred on 128 and the window maths runs in `f32`, summed in `f64`. Values move by at
+  most about 1e-4 against 0.2.1, and are closer to the exact definition.
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
+
+### Changed
+
+- `imgproc::quality::ssim` is within `cv`'s time for the same formula, on one thread and on all (OXI-171). Its value
+  moves by at most about 1e-4, towards the exact definition.
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
