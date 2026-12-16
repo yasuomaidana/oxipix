@@ -19,6 +19,8 @@
 //! less than 1/16. The total stays under 0.6 of a level, so every channel is within one level of the same
 //! bilinear blend computed in `f32`.
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+use super::simd;
 use std::ops::Range;
 
 /// Fractional bits of a source column: 1/256 pixel.
@@ -68,18 +70,25 @@ impl<'a, const C: usize> Source<'a, C> {
 
     /// The columns of `0..n` whose position is inside the source, for positions whose two coordinates each
     /// only rise or only fall along the row (as `(u + du * x) * inverse` does, rounding included). Each of
-    /// the four borders then cuts the row once, so a binary search finds it without visiting the row.
+    /// the four borders then cuts the row once, so a search finds it without visiting the row; it starts
+    /// where a straight line through the two ends of the row crosses the border.
     pub(crate) fn inside_span(
         &self,
         n: usize,
         position: impl Fn(f32) -> (f32, f32),
     ) -> Range<usize> {
         let at = |x: usize| position(x as f32);
+        let last = n.saturating_sub(1);
+        let (start, end) = (at(0), at(last));
+        let columns = last as f32;
+        let across = columns / (end.0 - start.0);
+        let down = columns / (end.1 - start.1);
+        let (right, bottom) = self.limit;
         let borders = [
-            true_span(n, |x| at(x).0 >= 0.0),
-            true_span(n, |x| at(x).0 <= self.limit.0),
-            true_span(n, |x| at(x).1 >= 0.0),
-            true_span(n, |x| at(x).1 <= self.limit.1),
+            true_span(n, -start.0 * across, |x| at(x).0 >= 0.0),
+            true_span(n, (right - start.0) * across, |x| at(x).0 <= right),
+            true_span(n, -start.1 * down, |x| at(x).1 >= 0.0),
+            true_span(n, (bottom - start.1) * down, |x| at(x).1 <= bottom),
         ];
         let span = borders
             .into_iter()
@@ -88,10 +97,22 @@ impl<'a, const C: usize> Source<'a, C> {
     }
 }
 
-/// The indices of `0..n` for which `holds`, which changes value at most once over them.
-fn true_span(n: usize, holds: impl Fn(usize) -> bool) -> Range<usize> {
+/// The indices of `0..n` for which `holds`, which changes value at most once over them. The change is looked
+/// for next to `guess` first; a wrong guess (any value, NaN included) only costs a longer search.
+fn true_span(n: usize, guess: f32, holds: impl Fn(usize) -> bool) -> Range<usize> {
     let first = n > 0 && holds(0);
-    let (mut low, mut high) = (0, n);
+    let near = (guess as usize).min(n);
+    let (below, above) = (near.saturating_sub(2), near.saturating_add(2));
+    let mut low = if below < n && holds(below) == first {
+        below
+    } else {
+        0
+    };
+    let mut high = if above < n && holds(above) != first {
+        above
+    } else {
+        n
+    };
     while low < high {
         let middle = low + (high - low) / 2;
         if holds(middle) == first {
@@ -177,9 +198,32 @@ impl<const C: usize> Taps<C> {
         }
     }
 
-    /// Blends the located pixels into `out` (`C` bytes per pixel, as many pixels as were located).
+    /// Blends the located pixels into `out` (`C` bytes per pixel, as many pixels as were located). Colour
+    /// pictures take the vector kernel where there is one; it equals [`Taps::blend_portable`] on every byte.
     #[inline(always)]
     pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [u8]) {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if C == 3 || C == 4 {
+            let picture = simd::Picture::new(
+                source.pixels.as_flattened(),
+                source.width,
+                source.step.1 * C,
+            );
+            let located = simd::Located {
+                column: &self.column,
+                row: &self.row,
+                fx: &self.fx,
+                fy: &self.fy,
+            };
+            simd::blend::<C>(picture, located, out);
+            return;
+        }
+        self.blend_portable(source, out);
+    }
+
+    /// [`Taps::blend`] in plain Rust.
+    #[inline(always)]
+    fn blend_portable(&mut self, source: &Source<C>, out: &mut [u8]) {
         self.gather(source, out.len() / C);
         let [c00, c10, c01, c11] = &self.corners;
         let pixels = out.as_chunks_mut::<C>().0.iter_mut();
@@ -208,6 +252,25 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
+    #[test]
+    fn the_change_is_found_wherever_the_guess_points() {
+        for n in 0..12 {
+            for change in 0..=n {
+                for guess in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, -3.0]
+                    .into_iter()
+                    .chain((0..16).map(|g| g as f32))
+                {
+                    let rising = true_span(n, guess, |x| x >= change);
+                    let falling = true_span(n, guess, |x| x < change);
+                    assert_eq!(rising.len(), n - change, "n {n}, change {change}, {guess}");
+                    assert_eq!(falling.len(), change, "n {n}, change {change}, {guess}");
+                    assert!(rising.is_empty() || rising.end == n);
+                    assert!(falling.is_empty() || falling.start == 0);
+                }
+            }
+        }
+    }
+
     #[rstest]
     #[case::all(1.0, 0.0, 0..10)]
     #[case::starts_inside(1.0, 4.0, 0..6)]
@@ -227,5 +290,41 @@ mod tests {
         let span = source.inside_span(10, |x| (u + du * x, 1.0));
         assert_eq!(span.len(), want.len());
         assert!(want.is_empty() || span == want);
+    }
+
+    /// Every position of a `width` x `height` picture in eighths of a pixel, from one pixel outside on each
+    /// side, blended by both kernels.
+    fn both_blends<const C: usize>((width, height): (usize, usize)) {
+        let data: Vec<u8> = (0..width * height * C)
+            .map(|i| (i.wrapping_mul(167) >> 3) as u8 ^ i as u8)
+            .collect();
+        let source = Source::<C>::new(&data, (width, height));
+        let positions: Vec<(f32, f32)> = (0..(height + 2) * 8)
+            .flat_map(|v| (0..(width + 2) * 8).map(move |u| (u, v)))
+            .map(|(u, v)| (u as f32 / 8.0 - 1.0, v as f32 / 8.0 - 1.0))
+            .collect();
+        let mut taps = Taps::<C>::new();
+        for (k, chunk) in positions.chunks(CHUNK - 1).enumerate() {
+            // Every chunk length from 1 up, so that odd lengths and the very end of the output are covered.
+            for n in [chunk.len(), k % chunk.len() + 1] {
+                taps.locate(&source, n, |i, _| chunk[i]);
+                let (mut got, mut want) = (vec![1u8; n * C], vec![2u8; n * C]);
+                taps.blend(&source, &mut got);
+                taps.blend_portable(&source, &mut want);
+                assert_eq!(got, want, "{width}x{height}, chunk {k}, {n} pixels");
+            }
+        }
+    }
+
+    #[rstest]
+    #[case((1, 1))]
+    #[case((1, 7))]
+    #[case((7, 1))]
+    #[case((2, 2))]
+    #[case((3, 2))]
+    #[case((19, 11))]
+    fn the_vector_blend_equals_the_portable_one(#[case] size: (usize, usize)) {
+        both_blends::<3>(size);
+        both_blends::<4>(size);
     }
 }

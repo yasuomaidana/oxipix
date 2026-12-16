@@ -22,8 +22,9 @@ struct RowMap {
 /// Fills one destination row of `C`-channel pixels from its map. When `w` is constant along the row (affine maps
 /// have `w = 1`), the row takes one reciprocal rather than one per pixel; `w + 0 * x` is exactly `w`, so the
 /// positions are bit for bit those of the general case. Such a row also reads the source in one run of columns:
-/// the pixels before and after it are cleared without being located or blended.
-fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap) {
+/// the pixels before and after it are never located or blended, and are cleared unless `row` is `black`
+/// already.
+fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap, black: bool) {
     let (u, v, du, dv) = (map.u, map.v, map.du, map.dv);
     if map.dw == 0.0 {
         let inverse = map.w.recip();
@@ -31,8 +32,10 @@ fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap) {
         let span = source.inside_span(row.len() / C, position);
         let (before, rest) = row.split_at_mut(span.start * C);
         let (inside, after) = rest.split_at_mut(span.len() * C);
-        before.fill(0);
-        after.fill(0);
+        if !black {
+            before.fill(0);
+            after.fill(0);
+        }
         fill::<C>(source, inside, span.start, position);
     } else {
         let (w, dw) = (map.w, map.dw);
@@ -62,8 +65,8 @@ fn fill<const C: usize>(
 
 /// Where the pixels of each destination row read.
 enum Positions<'a> {
-    /// `RowMap` of each row.
-    Rows(&'a (dyn Fn(f32) -> RowMap + Sync)),
+    /// `RowMap` of each row, and whether the destination is black before the call (a new picture).
+    Rows(&'a (dyn Fn(f32) -> RowMap + Sync), bool),
     /// One source position per destination pixel, row by row.
     Map(&'a [(f32, f32)]),
 }
@@ -78,7 +81,9 @@ fn fill_band<const C: usize>(
     for (k, row) in band.chunks_exact_mut((width * C).max(1)).enumerate() {
         let y = first + k;
         match positions {
-            Positions::Rows(row_map) => fill_row::<C>(source, row, &row_map(y as f32)),
+            Positions::Rows(row_map, black) => {
+                fill_row::<C>(source, row, &row_map(y as f32), *black);
+            }
             Positions::Map(map) => remap_row::<C>(source, row, &map[y * width..][..width]),
         }
     }
@@ -172,7 +177,14 @@ pub fn warp_affine<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    warp_perspective(image, &projective(m), (ow, oh))
+    let mut out = ImageBuffer::new(ow, oh);
+    let matrix = projective(m);
+    sample_into(
+        image,
+        &mut out,
+        &Positions::Rows(&projective_rows(&matrix), true),
+    );
+    out
 }
 
 /// The affine map `m` as a 3x3 matrix with a constant `w = 1`, whose division leaves positions unchanged.
@@ -228,7 +240,7 @@ pub fn warp_perspective_into<P>(
 ) where
     P: Pixel<Subpixel = u8>,
 {
-    sample_into(image, out, &Positions::Rows(&projective_rows(m)));
+    sample_into(image, out, &Positions::Rows(&projective_rows(m), false));
 }
 
 /// Fills one destination row of `C`-channel pixels from `positions`, the source position of each of its pixels.
