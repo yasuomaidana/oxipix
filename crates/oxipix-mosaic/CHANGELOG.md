@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
+### Changed
+
+- No code change; the version moves with the rest of the workspace.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

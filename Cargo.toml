@@ -5,18 +5,18 @@ default-members = [".", "crates/*"]
 
 # Lockstep: every crate carries this version.
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yasuomaidana/oxipix"
 
 [workspace.dependencies]
-oxipix-core = { path = "crates/oxipix-core", version = "0.2.0" }
-oxipix-imgproc = { path = "crates/oxipix-imgproc", version = "0.2.0", default-features = false }
-oxipix-gpu = { path = "crates/oxipix-gpu", version = "0.2.0" }
-oxipix-mosaic = { path = "crates/oxipix-mosaic", version = "0.2.0", default-features = false }
-oxipix-vectorize = { path = "crates/oxipix-vectorize", version = "0.2.0" }
+oxipix-core = { path = "crates/oxipix-core", version = "0.2.1" }
+oxipix-imgproc = { path = "crates/oxipix-imgproc", version = "0.2.1", default-features = false }
+oxipix-gpu = { path = "crates/oxipix-gpu", version = "0.2.1" }
+oxipix-mosaic = { path = "crates/oxipix-mosaic", version = "0.2.1", default-features = false }
+oxipix-vectorize = { path = "crates/oxipix-vectorize", version = "0.2.1" }
 image = { version = "0.25", default-features = false }
 thiserror = "2.0.21"
 rayon = "1.10"

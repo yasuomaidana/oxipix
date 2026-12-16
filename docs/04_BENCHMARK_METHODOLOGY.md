@@ -50,8 +50,8 @@ Reading the table:
 
 The comparison decided in [ADR-0003](adr/0003-opencv-comparison-in-its-own-workspace.md) runs from a separate
 workspace, `comparisons/opencv` of [rust-cv-guide](https://github.com/yasuomaidana/rust-cv-guide), so libopencv and
-libclang never touch this repository. The tables in the README come from its `catalog/benchmarks.json` of 2026-12-05
-(Apple M3, OpenCV 5.1.0, oxipix `fdb620e`, whose files are identical to `95f1727`). The load average rose from 4 to 19
+libclang never touch this repository. The tables in the README come from its `catalog/benchmarks.json` of 2026-12-15
+(Apple M3, OpenCV 5.1.0, oxipix `3834b7c`). The load average was below 8 at the start and 5.4 at the end
 during the run, so they are **indicative**, not release-gate results. That catalog and its source pin were not yet
 committed to the rust-cv-guide repository when the tables were written.
 

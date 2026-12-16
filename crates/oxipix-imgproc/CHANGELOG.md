@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
+### Added
+
+- `imgproc::orb` (OXI-153, OXI-154): the ORB detector and descriptor, equal to `cv::ORB` of OpenCV 5.1.0 keypoint for
+  keypoint and byte for byte on macOS arm64 and Linux x86_64 and arm64, each against OpenCV built there. Within 1.05
+  times the time of `cv::ORB` at 256x256, 1080p and 4K on those platforms. `WTA_K` 3 and 4 are refused.
+- `ResizeCompat::Exact` (OXI-151): `cv::resize` with `INTER_LINEAR_EXACT` on 8-bit pictures of 1 to 4 channels,
+  byte-exact. `ResizeCompat` is not `#[non_exhaustive]`, so a `match` on it without a wildcard needs a new arm.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

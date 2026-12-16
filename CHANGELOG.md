@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
 ### Added
 
 - `oxipix_gpu::orb::detect_and_compute`: ORB on a resident grey picture, equal to the CPU (OXI-155).
