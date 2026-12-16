@@ -21,29 +21,40 @@ struct RowMap {
 
 /// Fills one destination row of `C`-channel pixels from its map. When `w` is constant along the row (affine maps
 /// have `w = 1`), the row takes one reciprocal rather than one per pixel; `w + 0 * x` is exactly `w`, so the
-/// positions are bit for bit those of the general case.
+/// positions are bit for bit those of the general case. Such a row also reads the source in one run of columns:
+/// the pixels before and after it are cleared without being located or blended.
 fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap) {
     let (u, v, du, dv) = (map.u, map.v, map.du, map.dv);
     if map.dw == 0.0 {
         let inverse = map.w.recip();
-        fill::<C>(source, row, |x| {
-            ((u + du * x) * inverse, (v + dv * x) * inverse)
-        });
+        let position = |x: f32| ((u + du * x) * inverse, (v + dv * x) * inverse);
+        let span = source.inside_span(row.len() / C, position);
+        let (before, rest) = row.split_at_mut(span.start * C);
+        let (inside, after) = rest.split_at_mut(span.len() * C);
+        before.fill(0);
+        after.fill(0);
+        fill::<C>(source, inside, span.start, position);
     } else {
         let (w, dw) = (map.w, map.dw);
-        fill::<C>(source, row, |x| {
+        fill::<C>(source, row, 0, |x| {
             let inverse = (w + dw * x).recip();
             ((u + du * x) * inverse, (v + dv * x) * inverse)
         });
     }
 }
 
-/// Fills `row`, `CHUNK` pixels at a time, pixel `x` sampled at `position(x)`.
+/// Fills `pixels`, the destination columns from `start` on, `CHUNK` at a time, column `x` sampled at
+/// `position(x)`.
 #[inline(always)]
-fn fill<const C: usize>(source: &Source<C>, row: &mut [u8], position: impl Fn(f32) -> (f32, f32)) {
+fn fill<const C: usize>(
+    source: &Source<C>,
+    pixels: &mut [u8],
+    start: usize,
+    position: impl Fn(f32) -> (f32, f32),
+) {
     let mut taps = Taps::<C>::new();
-    for (k, chunk) in row.chunks_mut(CHUNK * C).enumerate() {
-        let first = (k * CHUNK) as f32;
+    for (k, chunk) in pixels.chunks_mut(CHUNK * C).enumerate() {
+        let first = (start + k * CHUNK) as f32;
         taps.locate(source, chunk.len() / C, |_, lane| position(first + lane));
         taps.blend(source, chunk);
     }
@@ -386,6 +397,67 @@ mod tests {
                 pixel.0[0]
             );
         }
+    }
+
+    /// The warp of `image` by `m` computed with no knowledge of where the source lies: every destination pixel
+    /// gets its position and goes through the sampler.
+    fn warp_by_map<P>(
+        image: &ImageBuffer<P, Vec<u8>>,
+        m: &[f32; 6],
+        (ow, oh): (u32, u32),
+    ) -> ImageBuffer<P, Vec<u8>>
+    where
+        P: Pixel<Subpixel = u8>,
+    {
+        let map: Vec<(f32, f32)> = (0..oh)
+            .flat_map(|y| (0..ow).map(move |x| (x as f32, y as f32)))
+            .map(|(x, y)| (m[1] * y + m[2] + m[0] * x, m[4] * y + m[5] + m[3] * x))
+            .collect();
+        remap(image, &map, (ow, oh))
+    }
+
+    #[test]
+    fn affine_warps_equal_the_per_pixel_map_wherever_the_source_lies() {
+        let image = image::RgbImage::from_fn(97, 61, |x, y| {
+            Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let turn = |degrees: f32, scale: f32, dx: f32, dy: f32| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            [c * scale, -s * scale, dx, s * scale, c * scale, dy]
+        };
+        let mut maps = vec![
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 96.0, 0.0, -1.0, 60.0],
+            [0.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 5.5, 0.0, 0.0, 7.25],
+            [0.0, 0.0, -1.0, 0.0, 0.0, 7.0],
+            [1.0, 0.0, 500.0, 0.0, 1.0, 0.0],
+            [1e-9, 0.0, 96.0, 0.0, 1e9, 0.0],
+            [f32::INFINITY, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, f32::NAN, 0.0, 1.0, 0.0],
+        ];
+        for k in 0..72 {
+            let k = k as f32;
+            maps.push(turn(5.0 * k, 0.3 + 0.05 * k, 48.0 - k, 30.0 + 0.7 * k));
+            maps.push(turn(5.0 * k, 1.0 / 0.6, -20.3, 11.9));
+        }
+        for m in &maps {
+            for size in [(1, 1), (63, 5), (97, 61), (200, 130)] {
+                assert!(
+                    warp_affine(&image, m, size) == warp_by_map(&image, m, size),
+                    "map {m:?}, size {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_affine_warp_into_a_used_picture_clears_the_pixels_outside_the_source() {
+        let image = noise(20, 20, 4);
+        let m = [1.0, 0.0, -7.0, 0.0, 1.0, -3.0];
+        let mut out = GrayImage::from_pixel(40, 30, Luma([255]));
+        warp_affine_into(&image, &m, &mut out);
+        assert_eq!(out, warp_affine(&image, &m, (40, 30)));
     }
 
     #[test]

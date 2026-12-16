@@ -9,7 +9,8 @@
 //!    across the chunk with integer weights (vector code again).
 //!
 //! A position is inside the source when `0 <= u <= width - 1` and `0 <= v <= height - 1`, tested on the
-//! `f32` value; other destination pixels are written as zero (they blend four zero neighbours).
+//! `f32` value; other destination pixels are written as zero (they blend four zero neighbours). Rows of an
+//! affine warp skip those pixels altogether, see [`Source::inside_span`].
 //!
 //! Precision: the column fraction has [`X_BITS`] = 8 bits, so the horizontal blend runs in 16-bit lanes with
 //! 8-bit weights; the row fraction has [`Y_BITS`] = 12 bits, blended in 32-bit lanes. Rounding the position
@@ -17,6 +18,8 @@
 //! `255 / 512 + 255 / 8192`; dropping the low 16 bits of the vertical blend before the final rounding costs
 //! less than 1/16. The total stays under 0.6 of a level, so every channel is within one level of the same
 //! bilinear blend computed in `f32`.
+
+use std::ops::Range;
 
 /// Fractional bits of a source column: 1/256 pixel.
 const X_BITS: u32 = 8;
@@ -62,6 +65,42 @@ impl<'a, const C: usize> Source<'a, C> {
             step: (right, down * width),
         }
     }
+
+    /// The columns of `0..n` whose position is inside the source, for positions whose two coordinates each
+    /// only rise or only fall along the row (as `(u + du * x) * inverse` does, rounding included). Each of
+    /// the four borders then cuts the row once, so a binary search finds it without visiting the row.
+    pub(crate) fn inside_span(
+        &self,
+        n: usize,
+        position: impl Fn(f32) -> (f32, f32),
+    ) -> Range<usize> {
+        let at = |x: usize| position(x as f32);
+        let borders = [
+            true_span(n, |x| at(x).0 >= 0.0),
+            true_span(n, |x| at(x).0 <= self.limit.0),
+            true_span(n, |x| at(x).1 >= 0.0),
+            true_span(n, |x| at(x).1 <= self.limit.1),
+        ];
+        let span = borders
+            .into_iter()
+            .fold(0..n, |a, b| a.start.max(b.start)..a.end.min(b.end));
+        span.start.min(span.end)..span.end
+    }
+}
+
+/// The indices of `0..n` for which `holds`, which changes value at most once over them.
+fn true_span(n: usize, holds: impl Fn(usize) -> bool) -> Range<usize> {
+    let first = n > 0 && holds(0);
+    let (mut low, mut high) = (0, n);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if holds(middle) == first {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if first { 0..low } else { low..n }
 }
 
 /// Scratch space for one chunk of `C`-channel destination pixels.
@@ -161,5 +200,32 @@ impl<const C: usize> Taps<C> {
                 pixel[c] = ((value as u16 + 8) >> 4) as u8;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::all(1.0, 0.0, 0..10)]
+    #[case::starts_inside(1.0, 4.0, 0..6)]
+    #[case::enters(1.0, -3.0, 3..10)]
+    #[case::descending(-1.0, 6.0, 0..7)]
+    #[case::enters_descending(-1.0, 12.0, 3..10)]
+    #[case::beyond(1.0, 20.0, 10..10)]
+    #[case::before(1.0, -20.0, 10..10)]
+    #[case::not_a_number(f32::NAN, 0.0, 10..10)]
+    fn the_inside_span_holds_the_columns_whose_position_is_in_the_source(
+        #[case] du: f32,
+        #[case] u: f32,
+        #[case] want: std::ops::Range<usize>,
+    ) {
+        let pixels = [0u8; 10 * 3];
+        let source = Source::<1>::new(&pixels, (10, 3));
+        let span = source.inside_span(10, |x| (u + du * x, 1.0));
+        assert_eq!(span.len(), want.len());
+        assert!(want.is_empty() || span == want);
     }
 }
