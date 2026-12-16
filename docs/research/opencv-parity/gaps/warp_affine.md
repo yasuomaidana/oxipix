@@ -15,7 +15,7 @@ cores), OpenCV 5.1.0 (Homebrew). Medians of 7 interleaved rounds, milliseconds, 
 | 1920x1080 | 4.96 / 1.59 / 2.04 | 0.78 | 1.17 / 0.462 / 0.438 | 1.05 |
 | 3840x2160 | 20.75 / 6.75 / 8.59 | 0.79 | 4.75 / 1.83 / 1.97 | 0.93 |
 
-The RGBA cells of the adoption gate (256x256, 1080p, 4K, both modes) pass: r from 0.57 to 0.92.
+The RGBA cells of the adoption gate (256x256, 1080p, 4K, both modes) pass: r from 0.54 to 0.93.
 
 ## What each rung gave
 
