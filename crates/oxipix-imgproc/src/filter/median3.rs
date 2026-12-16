@@ -11,14 +11,14 @@ use crate::bands::OutBuf;
 
 /// The values of ranks 1 to 4 of the six in three ascending columns of two, `values[2 * column + rank]`.
 #[inline(always)]
-fn shared_middle(values: &mut [Lane; 6]) -> [Lane; 4] {
+pub(super) fn shared_middle(values: &mut [Lane; 6]) -> [Lane; 4] {
     median9_shared!(values, exchange)
 }
 
 /// The median of a 3x3 window from the ascending shared middle, `values[..4]`, and the three values of its own
 /// row, `values[4..]`.
 #[inline(always)]
-fn select_median(values: &mut [Lane; 7]) -> Lane {
+pub(super) fn select_median(values: &mut [Lane; 7]) -> Lane {
     median9_of_shared!(values, exchange)
 }
 
@@ -84,16 +84,4 @@ pub(super) fn band3<'a, const CN: usize>(
             .map(Lane::to_array)
         })
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::filter::median::tests::{gives_the_middle_ranks, selects_the_median};
-
-    #[test]
-    fn the_networks_select_the_median() {
-        gives_the_middle_ranks::<2, 6, 4>(shared_middle, 1);
-        selects_the_median::<4, 7>(select_median);
-    }
 }

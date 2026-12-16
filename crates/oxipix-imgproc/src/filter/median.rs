@@ -209,8 +209,9 @@ fn select_channels(data: &[u8], size: (usize, usize), channels: usize, radius: u
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
+    use crate::filter::{median3, median5};
     use crate::testing::noise as seeded;
     use image::{GrayImage, Luma, Rgb, RgbImage};
     use rstest::rstest;
@@ -236,6 +237,14 @@ pub(super) mod tests {
             window.sort_unstable();
             Luma([window[window.len() / 2]])
         })
+    }
+
+    #[test]
+    fn the_networks_select_the_median() {
+        gives_the_middle_ranks::<2, 6, 4>(median3::shared_middle, 1);
+        selects_the_median::<4, 7>(median3::select_median);
+        gives_the_middle_ranks::<4, 20, 6>(median5::shared_middle, 7);
+        selects_the_median::<6, 11>(median5::select_median);
     }
 
     #[rstest]
