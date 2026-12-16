@@ -47,6 +47,8 @@ pub use ops::InRangeHsv;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub use ops::add_weighted::AddWeighted;
 #[cfg(feature = "imgproc")]
+pub use ops::bilateral::Bilateral;
+#[cfg(feature = "imgproc")]
 pub use ops::canny::Canny;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub use ops::circles::hough_circles;
