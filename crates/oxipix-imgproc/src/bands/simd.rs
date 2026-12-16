@@ -129,37 +129,26 @@ pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> 
     out
 }
 
+/// Fills `out` in pieces of `piece_len` bytes on the rayon pool. With `helped`, the calling thread takes pieces
+/// too ([`crate::rows::for_each_chunk_helped`]) and `work` gets each piece's byte offset; otherwise it gets the
+/// number of pieces of `piece_len` before it.
 pub(super) fn run_rows<'a>(
     out: OutBuf<'a>,
     threshold: usize,
-    row_len: usize,
+    piece_len: usize,
+    helped: bool,
     work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
 ) -> &'a mut [u8] {
     let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
         check_slice(band, |buf| work(first, buf));
     };
     // The same threshold in tests and in production; tests force it through `with_min_elements`.
-    crate::rows::for_each_band_from(threshold, &mut *out.0, row_len, adapter);
-    // SAFETY: `for_each_band_from` executed `adapter` across all rows and verified every band's slice.
-    unsafe { out.assume_init() }
-}
-
-/// [`run_rows`] through [`crate::rows::for_each_chunk_helped`], whose caller takes chunks itself.
-#[cfg(any(
-    test,
-    not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))
-))]
-pub(super) fn run_helped<'a>(
-    out: OutBuf<'a>,
-    threshold: usize,
-    chunk_len: usize,
-    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
-) -> &'a mut [u8] {
-    let adapter = |offset: usize, chunk: &mut [MaybeUninit<u8>]| {
-        check_slice(chunk, |buf| work(offset, buf));
-    };
-    crate::rows::for_each_chunk_helped(threshold, &mut *out.0, chunk_len, adapter);
-    // SAFETY: `for_each_chunk_helped` executed `adapter` on every chunk and verified each one.
+    if helped {
+        crate::rows::for_each_chunk_helped(threshold, &mut *out.0, piece_len, adapter);
+    } else {
+        crate::rows::for_each_band_from(threshold, &mut *out.0, piece_len, adapter);
+    }
+    // SAFETY: both splitters executed `adapter` on every byte of `out`, and every piece was verified.
     unsafe { out.assume_init() }
 }
 

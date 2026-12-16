@@ -51,7 +51,8 @@ where
     }
     let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), pool_threads());
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
-    simd::run_rows(out, threshold, row_len * per_band, &|first, band| {
+    let piece = row_len * per_band;
+    simd::run_rows(out, threshold, piece, false, &|first, band| {
         work(first * per_band, band)
     })
 }
@@ -85,10 +86,11 @@ where
     {
         let rows = out.len() / row_len.max(1);
         let per_band = rows_per_short_band(out.len(), rows, pool_threads());
-        simd::run_helped(
+        simd::run_rows(
             out,
             effective(threshold),
             row_len * per_band,
+            true,
             &|offset, band| work(offset / row_len.max(1), band),
         )
     }

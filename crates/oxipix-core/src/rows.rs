@@ -282,12 +282,14 @@ mod tests {
         assert_eq!(out, (1..=len).collect::<Vec<_>>());
     }
 
+    // Without `parallel` there is one chunk, at offset 0.
+    #[cfg(feature = "parallel")]
     #[test]
     #[should_panic(expected = "chunk failed")]
     fn a_panic_in_a_helped_chunk_reaches_the_caller() {
         let mut out = vec![0u8; 64];
         for_each_chunk_helped(0, &mut out, 8, |offset, _| {
-            assert!(offset != 32, "chunk failed")
+            assert!(offset != 32, "chunk failed");
         });
     }
 
