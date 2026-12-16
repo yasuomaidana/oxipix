@@ -76,6 +76,15 @@ impl<'a, const C: usize> Source<'a, C> {
             .all(|&(u, v)| (u >= 1.0) & (v >= 1.0) & (u <= right) & (v <= bottom))
     }
 
+    /// Whether any of `positions` is inside the picture.
+    pub(crate) fn reads_any(&self, positions: &[(f32, f32)]) -> bool {
+        let (right, bottom) = self.limit;
+        // `&` and `|` without short cuts, so that the loop runs on vectors.
+        positions.iter().fold(false, |any, &(u, v)| {
+            any | ((u >= 0.0) & (v >= 0.0) & (u <= right) & (v <= bottom))
+        })
+    }
+
     /// The columns of `0..n` whose position is inside the source, for positions whose two coordinates each
     /// only rise or only fall along the row (as `(u + du * x) * inverse` does, rounding included). Each of
     /// the four borders then cuts the row once, so a search finds it without visiting the row; it starts
