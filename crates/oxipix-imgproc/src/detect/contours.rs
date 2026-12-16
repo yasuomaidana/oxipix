@@ -6,19 +6,12 @@
 //! therefore gives one outer contour, and a ring gives an outer contour with a hole contour as its child.
 //! Every non-zero pixel of the input is foreground.
 
-use image::GrayImage;
+mod polygon;
+mod trace;
 
-/// Neighbour directions `(dx, dy)`, clockwise on screen (y grows downwards): E, SE, S, SW, W, NW, N, NE.
-const DIRS: [(isize, isize); 8] = [
-    (1, 0),
-    (1, 1),
-    (0, 1),
-    (-1, 1),
-    (-1, 0),
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-];
+use image::GrayImage;
+pub use polygon::approx_poly_dp;
+use trace::{Found, Label, Labels};
 
 /// Which borders [`find_contours`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,67 +31,6 @@ pub struct Contour {
     pub is_hole: bool,
     /// Index in the returned `Vec` of the border that encloses this one, or `None` at the top level.
     pub parent: Option<usize>,
-}
-
-/// Length of the run of `value` at the start of `s`, checked a block of 16 at a time so it vectorises.
-fn run_of(s: &[i32], value: i32) -> usize {
-    let mut at = 0;
-    for block in s.as_chunks::<16>().0 {
-        if block.iter().fold(0, |any, &c| any | (c ^ value)) != 0 {
-            break;
-        }
-        at += 16;
-    }
-    at + s[at..].iter().take_while(|&&c| c == value).count()
-}
-
-/// Follows the border that starts at `start` (picture position `xy`), marks its pixels in `f` with `nbd` and
-/// appends their positions to `path`. `from` is the direction of the background pixel the border was found next
-/// to. The position is stepped along with the index, so no division is needed per border pixel.
-fn follow(
-    f: &mut [i32],
-    offsets: &[isize; 8],
-    (start, mut xy): (usize, (i32, i32)),
-    from: usize,
-    nbd: i32,
-    path: &mut Vec<(i32, i32)>,
-) {
-    let at = |i: usize, d: usize| i.wrapping_add_signed(offsets[d]);
-    let Some(first) = (0..8)
-        .map(|k| (from + k) & 7)
-        .find(|&d| f[at(start, d)] != 0)
-    else {
-        f[start] = -nbd;
-        path.push(xy);
-        return;
-    };
-    let second = at(start, first);
-    let (mut cur, mut to_prev) = (start, first);
-    loop {
-        // Look around `cur` counter-clockwise, beginning after the pixel we came from; that pixel is always
-        // foreground, so the search ends.
-        let mut d = (to_prev + 7) & 7;
-        let mut east_is_background = false;
-        let next = loop {
-            let n = at(cur, d);
-            if f[n] != 0 {
-                break n;
-            }
-            east_is_background |= d == 0;
-            d = (d + 7) & 7;
-        };
-        if east_is_background {
-            f[cur] = -nbd;
-        } else if f[cur] == 1 {
-            f[cur] = nbd;
-        }
-        path.push(xy);
-        if next == start && cur == second {
-            return;
-        }
-        xy = (xy.0 + DIRS[d].0 as i32, xy.1 + DIRS[d].1 as i32);
-        (cur, to_prev) = (next, (d + 4) & 7);
-    }
 }
 
 /// Finds the borders of the non-zero pixels of `image`.
@@ -123,117 +55,30 @@ fn follow(
 /// ```
 #[must_use]
 pub fn find_contours(image: &GrayImage, retrieval: Retrieval) -> Vec<Contour> {
-    let mut scan = Scan::new(image, retrieval);
-    for y in 1..=scan.h {
-        scan.row(y);
+    let mut found = Found::new(retrieval);
+    let rows = 1..image.height() as usize + 1;
+    // 16-bit labels halve the label image; a picture with too many borders for them carries on in 32 bits.
+    let mut narrow = Labels::<i16>::new(image);
+    if let Some(full) = scan(&mut found, &mut narrow, rows.clone()) {
+        scan(&mut found, &mut narrow.widen(), full..rows.end);
     }
-    scan.found
+    found.contours
 }
 
-/// State of the Suzuki-Abe raster scan: the padded label image and the borders met so far.
-struct Scan {
-    f: Vec<i32>,
-    w: usize,
-    h: usize,
-    stride: usize,
-    offsets: [isize; 8],
-    retrieval: Retrieval,
-    /// `(is_hole, parent)` per border id. Border 1 is the picture frame, a hole with no parent; border ids from
-    /// 2 are the contours in order.
-    borders: Vec<(bool, usize)>,
-    found: Vec<Contour>,
-    path: Vec<(i32, i32)>,
-}
-
-impl Scan {
-    fn new(image: &GrayImage, retrieval: Retrieval) -> Self {
-        let (w, h) = (image.width() as usize, image.height() as usize);
-        let stride = w + 2;
-        let mut f = vec![0i32; stride * (h + 2)];
-        if w > 0 {
-            for (row, src) in image.as_raw().chunks_exact(w).enumerate() {
-                let dst = &mut f[(row + 1) * stride + 1..][..w];
-                dst.iter_mut()
-                    .zip(src)
-                    .for_each(|(d, s)| *d = i32::from(*s != 0));
-            }
+/// Scans `rows` of `labels`, stopping before the first row whose borders might not fit `L` and returning it.
+fn scan<L: Label>(
+    found: &mut Found,
+    labels: &mut Labels<L>,
+    mut rows: std::ops::Range<usize>,
+) -> Option<usize> {
+    let stride = labels.stride();
+    rows.find(|&y| {
+        let fits = found.fits::<L>(stride);
+        if fits {
+            found.row(labels, y);
         }
-        Self {
-            f,
-            w,
-            h,
-            stride,
-            offsets: DIRS.map(|(dx, dy)| dy * stride as isize + dx),
-            retrieval,
-            borders: vec![(false, 0), (true, 0)],
-            found: Vec::new(),
-            path: Vec::new(),
-        }
-    }
-
-    /// Scans row `y` (1-based in the padded image), tracing every border that starts on it.
-    fn row(&mut self, y: usize) {
-        let row_end = y * self.stride + self.w;
-        let mut lnbd = 1usize;
-        let mut x = 1;
-        while x <= self.w {
-            let i = y * self.stride + x;
-            let v = self.f[i];
-            if v == 0 {
-                // Jump over the run of background to the next foreground pixel of the row.
-                x += run_of(&self.f[i..=row_end], 0);
-                continue;
-            }
-            if let Some((is_hole, from)) = self.border_start(i, v) {
-                if is_hole && v > 1 {
-                    lnbd = v as usize;
-                }
-                self.trace(lnbd, (i, (x as i32 - 1, y as i32 - 1)), is_hole, from);
-            }
-            x += 1;
-            if self.f[i] != 1 {
-                lnbd = self.f[i].unsigned_abs() as usize;
-            } else {
-                // Inside a run of unvisited foreground only the last pixel can start a border (a hole).
-                x += run_of(&self.f[i + 1..=row_end], 1).saturating_sub(1);
-            }
-        }
-    }
-
-    /// Whether the foreground pixel `i` (label `v`) starts an outer border or a hole, with the direction the
-    /// trace begins from.
-    #[inline(always)]
-    fn border_start(&self, i: usize, v: i32) -> Option<(bool, usize)> {
-        if v == 1 && self.f[i - 1] == 0 {
-            Some((false, 4))
-        } else if v >= 1 && self.f[i + 1] == 0 {
-            Some((true, 0))
-        } else {
-            None
-        }
-    }
-
-    /// Follows the new border starting `at`, records its parent from `lnbd`, and keeps it if `retrieval` asks.
-    fn trace(&mut self, lnbd: usize, at: (usize, (i32, i32)), is_hole: bool, from: usize) {
-        let (lnbd_hole, lnbd_parent) = self.borders[lnbd];
-        let parent = if lnbd_hole == is_hole {
-            lnbd_parent
-        } else {
-            lnbd
-        };
-        self.borders.push((is_hole, parent));
-        self.path.clear();
-        let nbd = self.borders.len() as i32 - 1;
-        follow(&mut self.f, &self.offsets, at, from, nbd, &mut self.path);
-        let tree = self.retrieval == Retrieval::Tree;
-        if tree || (!is_hole && parent == 1) {
-            self.found.push(Contour {
-                points: self.path.clone(),
-                is_hole,
-                parent: (tree && parent > 1).then(|| parent - 2),
-            });
-        }
-    }
+        !fits
+    })
 }
 
 /// Area enclosed by the polygon through `points` (shoelace formula, like `contourArea`). Points are pixel
@@ -261,95 +106,13 @@ pub fn bounding_rect(points: &[(i32, i32)]) -> Option<(i32, i32, i32, i32)> {
     )
 }
 
-/// The point of the chain `a..b` (indices modulo the length, `a` and `b` excluded) farthest from the line through
-/// `points[a]` and `points[b]`, with its distance. The line's length is divided out once, not per point.
-fn farthest(points: &[(i32, i32)], (a, b): (usize, usize)) -> (usize, f64) {
-    let n = points.len();
-    let (pa, pb) = (points[a], points[b]);
-    let (dx, dy) = (i64::from(pb.0 - pa.0), i64::from(pb.1 - pa.1));
-    let len = ((dx * dx + dy * dy) as f64).sqrt();
-    let scale = if len == 0.0 { 1.0 } else { 1.0 / len };
-    let mut best = (a, -1.0);
-    let mut i = a + 1;
-    while i % n != b {
-        let at = i % n;
-        let (px, py) = (
-            i64::from(points[at].0 - pa.0),
-            i64::from(points[at].1 - pa.1),
-        );
-        let distance = if len == 0.0 {
-            ((px * px + py * py) as f64).sqrt()
-        } else {
-            (dx * py - dy * px).abs() as f64 * scale
-        };
-        if distance > best.1 {
-            best = (at, distance);
-        }
-        i += 1;
-    }
-    best
-}
-
-/// Marks in `keep` the points of the chain `first..=last` (indices modulo the length) that Ramer-Douglas-Peucker
-/// keeps, with an explicit stack instead of recursion.
-fn simplify_chain(
-    points: &[(i32, i32)],
-    keep: &mut [bool],
-    (first, last): (usize, usize),
-    epsilon: f64,
-) {
-    let mut stack = vec![(first, last)];
-    while let Some((a, b)) = stack.pop() {
-        let (at, distance) = farthest(points, (a, b));
-        if distance > epsilon {
-            keep[at] = true;
-            stack.push((a, at));
-            stack.push((at, b));
-        }
-    }
-}
-
-/// Simplifies a polygon so that no dropped point is farther than `epsilon` from the result (Douglas-Peucker, as
-/// `approxPolyDP`). A `closed` contour is split at the point farthest from its first point.
-///
-/// ```
-/// use oxipix_imgproc::contours::approx_poly_dp;
-///
-/// let line = [(0, 0), (5, 0), (10, 0), (10, 10)];
-/// assert_eq!(approx_poly_dp(&line, 1.0, false), vec![(0, 0), (10, 0), (10, 10)]);
-/// ```
-#[must_use]
-pub fn approx_poly_dp(points: &[(i32, i32)], epsilon: f64, closed: bool) -> Vec<(i32, i32)> {
-    let n = points.len();
-    if n < 3 {
-        return points.to_vec();
-    }
-    let mut keep = vec![false; n];
-    if closed {
-        let split = farthest(points, (0, 0)).0;
-        keep[0] = true;
-        keep[split] = true;
-        simplify_chain(points, &mut keep, (0, split), epsilon);
-        simplify_chain(points, &mut keep, (split, 0), epsilon);
-    } else {
-        keep[0] = true;
-        keep[n - 1] = true;
-        simplify_chain(points, &mut keep, (0, n - 1), epsilon);
-    }
-    points
-        .iter()
-        .zip(keep)
-        .filter(|(_, k)| *k)
-        .map(|(p, _)| *p)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::noise;
     use image::Luma;
     use imageproc::contours::find_contours as reference;
+    use rstest::rstest;
 
     fn filled(img: &mut GrayImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) {
         for y in y0..y1 {
@@ -520,5 +283,85 @@ mod tests {
         let c = &find_contours(&img, Retrieval::External)[0];
         let poly = approx_poly_dp(&c.points, 2.0, true);
         assert!(poly.len() < c.points.len() / 3 && poly.len() >= 8);
+    }
+
+    /// Textbook recursive Douglas-Peucker on the chain `a..=b` of `closed_path`, in floating point.
+    fn reference_chain(
+        path: &[(i32, i32)],
+        (a, b): (usize, usize),
+        epsilon: f64,
+        keep: &mut [bool],
+    ) {
+        let (pa, pb) = (path[a], path[b]);
+        let (dx, dy) = (
+            f64::from(pb.0) - f64::from(pa.0),
+            f64::from(pb.1) - f64::from(pa.1),
+        );
+        let distance = |p: (i32, i32)| {
+            let (px, py) = (
+                f64::from(p.0) - f64::from(pa.0),
+                f64::from(p.1) - f64::from(pa.1),
+            );
+            if dx == 0.0 && dy == 0.0 {
+                px.hypot(py)
+            } else {
+                (dx * py - dy * px).abs() / dx.hypot(dy)
+            }
+        };
+        let far = (a + 1..b).fold((a, -1.0), |best, i| {
+            let d = distance(path[i]);
+            if d > best.1 { (i, d) } else { best }
+        });
+        if far.1 > epsilon {
+            keep[far.0] = true;
+            reference_chain(path, (a, far.0), epsilon, keep);
+            reference_chain(path, (far.0, b), epsilon, keep);
+        }
+    }
+
+    /// The open-chain answer of the reference.
+    fn reference_open(path: &[(i32, i32)], epsilon: f64) -> Vec<(i32, i32)> {
+        let mut keep = vec![false; path.len()];
+        keep[0] = true;
+        keep[path.len() - 1] = true;
+        reference_chain(path, (0, path.len() - 1), epsilon, &mut keep);
+        path.iter()
+            .zip(keep)
+            .filter_map(|(&p, k)| k.then_some(p))
+            .collect()
+    }
+
+    /// Small, negative and large coordinates take the 32-bit or the 64-bit distance path; both must agree with
+    /// the reference, also where a chain starts and ends on the same point.
+    #[rstest]
+    #[case::small(0, 40)]
+    #[case::negative(-25, 40)]
+    #[case::large(1_000_000, 40)]
+    #[case::repeated_points(0, 3)]
+    fn simplification_matches_the_reference(#[case] offset: i32, #[case] span: u32) {
+        for seed in 0..20 {
+            let samples = noise(60, 1, seed);
+            let path: Vec<(i32, i32)> = samples
+                .as_raw()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| {
+                    let at = |v: u8| offset + (u32::from(v) % span) as i32;
+                    (at(c[0]), at(c[1]))
+                })
+                .collect();
+            // The same path ending where it started, so the outermost chord has no length.
+            let looped: Vec<_> = path.iter().chain(&path[..1]).copied().collect();
+            for epsilon in [0.0, 1.5, 6.0] {
+                for chain in [&path, &looped] {
+                    assert_eq!(
+                        approx_poly_dp(chain, epsilon, false),
+                        reference_open(chain, epsilon),
+                        "seed {seed} epsilon {epsilon}"
+                    );
+                }
+            }
+        }
     }
 }
