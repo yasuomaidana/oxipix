@@ -148,12 +148,13 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 > aarch64) against OpenCV 5.1.0 (Homebrew build with the KleidiCV 26.09 and carotene HALs, TBB). The load average was
 > 4 at the start of the run and 19 at the end. Nothing here is measured on x86_64.
 
-**Short version: OpenCV is still faster on most of what was measured.** Of 26 rows with comparable timings (the
-ORB row is excluded, `find_contours` was not measured), oxipix is within 1.05x of OpenCV or faster on **7 on one
-thread** and **6 on all threads**; it is slower on 19 and 20. In the size sweep it is within 1.05x or faster in 5 of 24
-cells on one thread and 2 of 24 on all threads. Some of these rows are `not checked`. The largest gaps are the median
-filter (7x to 14x on one or all threads, 27x on the small photograph), the distance transform
-(4x), bilateral filtering, erosion, `pyrDown` and, on all threads, the unthreaded `convert_scale` (5.3x).
+**Short version: OpenCV is still faster on most of what was measured.** Of 26 rows with comparable timings (the ORB row
+is excluded, `find_contours` was not measured), oxipix is within 1.05x of OpenCV or faster on **8 on one thread** and
+**7 on all threads**; it is slower on 18 and 19. In the size sweep it is within 1.05x or faster in 7 of 24 cells on one
+thread and 4 of 24 on all threads (one `pyrDown` cell of each was not re-timed and is not counted). Some of these rows
+are `not checked`. The largest gaps are the median filter (7x to 14x on one or all threads, 27x on the small
+photograph), the distance transform (4x), bilateral filtering, erosion, `pyrDown` and, on all threads, the unthreaded
+`convert_scale` (5.3x).
 
 Times are median wall-clock milliseconds, without image decoding. `ratio` is oxipix time divided by OpenCV time:
 below 1 oxipix is faster, above 1 it is slower. **One thread** is oxipix in a one-thread rayon pool against
@@ -162,42 +163,47 @@ default rayon pool against OpenCV's default 8 threads; there OpenCV reuses its o
 Kernels without a threaded path, and outputs under 262,144 elements, run on one thread in both columns. The measured
 oxipix source is commit `fdb620e`, whose files are identical to `95f1727` on `main`.
 
-**Output check** compares only the output size and mean value (within 2 grey levels or 5 %), or the element count
-(within 25 %; 35 % for matches). `match` is therefore not pixel-for-pixel parity. `not checked` means the harness has
-no fingerprint for that result (a float map, a list, a number, or an `Option` wrapper), so equal work is not confirmed.
+**Output fingerprint** is not a speed verdict. It compares only the output size and mean value (within 2 grey levels or
+5 %), or the element count (within 25 %; 35 % for matches). `match` is therefore not pixel-for-pixel parity. `not
+checked` means the harness has no fingerprint for that result (a float map, a list, a number, or an `Option` wrapper),
+so equal work is not confirmed.
+
+**Speed (5 %)** is derived from the two ratios of a row alone: `faster` if both are below 1.0, otherwise `parity` if both
+are at most 1.05, otherwise `slower:` followed by the ratios above 1.05 (`1T` is one thread, `all` is all threads). `-`
+means not measured.
 
 ### Tutorial-sized inputs (ms)
 
-| Operation (oxipix / OpenCV) | Input | 1 thread: oxipix | OpenCV | ratio | All threads: oxipix | OpenCV | ratio | Output check |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| `arith::add_weighted` / `addWeighted` | 320x240 RGB | 0.064 | 0.038 | 1.68 | 0.065 | 0.018 | 3.61 | not checked (a) |
-| `arith::convert_scale` / `convertTo` | 600x400 RGB | 0.137 | 0.064 | 2.14 | 0.137 | 0.026 | 5.27 | match |
-| `quality::psnr` / PSNR | 868x600 grey | 0.022 | 0.146 | 0.15 | 0.022 | 0.089 | 0.25 | not checked (a, b) |
-| `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.763 | 3.097 | 1.86 | 5.557 | 3.038 | 1.83 | not checked (a, b) |
-| `features::fast` / `FAST` | 868x600 grey | - | - | <= 1.03 | - | - | <= 1.03 | match (c); indicative, measured under load, not yet on an idle machine (OXI-132) |
-| `orb::orb_detect_and_compute` / `ORB` | 868x600 grey | 3.835 | 5.690 | 0.67 | 3.498 | 6.132 | 0.57 | match (d); indicative, measured at a load of 28 |
-| FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 7.433 | 2.369 | 3.14 | 7.189 | 2.308 | 3.11 | match (e) |
-| `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.884 | 0.586 | 1.51 | 0.277 | 0.152 | 1.82 | match |
-| `otsu_level` + `threshold_binary` / `THRESH_OTSU` | 384x303 grey | 0.036 | 0.030 | 1.20 | 0.037 | 0.032 | 1.16 | match |
-| `threshold::in_range_hsv` / `cvtColor` + `inRange` | 320x240 RGB | 0.260 | 0.124 | 2.10 | 0.261 | 0.124 | 2.10 | match |
-| `equalize::equalize_hist` / `equalizeHist` | 868x600 grey | 0.319 | 0.254 | 1.26 | 0.320 | 0.567 | 0.56 | match |
-| `morph::erode` 5x5 / `erode` | 384x303 grey | 0.038 | 0.010 | 3.80 | 0.038 | 0.010 | 3.80 | match |
-| `morph::top_hat` 7x7 / `morphologyEx` | 384x303 grey | 0.070 | 0.028 | 2.50 | 0.070 | 0.028 | 2.50 | match |
-| `distance::euclidean` / `distanceTransform` | 384x303 mask | 0.995 | 0.249 | 4.00 | 0.980 | 0.250 | 3.92 | not checked (a, f) |
-| `contours::find_contours` / `findContours` | 560x420 mask | not measured | 0.158 | - | not measured | 0.132 | - | - |
-| `blur::box_blur` 5x5 / `blur` | 451x300 RGB | 0.229 | 0.239 | 0.96 | 0.108 | 0.239 | 0.45 | match |
-| `blur::gaussian_blur` 1.1 / `GaussianBlur` | 451x300 RGB | 0.271 | 0.198 | 1.37 | 0.128 | 0.081 | 1.58 | match (g) |
-| `median::median_blur` 5x5 / `medianBlur` | 451x300 RGB | 3.221 | 0.435 | 7.40 | 3.228 | 0.118 | 27.36 | match |
-| `bilateral::bilateral_filter` d=5 / `bilateralFilter` | 451x300 RGB | 3.416 | 0.806 | 4.24 | 0.854 | 0.437 | 1.95 | match (h) |
-| `filter2d::filter2d` 5x5 / `filter2D` | 451x300 RGB | 0.862 | 0.662 | 1.30 | 0.444 | 0.662 | 0.67 | match |
-| Gaussian + `gradient::laplacian` / `Laplacian` | 868x600 grey | 0.896 | 0.746 | 1.20 | 0.650 | 0.514 | 1.26 | match (i) |
-| `gradient::sobel_x` + `scale_abs` / `Sobel` | 868x600 grey | 0.098 | 0.144 | 0.68 | 0.102 | 0.148 | 0.69 | match |
-| `canny::canny` / `GaussianBlur` + `Canny` | 868x600 grey | 1.752 | 2.214 | 0.79 | 1.631 | 0.754 | 2.16 | match |
-| Canny + `hough::hough_lines` / `HoughLines` | 868x600 grey | 5.944 | 6.727 | 0.88 | 5.846 | 2.368 | 2.47 | match |
-| `hough::hough_circles` / `HoughCircles` | 384x303 grey | 0.899 | 3.944 | 0.23 | 0.899 | 1.405 | 0.64 | not checked (a, j) |
-| `pyramid::pyr_down` x3 / `pyrDown` | 451x300 RGB | 0.136 | 0.045 | 3.02 | 0.137 | 0.037 | 3.70 | match |
-| `warp::warp_affine` / `warpAffine` | 512x512 RGB | 0.632 | 0.264 | 2.39 | 0.203 | 0.075 | 2.71 | match |
-| `template::match_template` SSE / `TM_SQDIFF` | 451x300 vs 40x40 grey | 1.061 | 1.635 | 0.65 | 1.058 | 0.878 | 1.21 | not checked (a) |
+| Operation (oxipix / OpenCV) | Input | 1 thread: oxipix | OpenCV | ratio | All threads: oxipix | OpenCV | ratio | Speed (5 %) | Output fingerprint |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| `arith::add_weighted` / `addWeighted` | 320x240 RGB | 0.064 | 0.038 | 1.68 | 0.065 | 0.018 | 3.61 | slower: 1T 1.68, all 3.61 | not checked (a) |
+| `arith::convert_scale` / `convertTo` | 600x400 RGB | 0.137 | 0.064 | 2.14 | 0.137 | 0.026 | 5.27 | slower: 1T 2.14, all 5.27 | match |
+| `quality::psnr` / PSNR | 868x600 grey | 0.022 | 0.146 | 0.15 | 0.022 | 0.089 | 0.25 | faster | not checked (a, b) |
+| `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.763 | 3.097 | 1.86 | 5.557 | 3.038 | 1.83 | slower: 1T 1.86, all 1.83 | not checked (a, b) |
+| `features::fast` / `FAST` | 868x600 grey | - | - | <= 1.03 | - | - | <= 1.03 | parity | match (c); indicative, measured under load, not yet on an idle machine (OXI-132) |
+| `orb::orb_detect_and_compute` / `ORB` | 868x600 grey | 3.835 | 5.690 | 0.67 | 3.498 | 6.132 | 0.57 | faster | match (d); indicative, measured at a load of 28 |
+| FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 7.433 | 2.369 | 3.14 | 7.189 | 2.308 | 3.11 | slower: 1T 3.14, all 3.11 | match (e) |
+| `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.884 | 0.586 | 1.51 | 0.277 | 0.152 | 1.82 | slower: 1T 1.51, all 1.82 | match |
+| `otsu_level` + `threshold_binary` / `THRESH_OTSU` | 384x303 grey | 0.036 | 0.030 | 1.20 | 0.037 | 0.032 | 1.16 | slower: 1T 1.20, all 1.16 | match |
+| `threshold::in_range_hsv` / `cvtColor` + `inRange` | 320x240 RGB | 0.260 | 0.124 | 2.10 | 0.261 | 0.124 | 2.10 | slower: 1T 2.10, all 2.10 | match |
+| `equalize::equalize_hist` / `equalizeHist` | 868x600 grey | 0.319 | 0.254 | 1.26 | 0.320 | 0.567 | 0.56 | slower: 1T 1.26 | match |
+| `morph::erode` 5x5 / `erode` | 384x303 grey | 0.038 | 0.010 | 3.80 | 0.038 | 0.010 | 3.80 | slower: 1T 3.80, all 3.80 | match |
+| `morph::top_hat` 7x7 / `morphologyEx` | 384x303 grey | 0.070 | 0.028 | 2.50 | 0.070 | 0.028 | 2.50 | slower: 1T 2.50, all 2.50 | match |
+| `distance::euclidean` / `distanceTransform` | 384x303 mask | 0.995 | 0.249 | 4.00 | 0.980 | 0.250 | 3.92 | slower: 1T 4.00, all 3.92 | not checked (a, f) |
+| `contours::find_contours` / `findContours` | 560x420 mask | not measured | 0.158 | - | not measured | 0.132 | - | - | - |
+| `blur::box_blur` 5x5 / `blur` | 451x300 RGB | 0.229 | 0.239 | 0.96 | 0.108 | 0.239 | 0.45 | faster | match |
+| `blur::gaussian_blur` 1.1 / `GaussianBlur` | 451x300 RGB | 0.271 | 0.198 | 1.37 | 0.128 | 0.081 | 1.58 | slower: 1T 1.37, all 1.58 | match (g) |
+| `median::median_blur` 5x5 / `medianBlur` | 451x300 RGB | 3.221 | 0.435 | 7.40 | 3.228 | 0.118 | 27.36 | slower: 1T 7.40, all 27.36 | match |
+| `bilateral::bilateral_filter` d=5 / `bilateralFilter` | 451x300 RGB | 3.416 | 0.806 | 4.24 | 0.854 | 0.437 | 1.95 | slower: 1T 4.24, all 1.95 | match (h) |
+| `filter2d::filter2d` 5x5 / `filter2D` | 451x300 RGB | 0.862 | 0.662 | 1.30 | 0.444 | 0.662 | 0.67 | slower: 1T 1.30 | match |
+| Gaussian + `gradient::laplacian` / `Laplacian` | 868x600 grey | 0.896 | 0.746 | 1.20 | 0.650 | 0.514 | 1.26 | slower: 1T 1.20, all 1.26 | match (i) |
+| `gradient::sobel_x` + `scale_abs` / `Sobel` | 868x600 grey | 0.098 | 0.144 | 0.68 | 0.102 | 0.148 | 0.69 | faster | match |
+| `canny::canny` / `GaussianBlur` + `Canny` | 868x600 grey | 1.752 | 2.214 | 0.79 | 1.631 | 0.754 | 2.16 | slower: all 2.16 | match |
+| Canny + `hough::hough_lines` / `HoughLines` | 868x600 grey | 5.944 | 6.727 | 0.88 | 5.846 | 2.368 | 2.47 | slower: all 2.47 | match |
+| `hough::hough_circles` / `HoughCircles` | 384x303 grey | 0.899 | 3.944 | 0.23 | 0.899 | 1.405 | 0.64 | faster | not checked (a, j) |
+| `pyramid::pyr_down` x3 / `pyrDown` | 451x300 RGB | 0.136 | 0.045 | 3.02 | 0.137 | 0.037 | 3.70 | slower: 1T 3.02, all 3.70 | match |
+| `warp::warp_affine` / `warpAffine` | 512x512 RGB | 0.632 | 0.264 | 2.39 | 0.203 | 0.075 | 2.71 | slower: 1T 2.39, all 2.71 | match |
+| `template::match_template` SSE / `TM_SQDIFF` | 451x300 vs 40x40 grey | 1.061 | 1.635 | 0.65 | 1.058 | 0.878 | 1.21 | slower: all 1.21 | not checked (a) |
 
 Notes:
 
@@ -243,7 +249,7 @@ Notes:
 
 The sweep scales two photographs to each size; the two sides use their own resize filters. Notes (g) and (h) apply.
 (k) `pyr_down` row: ratios only, from the OXI-130 gate run (`bench/opencv-gate` harness, Apple M3, lower quartile of 9 interleaved rounds, 1080p and 4K, 3 channels, OpenCV 5.1.0; **indicative**: the machine load was 12 to 35, above the ADR-0006 limit of 10). The all-thread ratios use the work-stealing pool with 32 KB stripes. The same run gives r from 0.37 to 1.00 for 1 and 4 channels at every size (1 channel all-thread: 0.66 at 1080p, 0.68 at 4K); the rayon fallback without `apple-pool` misses at 1 channel (1.13 at 1080p). It is bit-exact with `cv::pyrDown`; the milliseconds and the 640x480 column were not re-timed, and the 451x300 row above predates it.
-All sweep rows pass the output check.
+All sweep rows pass the output fingerprint check.
 
 Operations of this crate that have no row here are **not measured** against OpenCV, among them
 `find_contours`, `approx_poly_dp`, CLAHE, sharpening, `undistort`, `remap`, connected components, perceptual hashes,
