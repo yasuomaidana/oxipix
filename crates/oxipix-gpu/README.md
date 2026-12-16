@@ -20,8 +20,9 @@ browser, use `GpuContext::new_async` and `GpuImage::download_async`.
 
 `GpuContext::chain` runs operations one after the other on a resident image in one submission, so upload and readback
 are paid once. `run` returns the last result and `run_keep_all` every intermediate (for example the levels of a
-pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort` (all RGBA only) and `ResizeExact` (grey only,
-`INTER_LINEAR_EXACT`).
+pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort` (all RGBA only), `ResizeExact` (grey only,
+`INTER_LINEAR_EXACT`) and `DistanceColumns` and `DistanceRows` (the exact Euclidean distance transform of a grey
+mask, appended together by `then_distance_transform`).
 Each has a CPU twin, `GpuOp::run_cpu`. An image of another context is `GpuError::ForeignImage`.
 
 ```rust
@@ -43,7 +44,7 @@ assert_eq!(levels.len(), 2);
 
 | Feature | Default | Effect |
 |---|---|---|
-| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort` and `ResizeExact` operations |
+| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort`, `ResizeExact` and distance operations |
 
 ## ORB on the device
 
@@ -85,6 +86,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuContext::{global, new, new_async, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
+| `GpuChain::then_distance_transform`, `DistanceColumns`, `DistanceRows`, `distance_values` (with `imgproc`) | the exact Euclidean distance transform, equal to the CPU |
 | `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
 | `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` and `ResizeExact` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |

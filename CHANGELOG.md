@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
+  of a resident grey mask, bit for bit equal to the CPU (OXI-160).
+
+### Changed
+
+- `distance::euclidean` is faster and uses the threads with `parallel`; its values do not change (OXI-160).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

@@ -15,6 +15,10 @@ pub(crate) mod sealed {
         Undistort,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ResizeExact,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        DistanceColumns,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        DistanceRows,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the
