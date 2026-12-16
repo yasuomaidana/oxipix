@@ -21,6 +21,28 @@ impl Level<'_> {
             .is_none_or(|m| m.get_pixel(x, y).0[0] != 0)
     }
 
+    /// The square of side `2 * radius + 1` around `(x, y)` of the mirrored level, as pixels from its top left
+    /// corner on and the length of their rows. It is borrowed from the level when it lies inside, and copied
+    /// into `buffer` otherwise.
+    pub(super) fn square<'s>(
+        &'s self,
+        (x, y): (isize, isize),
+        radius: usize,
+        buffer: &'s mut Vec<u8>,
+    ) -> (&'s [u8], usize) {
+        let (w, h) = self.image.dimensions();
+        let (r, side) = (radius as isize, 2 * radius + 1);
+        if x >= r && y >= r && x < w as isize - r && y < h as isize - r {
+            let start = (y - r) as usize * w as usize + (x - r) as usize;
+            return (&self.image.as_raw()[start..], w as usize);
+        }
+        buffer.clear();
+        for dy in -r..=r {
+            buffer.extend((-r..=r).map(|dx| self.mirrored(x + dx, y + dy)));
+        }
+        (buffer, side)
+    }
+
     /// The pixel at `(x, y)` of the level continued by its mirror images (`BORDER_REFLECT_101`).
     pub(super) fn mirrored(&self, x: isize, y: isize) -> u8 {
         let (w, h) = self.image.dimensions();
@@ -150,6 +172,28 @@ mod tests {
             .map(|l| l.image.dimensions())
             .collect();
         assert_eq!(sizes, [(144, 86), (120, 72), (100, 60), (83, 50)]);
+    }
+
+    #[test]
+    fn a_square_is_the_same_borrowed_or_mirrored() {
+        let image = noise(30, 20, 2);
+        let level = &Pyramid::new(&image, None, &params(1, 0), 1).levels[0];
+        let mut buffer = Vec::new();
+        for at in [
+            (10, 8),
+            (3, 3),
+            (26, 16),
+            (2, 8),
+            (10, 17),
+            (0, 0),
+            (40, -7),
+        ] {
+            let (pixels, stride) = level.square(at, 3, &mut buffer);
+            for (j, i) in (0..7).flat_map(|j| (0..7).map(move |i| (j, i))) {
+                let want = level.mirrored(at.0 + i as isize - 3, at.1 + j as isize - 3);
+                assert_eq!(pixels[j * stride + i], want, "{at:?}");
+            }
+        }
     }
 
     #[test]

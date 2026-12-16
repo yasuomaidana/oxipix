@@ -83,6 +83,21 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
+    /// Writes `combine(first[i], second[i])` to every byte `i`. Both inputs are as long as the buffer.
+    pub(crate) fn zip_from<T: Copy>(
+        self,
+        first: &[T],
+        second: &[T],
+        combine: impl Fn(T, T) -> u8,
+    ) -> &'a mut [u8] {
+        assert_eq!((first.len(), second.len()), (self.0.len(), self.0.len()));
+        for ((slot, &a), &b) in self.0.iter_mut().zip(first).zip(second) {
+            slot.write(combine(a, b));
+        }
+        // SAFETY: both inputs are as long as the buffer, so the loop wrote every byte.
+        unsafe { self.assume_init() }
+    }
+
     /// Fills the buffer one `C`-byte chunk at a time via `write`, returning the initialised slice.
     pub(crate) fn fill_chunks<const C: usize>(
         self,

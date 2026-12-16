@@ -16,7 +16,9 @@ mod math;
 mod pattern;
 mod random;
 mod retain;
+mod simd;
 mod smooth;
+mod turn;
 mod types;
 
 #[doc(hidden)]
