@@ -24,3 +24,6 @@ pub const ORB_BRIEF_WGSL: &str = include_str!("shaders/orb_brief.wgsl");
 
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");
+
+/// WGSL compute shader for the HSV range test of RGBA pictures, equal to the CPU on every byte.
+pub const IN_RANGE_HSV_WGSL: &str = include_str!("shaders/color/in_range_hsv.wgsl");

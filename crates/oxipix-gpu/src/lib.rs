@@ -24,6 +24,7 @@ mod context;
 pub mod cpu;
 mod ext;
 mod op;
+mod ops;
 #[cfg(feature = "imgproc")]
 pub mod orb;
 mod pool;
@@ -41,5 +42,7 @@ pub use op::ResizeExact;
 #[cfg(feature = "imgproc")]
 pub use op::Undistort;
 pub use op::{Convolve3x3, GpuOp, WarpPerspective};
+#[cfg(feature = "imgproc")]
+pub use ops::InRangeHsv;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};

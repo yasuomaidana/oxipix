@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `imgproc::threshold::in_range_hsv` is vectorised and runs on row bands with `parallel`; results are unchanged
+  (OXI-167).
+
+### Added
+
+- `oxipix_gpu::InRangeHsv`: the same test as a GPU chain operation (OXI-167).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
