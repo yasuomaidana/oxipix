@@ -39,6 +39,8 @@ All notable changes to this project are documented here. The format follows
 - With `apple-pool`, a warp called from outside a rayon pool runs on the spinning worker pool (OXI-170).
 - Faster `imgproc::warp::remap` (outside pixels are skipped, outputs cleared by the filling threads), and faster
   warps without `apple-pool` from outside a rayon pool (OXI-176).
+- Without `apple-pool` (with `parallel`), `resize`, `pyr_down` and the other kernels on the short-kernel bands take
+  eight bands per thread and the calling thread takes part, so fewer of their calls wait for the pool (OXI-177).
 
 ## [0.2.1] - 2026-12-15
 
