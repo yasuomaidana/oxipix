@@ -1,6 +1,5 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use super::helped;
 use std::mem::MaybeUninit;
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -130,26 +129,18 @@ pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> 
     out
 }
 
-/// Fills `out` in pieces of `piece_len` bytes on the rayon pool. With `helped`, the calling thread takes pieces
-/// too ([`helped::for_each_piece`]) and `work` gets each piece's byte offset; otherwise it gets the number of
-/// pieces of `piece_len` before it.
 pub(super) fn run_rows<'a>(
     out: OutBuf<'a>,
     threshold: usize,
-    piece_len: usize,
-    helped: bool,
+    row_len: usize,
     work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
 ) -> &'a mut [u8] {
     let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
         check_slice(band, |buf| work(first, buf));
     };
     // The same threshold in tests and in production; tests force it through `with_min_elements`.
-    if helped {
-        helped::for_each_piece(threshold, &mut *out.0, piece_len, &adapter);
-    } else {
-        crate::rows::for_each_band_from(threshold, &mut *out.0, piece_len, adapter);
-    }
-    // SAFETY: both splitters executed `adapter` on every byte of `out`, and every piece was verified.
+    crate::rows::for_each_band_from(threshold, &mut *out.0, row_len, adapter);
+    // SAFETY: `for_each_band_from` executed `adapter` across all rows and verified every band's slice.
     unsafe { out.assume_init() }
 }
 
