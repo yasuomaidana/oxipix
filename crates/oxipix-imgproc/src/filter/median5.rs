@@ -97,7 +97,6 @@ pub(super) fn band5<'a, const CN: usize>(
             };
             both.map(Lane::to_array)
         };
-        // Every group is read from the scratch lines, which reach past both ends of the row.
-        pair.write_groups::<LANES>(len, len, |_| [[0; LANES]; 2], group)
+        pair.write_groups::<LANES>(len, group)
     })
 }
