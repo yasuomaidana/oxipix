@@ -56,6 +56,9 @@ pub struct GpuContext {
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
+    pub(crate) ssim: std::sync::OnceLock<wgpu::ComputePipeline>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -119,6 +122,8 @@ impl GpuContext {
             resize_exact,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            ssim: std::sync::OnceLock::new(),
         })
     }
 

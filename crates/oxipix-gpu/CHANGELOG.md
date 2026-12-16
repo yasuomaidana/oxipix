@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `ssim` and `ssim_async` (with `imgproc`): `quality::ssim` of two resident grey pictures, within 1e-4 of the CPU.
+  Nothing but block sums is read back (OXI-171).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
