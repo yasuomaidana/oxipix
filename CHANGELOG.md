@@ -59,6 +59,8 @@ All notable changes to this project are documented here. The format follows
 - `distance::euclidean` is faster and uses the threads with `parallel`; its values do not change (OXI-160).
 - `imgproc::bilateral::bilateral_filter` is faster (planar `f32` rows, 16 pixels at a time, weights shared between
   the two pixels of a pair). Outputs are unchanged (OXI-161).
+- Without `apple-pool` (with `parallel`), `resize`, `pyr_down` and the other kernels on the short-kernel bands take
+  eight bands per thread and the calling thread takes part, so fewer of their calls wait for the pool (OXI-177).
 
 ## [0.2.1] - 2026-12-15
 

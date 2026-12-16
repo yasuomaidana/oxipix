@@ -73,6 +73,40 @@ where
     work(0, out);
 }
 
+/// Bands per thread of [`for_each_shared_band`].
+#[cfg(feature = "parallel")]
+const SHARED_BANDS_PER_THREAD: usize = 8;
+
+/// [`for_each_band_from`] for kernels that finish in tens or hundreds of microseconds, where a pool that has to be
+/// woken costs a good part of the call. The rows go out in about eight bands per thread and the calling thread takes
+/// bands too, so the threads that wake late, or run on slower cores, leave little work to wait for. A band is a
+/// few rows, so `work` must not have a set-up that costs as much as a row.
+#[inline(always)]
+pub fn for_each_shared_band<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    #[cfg(any(test, feature = "test-hooks"))]
+    let min = FORCED_MIN.get().unwrap_or(min_elements);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let min = min_elements;
+    #[cfg(feature = "parallel")]
+    {
+        if row_len > 0 && out.len() >= min {
+            let per_band = (out.len() / row_len)
+                .div_ceil(rayon::current_num_threads() * SHARED_BANDS_PER_THREAD)
+                .max(1);
+            share_bands(out, per_band * row_len, &|band, rows| {
+                work(band * per_band, rows)
+            });
+            return;
+        }
+    }
+    let _ = (min, row_len);
+    work(0, out);
+}
+
 /// Whether the calling thread belongs to a rayon pool, whose size then bounds how far its work spreads. Always
 /// false without the `parallel` feature.
 #[must_use]
@@ -314,6 +348,57 @@ mod tests {
             assert!(on_pool_thread());
             fine_bands_visit_every_row_once(0, 37);
         });
+    }
+
+    /// The first row of every band [`for_each_shared_band`] hands out for `rows` rows of 3, after checking that the
+    /// bands cover the rows once each, in whole rows.
+    fn shared_band_starts(min: usize, rows: usize) -> Vec<usize> {
+        let starts = std::sync::Mutex::new(Vec::new());
+        let mut out = vec![usize::MAX; rows * 3];
+        with_min_elements(min, || {
+            for_each_shared_band(usize::MAX, &mut out, 3, |first, band| {
+                starts.lock().expect("no band panics").push(first);
+                for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    row.fill(first + k);
+                }
+            });
+        });
+        assert!(
+            out.chunks(3)
+                .enumerate()
+                .all(|(y, row)| row.iter().all(|v| *v == y))
+        );
+        let mut starts = starts.into_inner().expect("no band panics");
+        starts.sort_unstable();
+        starts
+    }
+
+    #[rstest]
+    #[case(usize::MAX, 37)]
+    #[case(0, 37)]
+    #[case(0, 1)]
+    #[case(0, 0)]
+    fn shared_bands_visit_every_row_once(#[case] min: usize, #[case] rows: usize) {
+        shared_band_starts(min, rows);
+    }
+
+    /// Eight bands per thread, so that the threads that are late or slow leave little to the others.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(64, 16, 4)]
+    #[case(65, 13, 5)]
+    #[case(5, 5, 1)]
+    fn shared_bands_are_eight_per_thread(
+        #[case] rows: usize,
+        #[case] bands: usize,
+        #[case] per_band: usize,
+    ) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("a pool of two threads");
+        let starts = pool.install(|| shared_band_starts(0, rows));
+        assert_eq!(starts, (0..bands).map(|b| b * per_band).collect::<Vec<_>>());
     }
 
     #[test]
