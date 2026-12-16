@@ -21,7 +21,7 @@ pub(crate) mod threshold;
 #[cfg(feature = "imgproc")]
 use crate::op::sealed::{KernelId, Step};
 #[cfg(feature = "imgproc")]
-pub(crate) use detect::{canny, circles, hough, template};
+pub(crate) use detect::{canny, circles, hough, ssim, template};
 
 #[cfg(feature = "imgproc")]
 /// The pass of a warp: the sizes, then the matrix, padded to whole 16-byte words.

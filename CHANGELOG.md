@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::WarpHomography`: the perspective warp as a GPU chain operation, byte-equal to the CPU (OXI-170).
 - `oxipix_gpu::Remap`: remap as a GPU chain operation, byte-equal to the CPU (OXI-176).
 - `oxipix_gpu::InRangeHsv`: the same test as a GPU chain operation (OXI-167).
+- `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
 
 ### Changed
 
@@ -50,6 +51,8 @@ All notable changes to this project are documented here. The format follows
   unchanged; 4K goes from 396 ms to 71 ms on one thread, and the 1080p and 4K cells that lost to OpenCV now win (OXI-179).
 - `imgproc::threshold::in_range_hsv` is vectorised and runs on row bands with `parallel`; results are unchanged
   (OXI-167).
+- `imgproc::quality::ssim` is within `cv`'s time for the same formula, on one thread and on all (OXI-171). Its value
+  moves by at most about 1e-4, towards the exact definition.
 
 ## [0.2.1] - 2026-12-15
 
