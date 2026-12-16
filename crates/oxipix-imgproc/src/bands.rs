@@ -43,9 +43,21 @@ where
     split(effective(threshold), per_band, out, row_len, work)
 }
 
+/// Elements from which a band of [`for_each_short_band`] is split once more on the portable path.
+#[cfg_attr(
+    all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ),
+    allow(dead_code)
+)]
+const SPLIT_AGAIN_FROM: usize = 1 << 14;
+
 /// [`for_each_band`] for a kernel that takes a few times longer than the ones the macOS floor was chosen for:
 /// `threshold` holds on every platform. The portable path makes four bands per thread and splits each band again if
-/// it still has `threshold` elements, so that a slow core does not hold the others up.
+/// it still has [`SPLIT_AGAIN_FROM`] elements, so that a slow core does not hold the others up.
 #[inline(always)]
 pub(crate) fn for_each_short_band<'a, F>(
     threshold: usize,
@@ -70,9 +82,12 @@ where
         not(test)
     )))]
     split(threshold, 1, out, row_len, |first, band| {
-        simd::run_rows(band, threshold, row_len.max(1), &|row, piece| {
-            work(first + row, piece)
-        })
+        simd::run_rows(
+            band,
+            threshold.min(SPLIT_AGAIN_FROM),
+            row_len.max(1),
+            &|row, piece| work(first + row, piece),
+        )
     })
 }
 
