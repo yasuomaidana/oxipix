@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
+
+### Changed
+
+- `imgproc::bilateral::bilateral_filter` is faster (planar `f32` rows, 16 pixels at a time, weights shared between
+  the two pixels of a pair). Outputs are unchanged (OXI-161).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

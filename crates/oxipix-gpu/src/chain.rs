@@ -109,7 +109,7 @@ impl GpuChain<'_> {
                     });
                 }
             }
-            let step = op.step(width, height);
+            let step = op.step_for(width, height, channels);
             let len = out_channels.buffer_len(out_w, out_h);
             gpu.check_size(len)?;
             gpu.check_grid(step.grid, len)?;

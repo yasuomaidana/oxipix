@@ -15,6 +15,8 @@ pub(crate) mod sealed {
         Undistort,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ResizeExact,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Bilateral,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the
@@ -32,6 +34,11 @@ pub(crate) mod sealed {
     pub trait Kernel {
         /// The pass reading a `width` x `height` picture.
         fn step(&self, width: u32, height: u32) -> Step;
+
+        /// [`Kernel::step`], for operations whose pass also depends on the layout of the input.
+        fn step_for(&self, width: u32, height: u32, _: GpuChannels) -> Step {
+            self.step(width, height)
+        }
 
         /// The CPU twin on a tightly packed, non-empty picture of a supported layout.
         fn cpu(&self, pixels: &[u8], width: u32, height: u32, channels: GpuChannels) -> Vec<u8>;
