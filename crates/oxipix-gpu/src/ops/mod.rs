@@ -11,6 +11,8 @@ pub(crate) mod equalize;
 #[cfg(feature = "imgproc")]
 pub(crate) mod gaussian;
 #[cfg(feature = "imgproc")]
+mod in_range_hsv;
+#[cfg(feature = "imgproc")]
 pub(crate) mod laplacian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod morph;
@@ -91,6 +93,8 @@ mod warp_affine;
 #[cfg(feature = "imgproc")]
 mod warp_perspective;
 
+#[cfg(feature = "imgproc")]
+pub use in_range_hsv::InRangeHsv;
 #[cfg(feature = "imgproc")]
 pub use remap::Remap;
 #[cfg(feature = "imgproc")]

@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 - `core::rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 - `oxipix_gpu::WarpHomography`: the perspective warp as a GPU chain operation, byte-equal to the CPU (OXI-170).
 - `oxipix_gpu::Remap`: remap as a GPU chain operation, byte-equal to the CPU (OXI-176).
+- `oxipix_gpu::InRangeHsv`: the same test as a GPU chain operation (OXI-167).
 
 ### Changed
 
@@ -42,6 +43,8 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::contours`: `find_contours` and `approx_poly_dp` are faster, with the same borders, point order and
   hierarchy. The label image is 16-bit (32-bit once a picture has more than about 32000 borders), border following
   reads without bounds checks and Douglas-Peucker works on integer distances (OXI-166).
+- `imgproc::threshold::in_range_hsv` is vectorised and runs on row bands with `parallel`; results are unchanged
+  (OXI-167).
 
 ## [0.2.1] - 2026-12-15
 

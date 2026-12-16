@@ -1,5 +1,7 @@
 //! Histograms, Otsu's level, binary thresholds and a fused HSV range test.
 
+use super::hsv::{BLOCK, mask_block};
+use crate::bands::{filled, for_each_band};
 use image::{GrayImage, RgbImage};
 
 /// Counters between two sub-histograms of [`histogram`]: 256 grey levels and padding.
@@ -111,31 +113,28 @@ pub fn rgb_to_hsv_full(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     )
 }
 
+/// Mask bytes from which the rows are split across threads (with `parallel`).
+const PARALLEL_FROM: usize = 1 << 16;
+
 /// 255 where the pixel's HSV colour is inside any of `ranges` (hue within the range, at least the saturation
 /// and value), computed in one pass without an intermediate HSV image (`cvtColor` + `inRange` + `bitwise_or`).
 #[must_use]
 pub fn in_range_hsv(image: &RgbImage, ranges: &[HsvRange]) -> GrayImage {
-    let inside = |hue: u8, saturation: u8, value: u8| {
-        ranges.iter().any(|r| {
-            let in_hue = if r.hue_low <= r.hue_high {
-                (r.hue_low..=r.hue_high).contains(&hue)
-            } else {
-                hue >= r.hue_low || hue <= r.hue_high
-            };
-            in_hue && saturation >= r.saturation && value >= r.value
+    let (width, height) = image.dimensions();
+    let row_len = width as usize;
+    let len = row_len * height as usize;
+    let rgb = &image.as_raw()[..len * 3];
+    let data = filled(len, |out| {
+        for_each_band(PARALLEL_FROM, out, row_len.max(1), |first, band| {
+            let source = &rgb[first * row_len * 3..][..band.len() * 3];
+            band.write_rows(BLOCK, |k, chunk| {
+                let n = chunk.len();
+                let mask = mask_block(&source[k * BLOCK * 3..][..n * 3], ranges);
+                chunk.zip_from(&mask[..n], &mask[..n], |byte, _| byte)
+            })
         })
-    };
-    let data = image
-        .as_raw()
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|p| {
-            let (h, s, v) = rgb_to_hsv_full(p[0], p[1], p[2]);
-            if inside(h, s, v) { 255 } else { 0 }
-        })
-        .collect();
-    GrayImage::from_raw(image.width(), image.height(), data).expect("one byte per pixel")
+    });
+    GrayImage::from_raw(width, height, data).expect("one byte per pixel")
 }
 
 #[cfg(test)]
@@ -198,6 +197,65 @@ mod tests {
     #[case([0, 0, 0], (0, 0, 0))]
     fn hsv_matches_the_primary_colours(#[case] rgb: [u8; 3], #[case] want: (u8, u8, u8)) {
         assert_eq!(rgb_to_hsv_full(rgb[0], rgb[1], rgb[2]), want);
+    }
+
+    /// The definition of the mask, one pixel at a time.
+    fn pixel_by_pixel(image: &RgbImage, ranges: &[HsvRange]) -> Vec<u8> {
+        image
+            .pixels()
+            .map(|p| {
+                let (h, s, v) = rgb_to_hsv_full(p.0[0], p.0[1], p.0[2]);
+                let inside = ranges.iter().any(|r| {
+                    let in_hue = if r.hue_low <= r.hue_high {
+                        (r.hue_low..=r.hue_high).contains(&h)
+                    } else {
+                        h >= r.hue_low || h <= r.hue_high
+                    };
+                    in_hue && s >= r.saturation && v >= r.value
+                });
+                if inside { 255 } else { 0 }
+            })
+            .collect()
+    }
+
+    fn range(hue_low: u8, hue_high: u8, saturation: u8, value: u8) -> HsvRange {
+        HsvRange {
+            hue_low,
+            hue_high,
+            saturation,
+            value,
+        }
+    }
+
+    /// Colours spread over the whole cube, black, white and greys included.
+    fn colours(width: u32, height: u32) -> RgbImage {
+        RgbImage::from_fn(width, height, |x, y| {
+            let i = y * width + x;
+            let level = |n: u32| ((i / n % 18) * 15) as u8;
+            Rgb([level(1), level(18), level(324)])
+        })
+    }
+
+    #[rstest]
+    #[case::red(vec![range(244, 255, 128, 102), range(0, 11, 128, 102)])]
+    #[case::wrapping(vec![range(200, 90, 1, 0)])]
+    #[case::everything(vec![range(0, 255, 0, 0)])]
+    #[case::wrapping_everything(vec![range(31, 30, 0, 0)])]
+    #[case::one_hue(vec![range(85, 85, 255, 255)])]
+    #[case::any_saturation_of_dark(vec![range(0, 0, 0, 0)])]
+    #[case::saturated_black_is_nothing(vec![range(0, 255, 1, 0)])]
+    #[case::no_range(Vec::new())]
+    fn the_mask_equals_the_per_pixel_definition(
+        #[case] ranges: Vec<HsvRange>,
+        #[values((1, 1), (31, 3), (32, 2), (33, 5), (97, 61), (641, 420), (0, 4), (4, 0))] size: (
+            u32,
+            u32,
+        ),
+    ) {
+        let image = colours(size.0, size.1);
+        let mask = in_range_hsv(&image, &ranges);
+        assert_eq!(mask.dimensions(), size);
+        assert_eq!(mask.into_raw(), pixel_by_pixel(&image, &ranges));
     }
 
     #[test]
