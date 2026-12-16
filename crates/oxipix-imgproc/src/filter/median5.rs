@@ -17,14 +17,14 @@ fn sort4(values: &mut [Lane; 4]) {
 
 /// The values of ranks 7 to 12 of the 20 in five ascending columns of four, `values[4 * column + rank]`.
 #[inline(always)]
-fn shared_middle(values: &mut [Lane; 20]) -> [Lane; 6] {
+pub(super) fn shared_middle(values: &mut [Lane; 20]) -> [Lane; 6] {
     median25_shared!(values, exchange)
 }
 
 /// The median of a 5x5 window from the ascending shared middle, `values[..6]`, and the five values of its own
 /// row, `values[6..]`.
 #[inline(always)]
-fn select_median(values: &mut [Lane; 11]) -> Lane {
+pub(super) fn select_median(values: &mut [Lane; 11]) -> Lane {
     median25_of_shared!(values, exchange)
 }
 
@@ -98,16 +98,4 @@ pub(super) fn band5<'a, const CN: usize>(
             both.map(Lane::to_array)
         })
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::filter::median::tests::{gives_the_middle_ranks, selects_the_median};
-
-    #[test]
-    fn the_networks_select_the_median() {
-        gives_the_middle_ranks::<4, 20, 6>(shared_middle, 7);
-        selects_the_median::<6, 11>(select_median);
-    }
 }
