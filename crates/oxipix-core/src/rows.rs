@@ -98,21 +98,31 @@ fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &m
     let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
     let drain = || {
         // The lock is held only to take a band, never while `work` runs.
-        let next = || {
-            bands
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next()
+        let next = || loop {
+            match bands.try_lock() {
+                Ok(mut bands) => break bands.next(),
+                Err(std::sync::TryLockError::Poisoned(bands)) => break bands.into_inner().next(),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+            }
         };
         while let Some((band, rows)) = next() {
             work(band, rows);
         }
     };
+    let left = std::sync::atomic::AtomicUsize::new(rayon::current_num_threads() - 1);
     rayon::in_place_scope(|scope| {
         for _ in 1..rayon::current_num_threads() {
-            scope.spawn(|_| drain());
+            scope.spawn(|_| {
+                drain();
+                left.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            });
         }
         drain();
+        // Sleeping on the scope and being woken costs more than the last helpers usually still need.
+        let begin = std::time::Instant::now();
+        while left.load(std::sync::atomic::Ordering::Acquire) != 0 && begin.elapsed().as_micros() < 50 {
+            std::hint::spin_loop();
+        }
     });
 }
 

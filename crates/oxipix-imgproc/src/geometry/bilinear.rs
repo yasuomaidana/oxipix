@@ -183,6 +183,13 @@ impl<const C: usize> Taps<C> {
         }
     }
 
+    /// Whether any of the first `n` located pixels is inside the source; where none is, there is nothing to blend.
+    #[inline(always)]
+    pub(crate) fn any_inside(&self, n: usize) -> bool {
+        // `OUTSIDE` is all ones, so the rows and together to it only when every one of them is it.
+        self.row[..n].iter().fold(OUTSIDE, |all, row| all & row) != OUTSIDE
+    }
+
     /// Gathers the four neighbours of the first `n` located pixels.
     #[inline(always)]
     fn gather(&mut self, source: &Source<C>, n: usize) {
