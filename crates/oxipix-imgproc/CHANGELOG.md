@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Changed
+
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
+  are summed in one pass in 16-bit fixed point and only the rows the vertical pass needs are kept. Every output byte
+  is unchanged (OXI-172).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `GaussianBlur` chain operation (with `imgproc`): Gaussian blur of resident grey and RGBA pictures with a radius of
+  at most 32, byte-equal to the CPU twin (OXI-172).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
