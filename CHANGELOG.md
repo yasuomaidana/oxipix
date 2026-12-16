@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 - `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
   of a resident grey mask, bit for bit equal to the CPU (OXI-160).
 - `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
+- `MedianBlur3x3` and `MedianBlur5x5` chain operations (with `imgproc`): per-channel medians of resident grey or RGBA
+  pictures, byte-equal to `imgproc::median::median_blur` (OXI-158).
 
 ### Changed
 
@@ -59,6 +61,8 @@ All notable changes to this project are documented here. The format follows
 - `distance::euclidean` is faster and uses the threads with `parallel`; its values do not change (OXI-160).
 - `imgproc::bilateral::bilateral_filter` is faster (planar `f32` rows, 16 pixels at a time, weights shared between
   the two pixels of a pair). Outputs are unchanged (OXI-161).
+- `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
+  neighbouring windows and runs rows on the worker threads (`parallel`); same output, several times faster (OXI-158).
 
 ## [0.2.1] - 2026-12-15
 
