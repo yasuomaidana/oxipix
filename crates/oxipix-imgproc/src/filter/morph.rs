@@ -1,20 +1,20 @@
 //! Grey-scale morphology with a rectangular window: erosion, dilation, opening, closing and the hats.
 //!
 //! The window is separable, so every output row is the extreme of the source rows in reach (down), followed by
-//! the extreme of the shifted copies of that row (across). Radii up to 3 fold all their slices at once; larger
-//! ones use a doubling table: after `j` rounds `cur[x]` holds the extreme of `x..x + 2^j`, and one more
+//! the extreme of the shifted copies of that row (across). Radii up to 15 fold all their slices at once, eight vectors side
+//! by side; larger ones use a doubling table: after `j` rounds `cur[x]` holds the extreme of `x..x + 2^j`, and one more
 //! combination of two entries covers any window length, `O(log window)` passes. Each fold works on one vector of
 //! 16 pixels at a time. Pixels outside the picture do not take part (OpenCV's default border for `erode` and
 //! `dilate`). With the `parallel` feature large pictures are filtered in bands of rows.
 //!
-//! For radii up to 3 on one thread, opening, closing, the hats and the gradient keep no whole intermediate
+//! For radii up to 15 on one thread, opening, closing, the hats and the gradient keep no whole intermediate
 //! picture: stripe by stripe, one filter writes its rows into a small buffer. A larger radius would make the
 //! stripes filter too many rows twice, and so would the bands of several threads: then the first filter writes the
 //! whole picture. The difference with the source is always taken in place.
 
 use image::GrayImage;
 
-use super::simd::morph::{fold, fold_into};
+use super::simd::morph::{fold, fold_into, fold_strided, fold_strided_into};
 use crate::bands::{OutBuf, extend_filled, filled, for_each_band, splits};
 
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
@@ -24,7 +24,7 @@ const fn neutral<const MAX: bool>() -> u8 {
 }
 
 /// Largest radius whose window is folded in one pass.
-const FOLD_RADIUS: usize = 3;
+const FOLD_RADIUS: usize = 15;
 
 /// Work buffers of the doubling table.
 #[derive(Default)]
@@ -63,15 +63,20 @@ impl Plane<'_> {
         &self.data[y * self.width..(y + 1) * self.width]
     }
 
-    /// The extreme down the columns of the `N` rows around row `y`; rows outside the picture repeat the edge
-    /// row, which is inside the window already.
-    #[inline(always)]
-    fn down<const MAX: bool, const N: usize>(&self, y: usize, out: &mut [u8]) {
-        let top = y as isize - (N / 2) as isize;
-        let rows = std::array::from_fn(|k| {
-            self.row((top + k as isize).clamp(0, self.height as isize - 1) as usize)
-        });
-        fold::<MAX, N>(rows, out);
+    /// The extreme down the columns of the `2 * ry + 1` rows around row `y`; rows outside the picture repeat the
+    /// edge row, which is inside the window already.
+    fn down_dyn<const MAX: bool>(&self, y: usize, out: &mut [u8]) {
+        // Rows beyond the edge repeat the edge row, which is in the window already: the window shrinks.
+        let (first, last) = (
+            y.saturating_sub(self.ry),
+            (y + self.ry).min(self.height - 1),
+        );
+        fold_strided::<MAX>(
+            &self.data[first * self.width..],
+            self.width,
+            last - first + 1,
+            out,
+        );
     }
 
     /// The doubling table of the rows that the output rows `first..first + count` read.
@@ -103,9 +108,7 @@ fn across<'a, const MAX: bool>(
 ) -> &'a mut [u8] {
     match rx {
         0 => out.zip_from(line, line, |a, _| a),
-        1 => fold_into::<MAX, 3>(std::array::from_fn(|k| &line[k..]), out),
-        2 => fold_into::<MAX, 5>(std::array::from_fn(|k| &line[k..]), out),
-        3 => fold_into::<MAX, 7>(std::array::from_fn(|k| &line[k..]), out),
+        1..=FOLD_RADIUS => fold_strided_into::<MAX>(line, 1, 2 * rx + 1, out),
         _ => {
             let len = 2 * rx + 1;
             table.cur.clear();
@@ -131,10 +134,8 @@ fn filter_band<'a, const MAX: bool>(plane: &Plane, first: usize, band: OutBuf<'a
                 let lower = (k + 2 * ry + 1 - span) * width;
                 fold::<MAX, 2>([&down.cur[k * width..], &down.cur[lower..]], middle);
             }
-            (None, 1) => plane.down::<MAX, 3>(y, middle),
-            (None, 2) => plane.down::<MAX, 5>(y, middle),
-            (None, 3) => plane.down::<MAX, 7>(y, middle),
-            (None, _) => middle.copy_from_slice(plane.row(y)),
+            (None, 0) => middle.copy_from_slice(plane.row(y)),
+            (None, _) => plane.down_dyn::<MAX>(y, middle),
         }
         across::<MAX>(&line, rx, &mut table, dst)
     })
@@ -402,8 +403,8 @@ mod tests {
     #[rstest]
     fn every_radius_matches_the_direct_window(
         #[values((1, 9), (31, 8), (32, 8), (33, 9), (71, 40))] size: (u32, u32),
-        #[values(0, 1, 2, 3, 4, 7, 100)] rx: u32,
-        #[values(0, 1, 2, 3, 4, 7, 100)] ry: u32,
+        #[values(0, 1, 2, 3, 4, 7, 9, 10, 15, 16, 100)] rx: u32,
+        #[values(0, 1, 2, 3, 4, 7, 9, 10, 15, 16, 100)] ry: u32,
     ) {
         let image = noise(size.0, size.1);
         assert_eq!(erode(&image, rx, ry), naive(&image, rx, ry, true));
@@ -412,7 +413,10 @@ mod tests {
 
     /// Forces the bands on (with the `parallel` feature they run on the pool).
     #[rstest]
-    fn bands_equal_one_pass(#[values(0, 2, 5, 11)] rx: u32, #[values(0, 2, 5, 11)] ry: u32) {
+    fn bands_equal_one_pass(
+        #[values(0, 2, 5, 11, 16)] rx: u32,
+        #[values(0, 2, 5, 11, 16)] ry: u32,
+    ) {
         let image = noise(97, 301);
         let banded = crate::testing::with_min_elements(0, || {
             (erode(&image, rx, ry), dilate(&image, rx, ry))
@@ -455,7 +459,7 @@ mod tests {
     #[rstest]
     fn banded_composites_equal_their_passes(
         #[values(131, 301)] height: u32,
-        #[values(0, 2, 3, 11)] ry: u32,
+        #[values(0, 2, 3, 11, 16)] ry: u32,
     ) {
         let image = noise(900, height);
         crate::testing::with_min_elements(0, || assert_composites(&image, 2, ry));

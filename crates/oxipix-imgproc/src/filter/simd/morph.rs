@@ -182,6 +182,105 @@ pub(in super::super) fn fold_into<'a, const MAX: bool, const N: usize>(
     }
 }
 
+/// Vectors folded side by side by [`fold_strided_raw`]: enough that the loads, not the chain of dependent
+/// minima of one vector, set the pace.
+const WIDE: usize = 8;
+
+/// `out[i]` = the extreme of `base[k * stride + i]` over `k < count`, for `len` bytes: a fold of
+/// sources that are evenly spaced, which saves the table of their addresses.
+///
+/// # Safety
+/// `base` must be readable up to `(count - 1) * stride + len`, `out` writable for `len` bytes and overlap none of
+/// it; `count > 0`.
+#[inline(always)]
+unsafe fn fold_strided_raw<const MAX: bool>(
+    base: *const u8,
+    stride: usize,
+    count: usize,
+    out: *mut u8,
+    len: usize,
+) {
+    if len < LANES {
+        for i in 0..len {
+            // SAFETY: every read is inside the span the caller promised.
+            let value = (1..count).fold(unsafe { base.add(i).read() }, |v, k| {
+                byte::<MAX>(v, unsafe { base.add(k * stride + i).read() })
+            });
+            // SAFETY: `i < len`.
+            unsafe { out.add(i).write(value) };
+        }
+        return;
+    }
+    let mut at = 0;
+    while at + WIDE * LANES <= len {
+        // SAFETY: `at + WIDE * LANES <= len`, inside the promised span.
+        unsafe {
+            let first = base.add(at);
+            let mut acc = std::array::from_fn::<_, WIDE, _>(|k| vector::load(first.add(k * LANES)));
+            for j in 1..count {
+                let from = first.add(j * stride);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    *a = vector::pick::<MAX>(*a, vector::load(from.add(k * LANES)));
+                }
+            }
+            for (k, a) in acc.into_iter().enumerate() {
+                vector::store(out.add(at + k * LANES), a);
+            }
+        }
+        at += WIDE * LANES;
+    }
+    while at < len {
+        let start = at.min(len - LANES);
+        // SAFETY: `start + LANES <= len`; a block that overlaps the last one recombines bytes harmlessly.
+        unsafe {
+            let mut acc = vector::load(base.add(start));
+            for j in 1..count {
+                acc = vector::pick::<MAX>(acc, vector::load(base.add(j * stride + start)));
+            }
+            vector::store(out.add(start), acc);
+        }
+        at += LANES;
+    }
+}
+
+/// The extreme of the `count` slices of `out.len()` bytes that start at `base`, `stride` bytes apart.
+///
+/// # Panics
+///
+/// Panics when `count` is 0 or `base` is shorter than the slices.
+#[inline(always)]
+pub(in super::super) fn fold_strided_into<'a, const MAX: bool>(
+    base: &[u8],
+    stride: usize,
+    count: usize,
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let len = out.len();
+    assert!(count > 0 && base.len() >= (count - 1) * stride + len);
+    // SAFETY: `base` covers the span (asserted), `out` is exclusively borrowed for `len` bytes and written whole.
+    unsafe {
+        fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), len);
+        out.assume_init()
+    }
+}
+
+/// [`fold_strided_into`] for a buffer that has been written already.
+///
+/// # Panics
+///
+/// As [`fold_strided_into`].
+#[inline(always)]
+pub(in super::super) fn fold_strided<const MAX: bool>(
+    base: &[u8],
+    stride: usize,
+    count: usize,
+    out: &mut [u8],
+) {
+    assert!(count > 0 && base.len() >= (count - 1) * stride + out.len());
+    // SAFETY: as in `fold_strided_into`.
+    unsafe { fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), out.len()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +304,26 @@ mod tests {
             let at = srcs.map(|s| s[i]);
             assert_eq!(Some(low[i]), at.into_iter().min());
             assert_eq!(Some(high[i]), at.into_iter().max());
+        }
+    }
+
+    #[rstest]
+    fn the_strided_fold_equals_the_const_one(
+        #[values(0, 1, 15, 16, 127, 128, 129, 300)] len: usize,
+        #[values(1, 7, 400)] stride: usize,
+    ) {
+        let base = source(5, 9 * stride + len + 3);
+        let fixed: [&[u8]; 9] = std::array::from_fn(|k| &base[k * stride..]);
+        for max in [false, true] {
+            let (mut a, mut b) = (vec![0; len], vec![0; len]);
+            if max {
+                fold::<true, 9>(fixed, &mut a);
+                fold_strided::<true>(&base, stride, 9, &mut b);
+            } else {
+                fold::<false, 9>(fixed, &mut a);
+                fold_strided::<false>(&base, stride, 9, &mut b);
+            }
+            assert_eq!(a, b);
         }
     }
 
