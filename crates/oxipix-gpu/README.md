@@ -20,9 +20,10 @@ browser, use `GpuContext::new_async` and `GpuImage::download_async`.
 
 `GpuContext::chain` runs operations one after the other on a resident image in one submission, so upload and readback
 are paid once. `run` returns the last result and `run_keep_all` every intermediate (for example the levels of a
-pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort` (all RGBA only), `ResizeExact` (grey only,
+pyramid). Operations are `Convolve3x3`, `WarpPerspective` and, with `imgproc`, `Undistort` and `WarpAffine` (all RGBA only), `ResizeExact` (grey only,
 `INTER_LINEAR_EXACT`), `Canny` (grey only, hysteresis included), `GaussianBlur` (grey and RGBA), `Laplacian`
 (grey only, the `normalize_abs` or `scale_abs` picture of the CPU), `ConvertScale` (grey and RGBA, `alpha * x + beta` on every byte) `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (grey only, rectangular window) and, on native targets, `AddWeighted` (grey and RGBA, `alpha * x + beta * y + gamma` with a second resident picture).
+`WarpAffine` equals `oxipix_imgproc::warp::warp_affine` on every byte (checked on Metal) and is black outside the source, unlike `WarpPerspective`, which is white there.
 Each has a CPU twin, `GpuOp::run_cpu`. An image of another context is `GpuError::ForeignImage`.
 
 ```rust
@@ -44,7 +45,7 @@ assert_eq!(levels.len(), 2);
 
 | Feature | Default | Effect |
 |---|---|---|
-| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort`, `ResizeExact`, `GaussianBlur`, `Canny`, `Laplacian`, `ConvertScale`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` operations |
+| `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort`, `ResizeExact`, `WarpAffine`, `GaussianBlur`, `Canny`, `Laplacian`, `ConvertScale`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` operations |
 
 ## Hough lines on the device
 
@@ -94,7 +95,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
 | `hough_lines` (with `imgproc`) | `hough::hough_lines` of a resident grey edge picture, equal to the CPU |
 | `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
-| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `GaussianBlur`, `Canny`, `Laplacian`, `ConvertScale`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (with `imgproc`) | the operations and their CPU twins |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `WarpAffine`, `GaussianBlur`, `Canny`, `Laplacian`, `ConvertScale`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |

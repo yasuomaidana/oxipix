@@ -43,6 +43,36 @@ where
     for_each_band_from(PARALLEL_MIN_ELEMENTS, out, row_len, work);
 }
 
+/// Rows in each band of [`for_each_fine_band`].
+const FINE_ROWS: usize = 8;
+
+/// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
+/// or whose cores differ in speed: idle threads steal the bands that are left, so no thread is left alone with a
+/// long one at the end.
+#[inline(always)]
+pub fn for_each_fine_band<T, F>(out: &mut [T], row_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    #[cfg(any(test, feature = "test-hooks"))]
+    let min = FORCED_MIN.get().unwrap_or(PARALLEL_MIN_ELEMENTS);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let min = PARALLEL_MIN_ELEMENTS;
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if row_len > 0 && out.len() >= min {
+            out.par_chunks_mut(FINE_ROWS * row_len)
+                .enumerate()
+                .for_each(|(band, rows)| work(band * FINE_ROWS, rows));
+            return;
+        }
+    }
+    let _ = (min, row_len);
+    work(0, out);
+}
+
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
 /// that are cheap enough per element that the shared threshold is too high. Tests still override it.
 #[inline(always)]
@@ -193,6 +223,28 @@ mod tests {
                 .all(|(y, row)| row.iter().all(|v| *v == y))
         );
         assert_eq!(out.len(), rows * row_len);
+    }
+
+    #[rstest]
+    #[case(usize::MAX, 37)]
+    #[case(0, 37)]
+    #[case(0, 8)]
+    #[case(0, 0)]
+    fn fine_bands_visit_every_row_once(#[case] min: usize, #[case] rows: usize) {
+        let mut out = vec![usize::MAX; rows * 3];
+        with_min_elements(min, || {
+            for_each_fine_band(&mut out, 3, |first, band| {
+                assert!(min != 0 || band.len() <= FINE_ROWS * 3 || !cfg!(feature = "parallel"));
+                for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    row.fill(first + k);
+                }
+            });
+        });
+        assert!(
+            out.chunks(3)
+                .enumerate()
+                .all(|(y, row)| row.iter().all(|v| *v == y))
+        );
     }
 
     #[test]

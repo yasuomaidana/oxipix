@@ -14,3 +14,7 @@ pub(crate) mod hough;
 pub(crate) mod laplacian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod morph;
+#[cfg(feature = "imgproc")]
+mod warp_affine;
+#[cfg(feature = "imgproc")]
+pub use warp_affine::WarpAffine;

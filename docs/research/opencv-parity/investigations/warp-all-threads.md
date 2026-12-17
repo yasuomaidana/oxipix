@@ -10,6 +10,10 @@ Status: **open**. The single-thread cells and the 256 and 1080p all-thread cells
 most 1.05 times OpenCV 5.1.0's). The A4 (2480x3508 RGBA) all-thread cells for `warp_perspective` and `remap` do not
 meet it in every paired round.
 
+**Update (OXI-165):** `warp_affine` and the colour blend were rewritten, and the warps now run on bands of 8 rows,
+which resolved next step 2 (1080p and 4K all-thread cells of `warp_affine` went from about 1.4 to about 1.1 by
+lower quartile when only the band size changed). What is left is in [`../gaps/warp_affine.md`](../gaps/warp_affine.md).
+
 ## Setup
 
 - Apple M3 (4 performance and 4 efficiency cores), shared machine; runs through `scratchpad/queue/bench-queue.sh`
