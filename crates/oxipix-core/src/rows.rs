@@ -43,6 +43,91 @@ where
     for_each_band_from(PARALLEL_MIN_ELEMENTS, out, row_len, work);
 }
 
+/// Threads the calling context may use: the size of the rayon pool it runs in (`ThreadPoolBuilder::install` sets
+/// it), or 1 without the `parallel` feature.
+#[must_use]
+pub fn caller_threads() -> usize {
+    #[cfg(feature = "parallel")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    1
+}
+
+/// [`for_each_band_from`] for kernels of tens of microseconds: bands of `per_band` rows, one task each, and the calling
+/// thread takes bands too. A thread outside the pool would otherwise sleep until the pool woke and finished, which
+/// costs more than such a call; here it starts at once and one task per other thread (at most one per band) helps.
+#[inline(always)]
+pub fn for_each_helped_band<T, F>(
+    min_elements: usize,
+    out: &mut [T],
+    row_len: usize,
+    per_band: usize,
+    work: F,
+) where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    #[cfg(any(test, feature = "test-hooks"))]
+    let min = FORCED_MIN.get().unwrap_or(min_elements);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let min = min_elements;
+    #[cfg(feature = "parallel")]
+    if row_len > 0 && !out.is_empty() && out.len() >= min && rayon::current_num_threads() > 1 {
+        let band_len = per_band.max(1) * row_len;
+        helped_bands(out, band_len, &|band, rows| {
+            work(band * per_band.max(1), rows);
+        });
+        return;
+    }
+    let _ = (min, row_len, per_band);
+    work(0, out);
+}
+
+/// Calls `work(index, band)` on every `band_len` elements of `out` on the rayon pool, the calling thread included.
+#[cfg(feature = "parallel")]
+fn helped_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    if rayon::current_thread_index().is_some() {
+        use rayon::prelude::*;
+        out.par_chunks_mut(band_len)
+            .enumerate()
+            .for_each(|(band, rows)| work(band, rows));
+        return;
+    }
+    let count = out.len().div_ceil(band_len);
+    let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
+    let drain = || {
+        // The lock is held only to take a band, never while `work` runs.
+        let next = || loop {
+            match bands.try_lock() {
+                Ok(mut bands) => break bands.next(),
+                Err(std::sync::TryLockError::Poisoned(bands)) => break bands.into_inner().next(),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+            }
+        };
+        while let Some((band, rows)) = next() {
+            work(band, rows);
+        }
+    };
+    let helpers = rayon::current_num_threads().min(count) - 1;
+    let left = std::sync::atomic::AtomicUsize::new(helpers);
+    rayon::in_place_scope(|scope| {
+        for _ in 0..helpers {
+            scope.spawn(|_| {
+                drain();
+                left.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            });
+        }
+        drain();
+        // Sleeping on the scope and being woken costs more than the last helpers usually still need.
+        let begin = std::time::Instant::now();
+        while left.load(std::sync::atomic::Ordering::Acquire) != 0
+            && begin.elapsed().as_micros() < 50
+        {
+            std::hint::spin_loop();
+        }
+    });
+}
+
 /// Rows in each band of [`for_each_fine_band`].
 #[cfg(any(test, feature = "parallel"))]
 const FINE_ROWS: usize = 8;

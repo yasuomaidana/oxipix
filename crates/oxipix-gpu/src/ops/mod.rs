@@ -93,3 +93,6 @@ pub use remap::Remap;
 pub use warp_affine::WarpAffine;
 #[cfg(feature = "imgproc")]
 pub use warp_perspective::WarpHomography;
+pub(crate) mod pyr_down;
+#[cfg(feature = "imgproc")]
+pub(crate) mod resize;

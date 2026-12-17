@@ -225,25 +225,62 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
     let plan = super::cache::plan(source.channels, source.size.width, target.width);
     for_each_band(out, row_len, |first, band| {
         let rows = band.len() / row_len;
-        let mut stack = [0u8; 2048];
-        let mut heap = if row_len > 1024 {
-            vec![0u8; 2 * row_len]
-        } else {
-            Vec::new()
-        };
-        let buf = if row_len <= 1024 {
-            &mut stack[..2 * row_len]
-        } else {
-            &mut heap[..]
-        };
-        let (s0, s1) = buf.split_at_mut(row_len);
-        let mut ids = [usize::MAX; 2];
-        let mut viter = VerticalIter::new(source.size.height, target.height, first, rows);
-        band.write_rows(row_len, |_, row| {
-            let tap = viter.next().expect("row tap");
-            step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row)
+        with_cache(2 * row_len, |buf| {
+            let (s0, s1) = buf.split_at_mut(row_len);
+            let mut ids = [usize::MAX; 2];
+            let mut viter = VerticalIter::new(source.size.height, target.height, first, rows);
+            band.write_row_pairs(row_len, |_, rows_out| {
+                let tap = viter.next().expect("row tap");
+                if rows_out.len() == row_len {
+                    return step_row(source, stride, &plan, tap, (s0, s1), &mut ids, rows_out);
+                }
+                let next = viter.next().expect("row tap");
+                // Two rows that each gather a pair of source rows of their own: one pass over the tables.
+                let apart = tap.0 != tap.1
+                    && next.0 != next.1
+                    && next.0 != tap.1
+                    && !ids.contains(&tap.0)
+                    && !ids.contains(&next.0);
+                if apart {
+                    let src = |r: usize| &source.data[r * stride..][..stride];
+                    let rows = [src(tap.0), src(tap.1), src(next.0), src(next.1)];
+                    ids[1] = next.1;
+                    ids[0] = usize::MAX;
+                    return simd::gather_quad_and_blend(
+                        rows,
+                        &plan,
+                        (&mut *s0, &mut *s1),
+                        (tap.2, next.2),
+                        rows_out,
+                    );
+                }
+                rows_out.write_two(row_len, |first, second| {
+                    let a = step_row(
+                        source,
+                        stride,
+                        &plan,
+                        tap,
+                        (&mut *s0, &mut *s1),
+                        &mut ids,
+                        first,
+                    );
+                    let b = step_row(source, stride, &plan, next, (s0, s1), &mut ids, second);
+                    (a, b)
+                })
+            })
         })
     })
+}
+
+/// Runs `f` on `len` zeroed bytes: on the stack when they fit (and only as many bytes of it as the row needs).
+fn with_cache<R>(len: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
+    if len <= 512 {
+        f(&mut [0u8; 512][..len])
+    } else if len <= 2048 {
+        f(&mut [0u8; 2048][..len])
+    } else {
+        f(&mut vec![0u8; len])
+    }
 }
 
 #[cfg(test)]

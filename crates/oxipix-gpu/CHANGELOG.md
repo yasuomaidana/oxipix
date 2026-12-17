@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `Resize` chain operation (with `imgproc`): `INTER_LINEAR` of OpenCV's generic code on resident grey and RGBA
+  pictures, byte-equal to `resize` with `ResizeCompat::Portable` (OXI-187).
 - `GaussianBlur` chain operation (with `imgproc`): Gaussian blur of resident grey and RGBA pictures with a radius of
   at most 32, byte-equal to the CPU twin (OXI-172).
 - `Canny` chain operation (with `imgproc`): Canny edges of a resident grey picture, hysteresis included, byte-equal to

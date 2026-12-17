@@ -59,7 +59,11 @@ pub struct GpuContext {
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
+    resize_linear: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
     gaussian: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
+    pyr_down: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
     laplacian: crate::ops::laplacian::Pipelines,
     convert_scale: wgpu::ComputePipeline,
@@ -138,10 +142,18 @@ impl GpuContext {
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
         let morph = pipeline("oxipix rectangular morphology", RECT_MORPH_WGSL);
         let subtract = pipeline("oxipix saturating subtraction", SUBTRACT_WGSL);
+        #[cfg(feature = "imgproc")]
+        let pyr_down = pipeline("oxipix pyr down", crate::ops::pyr_down::WGSL);
+        #[cfg(feature = "imgproc")]
+        let resize_linear = pipeline("oxipix linear resize", crate::ops::resize::WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
             gaussian,
+            #[cfg(feature = "imgproc")]
+            pyr_down,
+            #[cfg(feature = "imgproc")]
+            resize_linear,
             #[cfg(feature = "imgproc")]
             laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -298,7 +310,9 @@ impl GpuContext {
             | KernelId::Undistort
             | KernelId::ResizeExact => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur => &self.gaussian,
+            KernelId::GaussianBlur | KernelId::PyrDown | KernelId::ResizeLinear => {
+                self.filter_pipeline(kernel)
+            }
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
             KernelId::ConvertScale
@@ -327,6 +341,16 @@ impl GpuContext {
             KernelId::AddWeighted => &self.add_weighted,
             KernelId::Subtract => &self.subtract,
             _ => &self.morph,
+        }
+    }
+
+    /// The pipeline of a filter of the `imgproc` feature that is not the Laplacian.
+    #[cfg(feature = "imgproc")]
+    fn filter_pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            KernelId::PyrDown => &self.pyr_down,
+            KernelId::ResizeLinear => &self.resize_linear,
+            _ => &self.gaussian,
         }
     }
 

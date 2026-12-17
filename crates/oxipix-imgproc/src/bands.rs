@@ -96,6 +96,56 @@ where
     })
 }
 
+/// Output elements below which [`for_each_stripe`] splits a picture on the portable path in a few large bands.
+#[cfg(not(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple",
+    not(test)
+)))]
+const SMALL_FROM: usize = 1 << 18;
+
+/// [`for_each_short_band`] for a kernel of tens of microseconds per call (`pyr_down`): the work is cut into
+/// stripes of about 32 KB (at most 128), one task each, on the Apple pool and on the portable path alike, so a
+/// small picture makes two or three tasks and not four per thread.
+#[inline(always)]
+pub(crate) fn for_each_stripe<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    let per_band = stripe_rows(out.len(), row_len.max(1));
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    return split(threshold, per_band, out, row_len, work);
+    // The portable path: the calling thread takes stripes too.
+    #[cfg(not(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    )))]
+    {
+        // Waking a rayon worker costs about a third of the time a small picture takes, so a small picture is split in
+        // as few bands as keep the helpers busy (one helper, then one more per 64 KB), and a large one in stripes.
+        let rows = out.len() / row_len.max(1);
+        let per_band = if out.len() < SMALL_FROM {
+            rows.div_ceil((out.len() >> 16).clamp(2, 8)).max(1)
+        } else {
+            per_band
+        };
+        simd::run_helped(out, threshold, row_len, per_band, &work)
+    }
+}
+
 /// Threads of the machine, read once.
 fn pool_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -120,7 +170,8 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0 && out.len() >= threshold {
+    if row_len > 0 && out.len() >= threshold && oxipix_core::rows::caller_threads() > 1 {
+        // A caller that installed a one-thread rayon pool asked for one thread: the pool honours it.
         return dispatch_bands(out, row_len, work);
     }
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
@@ -139,7 +190,6 @@ fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
 }
 
 /// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).
-#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn stripe_rows(len: usize, row_len: usize) -> usize {
     (len / row_len)
         .div_ceil((len / (1 << 15)).clamp(1, 128))

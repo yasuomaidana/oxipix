@@ -60,5 +60,8 @@ pub use ops::laplacian::Laplacian;
 pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
 #[cfg(feature = "imgproc")]
 pub use ops::{Remap, WarpAffine, WarpHomography};
+pub use ops::pyr_down::PyrDown;
+#[cfg(feature = "imgproc")]
+pub use ops::resize::Resize;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};
