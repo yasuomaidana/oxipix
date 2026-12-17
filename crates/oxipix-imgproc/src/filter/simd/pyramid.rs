@@ -82,10 +82,9 @@ mod neon {
     /// length unless that is under 16.
     #[target_feature(enable = "neon")]
     pub(super) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
-        let len = out
-            .len()
-            .min(rows.iter().map(|r| r.len()).min().unwrap_or(0));
-        if len < 16 {
+        // The rows are as long as `out` or longer: the caller slices them from whole picture rows.
+        let len = out.len();
+        if len < 16 || rows.iter().any(|r| r.len() < len) {
             return 0;
         }
         let [a, b, c, d, e] = rows.map(|r| &r[..len]);

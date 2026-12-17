@@ -124,7 +124,9 @@ fn filter<'a, const C: usize>(
             };
             let sums_row = &mut sums[2 * C..][..row_len];
             let wide = simd::vertical(rows, sums_row);
-            vertical(rows.map(|row| &row[wide..]), &mut sums_row[wide..]);
+            if wide < row_len {
+                vertical(rows.map(|row| &row[wide..]), &mut sums_row[wide..]);
+            }
             for (to, from) in borders {
                 for c in 0..C {
                     sums[to + c] = sums[from + c];
