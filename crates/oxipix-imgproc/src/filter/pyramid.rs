@@ -223,6 +223,22 @@ mod tests {
         }
     }
 
+    /// A picture whose output is past the size where the portable bands are cut in stripes and not in a few
+    /// large bands: spot-checked against the definition, edges and the middle.
+    #[test]
+    fn large_pictures_follow_the_kernel() {
+        let image = noise(1030, 1100, 3);
+        let small = pyr_down(&image);
+        assert_eq!(small.dimensions(), (515, 550));
+        for (x, y) in [(0, 0), (514, 549), (257, 275), (1, 548), (513, 2)] {
+            let want = reference(&image, 2 * x, 2 * y);
+            assert_eq!(
+                f64::from(small.get_pixel(x as u32, y as u32).0[0]),
+                (want + 0.5).floor()
+            );
+        }
+    }
+
     /// Outputs of `cv::pyrDown` from OpenCV 5.1.0 on [`golden_input`].
     #[test]
     fn matches_opencv_golden_values() {
