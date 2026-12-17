@@ -9,8 +9,7 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
-    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
-    WARP_AFFINE_WGSL,
+    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL, WARP_AFFINE_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;

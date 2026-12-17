@@ -42,6 +42,8 @@ pub use op::ResizeExact;
 #[cfg(feature = "imgproc")]
 pub use op::Undistort;
 pub use op::{Convolve3x3, GpuOp, WarpPerspective};
+#[cfg(feature = "imgproc")]
+pub use ops::WarpAffine;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub use ops::add_weighted::AddWeighted;
 #[cfg(feature = "imgproc")]
@@ -58,7 +60,5 @@ pub use ops::hough::hough_lines_async;
 pub use ops::laplacian::Laplacian;
 #[cfg(feature = "imgproc")]
 pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
-#[cfg(feature = "imgproc")]
-pub use ops::WarpAffine;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};
