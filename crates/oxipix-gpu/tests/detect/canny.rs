@@ -1,5 +1,4 @@
 //! The resident Canny against its CPU twin, on every byte. Skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
 use image::{GrayImage, Luma};
 use oxipix_gpu::{Canny, GaussianBlur, GpuContext};

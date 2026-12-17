@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `hough_lines` and `hough_lines_async` (with `imgproc`): the standard line transform of a resident grey edge picture,
   votes and peaks on the device and only the lines read back; bit-equal to `hough::hough_lines`, in the same order
   (OXI-164).
+- `hough_circles` and `hough_circles_async` (with `imgproc`): the circle transform of a resident grey picture; edges,
+  gradient directions, votes, candidate centres and their radii on the device, and only the candidates read back; equal
+  to `hough::hough_circles`, in the same order (OXI-179).
 - `Laplacian` chain operation (with `imgproc`): `normalize_abs` or `scale_abs` of `gradient::laplacian` on a resident
   grey picture, byte-equal to the CPU twin (OXI-174).
 - `Erode` and `Dilate` chain operations (with `imgproc`): rectangular morphology on resident grey pictures, byte-equal
