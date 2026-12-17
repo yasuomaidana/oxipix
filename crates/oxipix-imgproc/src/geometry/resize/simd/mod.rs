@@ -132,6 +132,32 @@ pub(crate) fn gather_pair_and_blend<'a>(
     }
 }
 
+/// Two output rows of `rows = [top0, bottom0, top1, bottom1]` with the weights `w`, into `out` (the two rows),
+/// as [`gather_pair_and_blend`] twice (the caches then hold what the second left in them: its bottom row in
+/// `cache1`).
+#[cfg_attr(target_arch = "aarch64", allow(unused_variables))]
+pub(crate) fn gather_quad_and_blend<'a>(
+    rows: [&[u8]; 4],
+    plan: &Plan,
+    (cache0, cache1): (&mut [u8], &mut [u8]),
+    w: (u16, u16),
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    assert!(
+        rows.iter().all(|r| r.len() >= plan.src_len)
+            && cache1.len() >= plan.dst_len
+            && out.len() == 2 * plan.dst_len
+    );
+    #[cfg(target_arch = "aarch64")]
+    return arch::gather_quad_and_blend(rows, plan, cache1, w, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    out.write_two(plan.dst_len, |first, second| {
+        let a = gather_pair_and_blend(rows[0], rows[1], plan, cache0, cache1, w.0, first);
+        let b = gather_pair_and_blend(rows[2], rows[3], plan, cache0, cache1, w.1, second);
+        (a, b)
+    })
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 /// One row of a shrink by two: `(t[2x] + t[2x+1] + b[2x] + b[2x+1] + 2) >> 2` per channel.
 pub(crate) fn average_rows<'a>(
