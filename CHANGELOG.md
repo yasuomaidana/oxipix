@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::WarpAffine`: the affine warp as a GPU chain operation, byte-equal to the CPU (OXI-165).
 - `core::rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 - `oxipix_gpu::WarpHomography`: the perspective warp as a GPU chain operation, byte-equal to the CPU (OXI-170).
+- `oxipix_gpu::Remap`: remap as a GPU chain operation, byte-equal to the CPU (OXI-176).
 
 ### Changed
 
@@ -36,6 +37,8 @@ All notable changes to this project are documented here. The format follows
 - `core::rows::for_each_fine_band` runs bands on the calling thread too, so short calls do not wait for the pool to
   wake (OXI-170).
 - With `apple-pool`, a warp called from outside a rayon pool runs on the spinning worker pool (OXI-170).
+- Faster `imgproc::warp::remap` (outside pixels are skipped, outputs cleared by the filling threads), and faster
+  warps without `apple-pool` from outside a rayon pool (OXI-176).
 
 ## [0.2.1] - 2026-12-15
 

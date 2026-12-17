@@ -85,8 +85,13 @@ fn fill<const C: usize, const INSIDE: bool>(
     let mut taps = Taps::<C>::new();
     for (k, chunk) in pixels.chunks_mut(CHUNK * C).enumerate() {
         let first = (start + k * CHUNK) as f32;
-        taps.locate::<INSIDE>(source, chunk.len() / C, |_, lane| position(first + lane));
-        taps.blend(source, chunk);
+        let n = chunk.len() / C;
+        taps.locate::<INSIDE>(source, n, |_, lane| position(first + lane));
+        if INSIDE || taps.any_inside(n) {
+            taps.blend(source, chunk);
+        } else {
+            chunk.fill(0);
+        }
     }
 }
 
@@ -94,8 +99,9 @@ fn fill<const C: usize, const INSIDE: bool>(
 enum Positions<'a> {
     /// `RowMap` of each row, and whether the destination is black before the call (a new picture).
     Rows(&'a (dyn Fn(f32) -> RowMap + Sync), bool),
-    /// One source position per destination pixel, row by row.
-    Map(&'a [(f32, f32)]),
+    /// One source position per destination pixel, row by row, and whether the destination is black before the
+    /// call.
+    Map(&'a [(f32, f32)], bool),
 }
 
 /// Fills the rows of `band`, the first of which is destination row `first`, `width` pixels each.
@@ -111,7 +117,9 @@ fn fill_band<const C: usize>(
             Positions::Rows(row_map, black) => {
                 fill_row::<C>(source, row, &row_map(y as f32), *black);
             }
-            Positions::Map(map) => remap_row::<C>(source, row, &map[y * width..][..width]),
+            Positions::Map(map, black) => {
+                remap_row::<C>(source, row, &map[y * width..][..width], *black);
+            }
         }
     }
 }
@@ -230,14 +238,8 @@ pub fn warp_affine<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let mut out = ImageBuffer::new(ow, oh);
-    let matrix = projective(m);
-    sample_into(
-        image,
-        &mut out,
-        &Positions::Rows(&projective_rows(&matrix), true),
-    );
-    out
+    // The affine map is the perspective one with a constant `w = 1`, and the bands arrive black.
+    warp_perspective(image, &projective(m), (ow, oh))
 }
 
 /// The affine map `m` as a 3x3 matrix with a constant `w = 1`, whose division leaves positions unchanged.
@@ -296,11 +298,21 @@ pub fn warp_perspective_into<P>(
 }
 
 /// Fills one destination row of `C`-channel pixels from `positions`, the source position of each of its pixels.
-fn remap_row<const C: usize>(source: &Source<C>, row: &mut [u8], positions: &[(f32, f32)]) {
+fn remap_row<const C: usize>(
+    source: &Source<C>,
+    row: &mut [u8],
+    positions: &[(f32, f32)],
+    black: bool,
+) {
     let mut taps = Taps::<C>::new();
     for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
-        taps.locate::<false>(source, positions.len(), |i, _| positions[i]);
-        taps.blend(source, chunk);
+        // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.
+        if source.reads_any(positions) {
+            taps.locate::<false>(source, positions.len(), |i, _| positions[i]);
+            taps.blend(source, chunk);
+        } else if !black {
+            chunk.fill(0);
+        }
     }
 }
 
@@ -323,9 +335,17 @@ pub fn remap<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let mut out = ImageBuffer::new(ow, oh);
-    remap_into(image, map, &mut out);
-    out
+    assert_one_position_per_pixel(map, (ow, oh));
+    sample_new(image, (ow, oh), &Positions::Map(map, true))
+}
+
+/// Panics unless `map` holds one source position for every pixel of a `width` x `height` picture.
+fn assert_one_position_per_pixel(map: &[(f32, f32)], (width, height): (u32, u32)) {
+    assert_eq!(
+        map.len(),
+        width as usize * height as usize,
+        "remap takes one source position per destination pixel"
+    );
 }
 
 /// [`remap`] into every pixel of an existing picture, whose size is the destination size.
@@ -340,12 +360,8 @@ pub fn remap_into<P>(
 ) where
     P: Pixel<Subpixel = u8>,
 {
-    assert_eq!(
-        map.len(),
-        out.width() as usize * out.height() as usize,
-        "remap takes one source position per destination pixel"
-    );
-    sample_into(image, out, &Positions::Map(map));
+    assert_one_position_per_pixel(map, out.dimensions());
+    sample_into(image, out, &Positions::Map(map, false));
 }
 
 /// Inverse of an affine map `[a, b, c, d, e, f]`, or `None` when it is singular.
@@ -591,6 +607,33 @@ mod tests {
                 .iter()
                 .all(|v| *v == 0)
         );
+    }
+
+    /// Maps that leave whole chunks, whole groups of four and single pixels outside the source, written into a
+    /// used picture: every destination pixel must be what it is when it is remapped on its own.
+    #[test]
+    fn pixels_outside_the_source_are_black_wherever_they_fall_in_a_chunk() {
+        let image = RgbImage::from_fn(9, 7, |x, y| {
+            Rgb([(x * 20 + 9) as u8, (y * 30 + 7) as u8, 99])
+        });
+        let (width, height) = (200u32, 4u32);
+        let map: Vec<(f32, f32)> = (0..width * height)
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                let outside = match y {
+                    0 => true,
+                    1 => x < 64 || (x / 4) % 2 == 0,
+                    2 => x % 3 != 0,
+                    _ => x != 130,
+                };
+                (if outside { -5.0 } else { (x % 9) as f32 }, (x % 7) as f32)
+            })
+            .collect();
+        let mut used = RgbImage::from_pixel(width, height, Rgb([255, 255, 255]));
+        remap_into(&image, &map, &mut used);
+        for (pixel, position) in used.pixels().zip(&map) {
+            assert_eq!(*pixel, *remap(&image, &[*position], (1, 1)).get_pixel(0, 0));
+        }
     }
 
     #[test]

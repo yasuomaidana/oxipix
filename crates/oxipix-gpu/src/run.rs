@@ -5,6 +5,7 @@ use std::sync::Arc;
 use futures_channel::oneshot;
 
 use super::GpuError;
+use super::op::sealed::Step;
 use super::pool::Gpu;
 
 /// Side of the square workgroup of every kernel.
@@ -22,6 +23,15 @@ impl Gpu {
             return Err(GpuError::TooLarge(len));
         }
         Ok(())
+    }
+
+    /// Fails when the device cannot run `step` into a result of `len` bytes.
+    pub(crate) fn check_step(&self, step: &Step, len: u64) -> Result<(), GpuError> {
+        self.check_size(len)?;
+        self.check_grid(step.grid, len)?;
+        step.tables
+            .iter()
+            .try_for_each(|table| self.check_size(table.len() as u64))
     }
 
     /// Fails when `grid` needs more workgroups in a dimension than the device dispatches.

@@ -24,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   `imgproc::warp::warp_affine` on Metal (OXI-165).
 - `WarpHomography` chain operation (with `imgproc`): bilinear perspective warp of resident RGBA pictures, byte-equal
   to `imgproc::warp::warp_perspective` on Metal (OXI-170). `WarpPerspective` is unchanged.
+- `Remap` chain operation (with `imgproc`): bilinear remap of resident RGBA pictures by a map of source positions,
+  byte-equal to `imgproc::warp::remap` on Metal. `GpuChain` now reports a table over the binding limit as
+  `GpuError::TooLarge` (OXI-176).
 
 ## [0.2.1] - 2026-12-15
 

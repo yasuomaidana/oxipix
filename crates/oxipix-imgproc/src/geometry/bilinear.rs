@@ -76,6 +76,15 @@ impl<'a, const C: usize> Source<'a, C> {
             .all(|&(u, v)| (u >= 1.0) & (v >= 1.0) & (u <= right) & (v <= bottom))
     }
 
+    /// Whether any of `positions` is inside the picture.
+    pub(crate) fn reads_any(&self, positions: &[(f32, f32)]) -> bool {
+        let (right, bottom) = self.limit;
+        // `&` and `|` without short cuts, so that the loop runs on vectors.
+        positions.iter().fold(false, |any, &(u, v)| {
+            any | ((u >= 0.0) & (v >= 0.0) & (u <= right) & (v <= bottom))
+        })
+    }
+
     /// The columns of `0..n` whose position is inside the source, for positions whose two coordinates each
     /// only rise or only fall along the row (as `(u + du * x) * inverse` does, rounding included). Each of
     /// the four borders then cuts the row once, so a search finds it without visiting the row; it starts
@@ -181,6 +190,13 @@ impl<const C: usize> Taps<C> {
             *fx = xi.wrapping_sub(x0 << X_BITS);
             *fy = yi.wrapping_sub(y0 << Y_BITS);
         }
+    }
+
+    /// Whether any of the first `n` located pixels is inside the source; where none is, there is nothing to blend.
+    #[inline(always)]
+    pub(crate) fn any_inside(&self, n: usize) -> bool {
+        // `OUTSIDE` is all ones, so the rows and together to it only when every one of them is it.
+        self.row[..n].iter().fold(OUTSIDE, |all, row| all & row) != OUTSIDE
     }
 
     /// Gathers the four neighbours of the first `n` located pixels.

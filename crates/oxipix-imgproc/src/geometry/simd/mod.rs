@@ -316,6 +316,9 @@ fn blend_lanes<const C: usize>(picture: Picture, located: Located, out: &mut [u8
                     packed::<C>(quad::<C>(picture, at, &fx, &fy)),
                 );
             }
+        } else if rows.into_iter().min() == Some(u32::MAX) {
+            // Four pixels outside the source: black, and nothing to read.
+            *slot = [0; 16];
         } else {
             for k in [i, i + 2] {
                 let first = tap::<C>(picture, located, k);

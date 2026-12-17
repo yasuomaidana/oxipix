@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   `remap`), and a new picture is cleared by the threads that fill it (OXI-170).
 - With `apple-pool`, a warp or `remap` called from outside a rayon pool runs on the spinning worker pool, whose
   threads do not have to be woken (OXI-170).
+- `geometry::warp::remap`: runs of pixels outside the source are neither located nor blended, and the output of `remap` and
+  `warp_affine` is cleared by the threads that fill it (OXI-176).
 
 ### Changed
 

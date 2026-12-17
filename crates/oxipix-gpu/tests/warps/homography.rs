@@ -1,10 +1,7 @@
 //! The homography warp of a chain equals the CPU `warp_perspective` byte for byte.
 //! Every test that needs a device is skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
-mod common;
-
-use common::picture;
+use crate::common::picture;
 use image::Rgba;
 use oxipix_gpu::{GpuChannels, GpuContext, GpuOp, WarpHomography};
 use oxipix_imgproc::geometry::warp::{homography, warp_perspective};
