@@ -238,6 +238,18 @@ pub fn match_template(image: &GrayImage, template: &GrayImage, method: Method) -
     ImageBuffer::from_raw(positions as u32, rows as u32, data)
 }
 
+/// `value / norm`, or `value` itself when the norm is zero.
+fn over(value: f64, norm: f64) -> f64 {
+    if norm > 0.0 { value / norm } else { value }
+}
+
+/// Squared error from the correlation and the energies. An all-zero window or template correlates to exactly 0;
+/// the transform leaves rounding noise there.
+fn squared_error(raw: f64, energy: f64, t: f64) -> f64 {
+    let raw = if energy * t > 0.0 { raw } else { 0.0 };
+    (energy - 2.0 * raw + t).max(0.0)
+}
+
 /// One row of scores for `method`.
 fn score_row(
     method: Method,
@@ -247,24 +259,18 @@ fn score_row(
     terms: Terms,
 ) {
     let t = terms.template_energy;
-    // An all-zero window or template correlates to exactly 0; the transform leaves rounding noise there.
-    let live = |energy: f64| energy * t > 0.0;
     match method {
-        Method::Sse => finish_row(out, corr, windows, terms, |raw, energy| {
-            let raw = if live(energy) { raw } else { 0.0 };
-            (energy - 2.0 * raw + t).max(0.0) as f32
+        Method::Sse => finish_row(out, corr, windows, terms, |raw, e| {
+            squared_error(raw, e, t) as f32
         }),
-        Method::SseNormalized => finish_row(out, corr, windows, terms, |raw, energy| {
-            let norm = (energy * t).sqrt();
-            let raw = if norm > 0.0 { raw } else { 0.0 };
-            let sse = (energy - 2.0 * raw + t).max(0.0);
-            (if norm > 0.0 { sse / norm } else { sse }) as f32
+        Method::SseNormalized => finish_row(out, corr, windows, terms, |raw, e| {
+            over(squared_error(raw, e, t), (e * t).sqrt()) as f32
         }),
-        Method::Ccorr => finish_row(out, corr, windows, terms, |raw, energy| {
-            (if live(energy) { raw } else { 0.0 }) as f32
+        Method::Ccorr => finish_row(out, corr, windows, terms, |raw, e| {
+            (if e * t > 0.0 { raw } else { 0.0 }) as f32
         }),
-        Method::CcorrNormalized => finish_row(out, corr, windows, terms, |raw, energy| {
-            let norm = (energy * t).sqrt();
+        Method::CcorrNormalized => finish_row(out, corr, windows, terms, |raw, e| {
+            let norm = (e * t).sqrt();
             (if norm > 0.0 { raw / norm } else { 0.0 }) as f32
         }),
     }

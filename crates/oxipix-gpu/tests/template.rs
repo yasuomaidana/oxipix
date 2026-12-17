@@ -17,10 +17,12 @@ fn context() -> Option<GpuContext> {
 }
 
 fn noise(width: u32, height: u32, seed: u32) -> GrayImage {
-    let mut state = seed;
+    let mut state = seed | 1;
     GrayImage::from_fn(width, height, |_, _| {
-        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        Luma([(state >> 24) as u8])
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        Luma([(state >> 11) as u8])
     })
 }
 
