@@ -30,6 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   thread radii up to 3 keep no whole intermediate picture. Outputs are unchanged (OXI-168).
 - `warp_affine` skips the destination pixels outside the source, and the bilinear blend of 3- and 4-channel pictures
   (the warps and `remap`) uses NEON on aarch64. Outputs are unchanged (OXI-165).
+- With `apple-pool`, the small-window Gaussian blur runs its bands on the same spinning worker pool as the Canny bands
+  that follow it, so `canny::canny` is no longer slower than without `apple-pool`, and the blur itself is up to twice
+  as fast from 640x480 up. Outputs are unchanged (OXI-178).
 
 ## [0.2.1] - 2026-12-15
 

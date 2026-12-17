@@ -165,6 +165,24 @@ mod tests {
     }
 
     #[test]
+    fn fill_zeroed_hands_over_a_zeroed_slice_and_keeps_what_is_written() {
+        let out = filled(300, |buf| {
+            for_each_band(1 << 10, buf, 10, |first, band| {
+                band.fill_zeroed(|rows| {
+                    assert!(rows.iter().all(|&v| v == 0));
+                    for (k, row) in rows.chunks_exact_mut(10).enumerate() {
+                        row[3] = (first + k) as u8 + 1;
+                    }
+                })
+            })
+        });
+        for (y, row) in out.chunks(10).enumerate() {
+            assert_eq!(row[3], y as u8 + 1);
+            assert_eq!(row.iter().filter(|&&v| v != 0).count(), 1);
+        }
+    }
+
+    #[test]
     fn fallback_path_fills_every_row_and_honours_the_production_threshold() {
         // Below the effective threshold: one band, whatever the features.
         assert_eq!(bands_for(usize::MAX, 1 << 19), 1);
