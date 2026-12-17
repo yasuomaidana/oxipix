@@ -35,6 +35,7 @@ use simd::OutBuf;
 /// Output elements below which a resize runs on the calling thread. The kernels take tens of microseconds for a
 /// small picture, so the pool that spins (Apple) pays from 16 K elements and the rayon pool, whose threads
 /// have to be woken, from 128 K.
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))]
 const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
     feature = "apple-pool",
     feature = "parallel",
@@ -47,11 +48,20 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
 
 /// [`crate::bands::for_each_stripe`] for the resize kernels: stripes of about 32 KB, which the calling thread helps
 /// to run.
-pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    crate::bands::for_each_stripe(PARALLEL_MIN_ELEMENTS, out, row_len, work)
+    #[cfg(feature = "parallel")]
+    if oxipix_core::rows::caller_threads() > 1 {
+        return crate::bands::for_each_stripe(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+    }
+    // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
+    let _ = row_len;
+    let (start, len) = (out.as_mut_ptr().cast_const(), out.len());
+    let done = work(0, out);
+    assert!(done.as_ptr() == start && done.len() == len);
+    done
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
