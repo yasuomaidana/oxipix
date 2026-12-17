@@ -9,7 +9,7 @@
 //! [`for_each_band`]); every band does the same arithmetic as the sequential path, so both give identical
 //! results. The 1-D transforms come from `zaft` and are planned once per size and thread.
 
-use crate::rows::for_each_band;
+use crate::rows::for_each_band_from;
 use num_complex::Complex;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -50,6 +50,18 @@ fn scratch(len: usize) -> Vec<Complex<f32>> {
 /// Number of complex values in the half spectrum of a row of `width` reals.
 const fn half_len(width: usize) -> usize {
     width / 2 + 1
+}
+
+/// Elements (complex values) from which a pass runs on the pool: one costs tens of nanoseconds, so a band of this
+/// size outlasts the cost of waking a worker.
+const PARALLEL_FROM: usize = 1 << 14;
+
+fn for_each_band<T, F>(out: &mut [T], row_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    for_each_band_from(PARALLEL_FROM, out, row_len, work);
 }
 
 /// Columns (or rows) moved together: one cache line of complex values.

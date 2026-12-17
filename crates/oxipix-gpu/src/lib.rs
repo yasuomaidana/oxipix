@@ -56,5 +56,9 @@ pub use ops::hough::hough_lines;
 pub use ops::hough::hough_lines_async;
 #[cfg(feature = "imgproc")]
 pub use ops::laplacian::Laplacian;
+#[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+pub use ops::template::match_template;
+#[cfg(feature = "imgproc")]
+pub use ops::template::match_template_async;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};
