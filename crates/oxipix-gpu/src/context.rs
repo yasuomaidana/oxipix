@@ -288,11 +288,11 @@ impl GpuContext {
             #[cfg(feature = "imgproc")]
             KernelId::Canny => unreachable!("Canny records its own passes"),
             KernelId::Convolve3x3 => &self.convolve,
-            KernelId::WarpPerspective => &self.warp,
-            KernelId::WarpAffine => &self.warp_affine,
-            KernelId::WarpHomography => &self.warp_homography,
-            KernelId::Undistort => &self.undistort,
-            KernelId::ResizeExact => &self.resize_exact,
+            KernelId::WarpPerspective
+            | KernelId::WarpAffine
+            | KernelId::WarpHomography
+            | KernelId::Undistort
+            | KernelId::ResizeExact => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
@@ -301,6 +301,17 @@ impl GpuContext {
             | KernelId::AddWeighted
             | KernelId::Morph
             | KernelId::Subtract => self.pointwise_pipeline_of(kernel),
+        }
+    }
+
+    /// The pipeline of a kernel that warps or resamples a picture.
+    fn geometry_pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            KernelId::WarpPerspective => &self.warp,
+            KernelId::WarpAffine => &self.warp_affine,
+            KernelId::WarpHomography => &self.warp_homography,
+            KernelId::Undistort => &self.undistort,
+            _ => &self.resize_exact,
         }
     }
 
