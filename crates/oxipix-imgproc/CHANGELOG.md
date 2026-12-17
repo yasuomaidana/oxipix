@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
+  a binomial Gaussian), built only when its bytes provably equal those of the `f32` reference (OXI-182).
+
 ### Performance
 
 - `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
@@ -15,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
+  a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
+  (OXI-182).
 - `equalize::equalize_hist` is faster: the lookup of every pixel uses NEON `tbl` on AArch64, and with `parallel` the
   histogram and the lookup run on row bands from a quarter of a megapixel. Every output byte is unchanged (OXI-180).
 - `threshold::histogram`, `threshold::otsu_level` and `equalize::equalize_hist` are faster (up to 30 % on photos with

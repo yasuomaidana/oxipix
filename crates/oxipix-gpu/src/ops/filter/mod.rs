@@ -2,6 +2,7 @@
 //! rectangular morphology.
 
 pub(crate) mod bilateral;
+pub(crate) mod filter2d;
 pub(crate) mod gaussian;
 pub(crate) mod laplacian;
 pub(crate) mod morph;
