@@ -199,16 +199,9 @@ fn fft_kernels_agree_exactly(#[case] w: u32, #[case] h: u32) {
 #[test]
 fn resize_agrees_on_many_shapes() {
     use image::{GrayImage, RgbaImage};
-    let shapes = [
-        (1, 40),
-        (40, 1),
-        (5, 7),
-        (15, 9),
-        (17, 17),
-        (33, 31),
-        (100, 75),
-        (257, 129),
-    ];
+    let widths = [1, 40, 5, 15, 17, 33, 100, 257];
+    let heights = [40, 1, 7, 9, 17, 31, 75, 129];
+    let shapes = widths.into_iter().zip(heights);
     let scales = [(1, 3), (1, 2), (3, 4), (3, 2), (2, 1), (3, 1)];
     let modes = [
         ResizeCompat::KleidiCv,
