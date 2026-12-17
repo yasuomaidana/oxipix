@@ -306,6 +306,14 @@ mod tests {
     type Blend = for<'a> fn(&[i16], &[i16], (i32, i32), OutBuf<'a>) -> &'a mut [u8];
 
     #[test]
+    fn a_window_step_is_a_whole_number_of_pixels() {
+        assert_eq!(
+            [1, 2, 3, 4].map(Columns::advance),
+            [STEP, STEP, STEP - 1, STEP]
+        );
+    }
+
+    #[test]
     fn the_gpu_axis_words_are_the_taps_flattened() {
         assert_eq!(portable_axis(10, 20, true)[15..18], [2, 1536, 512]);
         assert_eq!(portable_axis(10, 20, false)[..3], [u32::MAX, 512, 1536]);
