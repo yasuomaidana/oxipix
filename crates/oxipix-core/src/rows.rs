@@ -53,6 +53,81 @@ pub fn caller_threads() -> usize {
     1
 }
 
+/// [`for_each_band_from`] for kernels of tens of microseconds: bands of `per_band` rows, one task each, and the calling
+/// thread takes bands too. A thread outside the pool would otherwise sleep until the pool woke and finished, which
+/// costs more than such a call; here it starts at once and one task per other thread (at most one per band) helps.
+#[inline(always)]
+pub fn for_each_helped_band<T, F>(
+    min_elements: usize,
+    out: &mut [T],
+    row_len: usize,
+    per_band: usize,
+    work: F,
+) where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    #[cfg(any(test, feature = "test-hooks"))]
+    let min = FORCED_MIN.get().unwrap_or(min_elements);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let min = min_elements;
+    #[cfg(feature = "parallel")]
+    if row_len > 0 && !out.is_empty() && out.len() >= min && rayon::current_num_threads() > 1 {
+        let band_len = per_band.max(1) * row_len;
+        helped_bands(out, band_len, &|band, rows| {
+            work(band * per_band.max(1), rows);
+        });
+        return;
+    }
+    let _ = (min, row_len, per_band);
+    work(0, out);
+}
+
+/// Calls `work(index, band)` on every `band_len` elements of `out` on the rayon pool, the calling thread included.
+#[cfg(feature = "parallel")]
+fn helped_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    if rayon::current_thread_index().is_some() {
+        use rayon::prelude::*;
+        out.par_chunks_mut(band_len)
+            .enumerate()
+            .for_each(|(band, rows)| work(band, rows));
+        return;
+    }
+    let count = out.len().div_ceil(band_len);
+    let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
+    let drain = || {
+        // The lock is held only to take a band, never while `work` runs.
+        let next = || loop {
+            match bands.try_lock() {
+                Ok(mut bands) => break bands.next(),
+                Err(std::sync::TryLockError::Poisoned(bands)) => break bands.into_inner().next(),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+            }
+        };
+        while let Some((band, rows)) = next() {
+            work(band, rows);
+        }
+    };
+    let helpers = rayon::current_num_threads().min(count) - 1;
+    let left = std::sync::atomic::AtomicUsize::new(helpers);
+    rayon::in_place_scope(|scope| {
+        for _ in 0..helpers {
+            scope.spawn(|_| {
+                drain();
+                left.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            });
+        }
+        drain();
+        // Sleeping on the scope and being woken costs more than the last helpers usually still need.
+        let begin = std::time::Instant::now();
+        while left.load(std::sync::atomic::Ordering::Acquire) != 0
+            && begin.elapsed().as_micros() < 50
+        {
+            std::hint::spin_loop();
+        }
+    });
+}
+
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
 /// that are cheap enough per element that the shared threshold is too high. Tests still override it.
 #[inline(always)]
@@ -150,6 +225,61 @@ pub fn clamp_row(y: usize, dy: isize, height: usize) -> usize {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    /// The first row of every band [`for_each_helped_band`] hands out for `rows` rows of 3 in bands of 4 rows, after
+    /// checking that the bands cover the rows once each.
+    fn helped_band_starts(min: usize, rows: usize) -> Vec<usize> {
+        let starts = std::sync::Mutex::new(Vec::new());
+        let mut out = vec![usize::MAX; rows * 3];
+        for_each_helped_band(min, &mut out, 3, 4, |first, band| {
+            starts.lock().expect("no band panics").push(first);
+            for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                row.fill(first + k);
+            }
+        });
+        assert!(
+            out.chunks(3)
+                .enumerate()
+                .all(|(y, row)| row.iter().all(|v| *v == y))
+        );
+        let mut starts = starts.into_inner().expect("no band panics");
+        starts.sort_unstable();
+        starts
+    }
+
+    #[rstest]
+    #[case(usize::MAX, 37)]
+    #[case(0, 37)]
+    #[case(0, 1)]
+    #[case(0, 0)]
+    fn helped_bands_visit_every_row_once(#[case] min: usize, #[case] rows: usize) {
+        let starts = helped_band_starts(min, rows);
+        assert!(starts.len() <= rows.div_ceil(4).max(1));
+    }
+
+    /// With the feature, the bands are `per_band` rows each, from outside a pool and from a thread of one.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn helped_bands_are_whole_bands_in_and_out_of_a_pool() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .expect("a pool of three threads");
+        let want: Vec<usize> = (0..10).map(|b| b * 4).collect();
+        assert_eq!(helped_band_starts(0, 40), want);
+        assert_eq!(pool.install(|| helped_band_starts(0, 40)), want);
+        // A pool of one thread keeps the work on the calling thread: one band.
+        let one = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one thread");
+        assert_eq!(one.install(|| helped_band_starts(0, 40)), [0]);
+    }
+
+    #[test]
+    fn the_callers_threads_are_at_least_one() {
+        assert!(caller_threads() >= 1);
+    }
 
     #[test]
     fn accumulate_adds_the_weighted_source() {

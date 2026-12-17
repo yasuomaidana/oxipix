@@ -112,10 +112,16 @@ fn filter<'a, const C: usize>(
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];
         band.write_rows(out_row, |k, dst| {
             let y = 2 * (first + k) as isize;
-            let rows = std::array::from_fn(|t| {
-                let row = reflect_101(y + t as isize - 2, height);
-                &raw[row * row_len..][..row_len]
-            });
+            // Rows 2 above to 2 below, mirrored only near the top and the bottom of the picture.
+            let rows = if y >= 2 && (y as usize) + 2 < height {
+                let first = &raw[(y as usize - 2) * row_len..][..5 * row_len];
+                std::array::from_fn(|t| &first[t * row_len..][..row_len])
+            } else {
+                std::array::from_fn(|t| {
+                    let row = reflect_101(y + t as isize - 2, height);
+                    &raw[row * row_len..][..row_len]
+                })
+            };
             let sums_row = &mut sums[2 * C..][..row_len];
             let wide = simd::vertical(rows, sums_row);
             vertical(rows.map(|row| &row[wide..]), &mut sums_row[wide..]);

@@ -144,6 +144,22 @@ pub(super) fn run_rows<'a>(
     unsafe { out.assume_init() }
 }
 
+/// [`run_rows`] with the calling thread taking bands (`per_band` rows each) with the pool's.
+pub(super) fn run_helped<'a>(
+    out: OutBuf<'a>,
+    threshold: usize,
+    row_len: usize,
+    per_band: usize,
+    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
+) -> &'a mut [u8] {
+    let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
+        check_slice(band, |buf| work(first, buf));
+    };
+    crate::rows::for_each_helped_band(threshold, &mut *out.0, row_len, per_band, adapter);
+    // SAFETY: `for_each_helped_band` executed `adapter` across all rows and verified every band's slice.
+    unsafe { out.assume_init() }
+}
+
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 #[repr(align(64))]
 struct CachePadded(AtomicUsize);

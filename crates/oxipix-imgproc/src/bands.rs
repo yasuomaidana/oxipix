@@ -105,7 +105,21 @@ where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     let per_band = stripe_rows(out.len(), row_len.max(1));
-    split(threshold, per_band, out, row_len, work)
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    return split(threshold, per_band, out, row_len, work);
+    // The portable path: the calling thread takes stripes too.
+    #[cfg(not(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    )))]
+    simd::run_helped(out, threshold, row_len, per_band, &work)
 }
 
 /// Threads of the machine, read once.
