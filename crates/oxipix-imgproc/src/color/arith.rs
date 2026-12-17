@@ -314,7 +314,7 @@ mod tests {
     use crate::rows::with_min_elements;
     use crate::testing::noise;
     use image::{GrayImage, Luma, Rgb, RgbImage};
-    use rstest::rstest;
+    use rstest::{fixture, rstest};
 
     #[rstest]
     #[case(0.5, 0.5, 0.0)]
@@ -346,11 +346,26 @@ mod tests {
     }
 
     /// Two pictures that together hold every pair of 8-bit values once.
+    #[fixture]
     fn every_pair() -> (GrayImage, GrayImage) {
         (
             GrayImage::from_fn(256, 256, |_, y| Luma([y as u8])),
             GrayImage::from_fn(256, 256, |x, _| Luma([x as u8])),
         )
+    }
+
+    /// [`add_weighted`] of the two pictures equals the definition at every pixel.
+    fn assert_follows_definition((a, b): &(GrayImage, GrayImage), weights: (f32, f32, f32)) {
+        let want: Vec<u8> = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| weighted(*x, *y, weights))
+            .collect();
+        assert_eq!(
+            add_weighted(a, b, weights).unwrap().into_raw(),
+            want,
+            "{weights:?}"
+        );
     }
 
     #[rstest]
@@ -375,18 +390,12 @@ mod tests {
     #[case::infinite(1.0, 1.0, f32::INFINITY)]
     #[case::minus_infinity(1.0, f32::NEG_INFINITY, 0.0)]
     fn every_pair_of_values_follows_the_definition(
+        every_pair: (GrayImage, GrayImage),
         #[case] alpha: f32,
         #[case] beta: f32,
         #[case] gamma: f32,
     ) {
-        let (a, b) = every_pair();
-        let weights = (alpha, beta, gamma);
-        let want: Vec<u8> = a
-            .iter()
-            .zip(b.iter())
-            .map(|(x, y)| weighted(*x, *y, weights))
-            .collect();
-        assert_eq!(add_weighted(&a, &b, weights).unwrap().into_raw(), want);
+        assert_follows_definition(&every_pair, (alpha, beta, gamma));
     }
 
     #[rstest]
@@ -423,9 +432,8 @@ mod tests {
 
     /// Every pair of values, for weights from a small generator: signs, magnitudes from 1e-3 to 1e3, and gammas
     /// with and without a fraction. A different rounding anywhere in the `f32` sum would show on some pair.
-    #[test]
-    fn many_weights_follow_the_definition_on_every_pair() {
-        let (a, b) = every_pair();
+    #[rstest]
+    fn many_weights_follow_the_definition_on_every_pair(every_pair: (GrayImage, GrayImage)) {
         let mut state = 0x9E37_79B9_u32;
         let mut next = move || {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -439,16 +447,7 @@ mod tests {
                 weight(2.0),
                 weight(300.0) * (next() * 2.0).floor(),
             );
-            let want: Vec<u8> = a
-                .iter()
-                .zip(b.iter())
-                .map(|(x, y)| weighted(*x, *y, weights))
-                .collect();
-            assert_eq!(
-                add_weighted(&a, &b, weights).unwrap().into_raw(),
-                want,
-                "{weights:?}"
-            );
+            assert_follows_definition(&every_pair, weights);
         }
     }
 

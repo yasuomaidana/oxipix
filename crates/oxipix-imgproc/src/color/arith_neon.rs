@@ -15,20 +15,13 @@ const LARGEST: f32 = (1u128 << 100) as f32;
 
 /// Where in the 32 bytes `(input, [0x4B; 16])` each byte of the four floats of one step comes from: the input
 /// byte, two zeros (an index of 32 or more) and byte 0 of the constant, 0x4B, the top byte of 2^23.
-const fn lookup(step: usize) -> [u8; 16] {
-    let mut idx = [0; 16];
-    let mut lane = 0;
-    while lane < 4 {
-        idx[4 * lane] = (4 * step + lane) as u8;
-        idx[4 * lane + 1] = 255;
-        idx[4 * lane + 2] = 255;
-        idx[4 * lane + 3] = 16;
-        lane += 1;
-    }
-    idx
+fn lookup(step: usize) -> [u8; 16] {
+    std::array::from_fn(|i| match i % 4 {
+        0 => (4 * step + i / 4) as u8,
+        3 => 16,
+        _ => 255,
+    })
 }
-
-const LOOKUPS: [[u8; 16]; 4] = [lookup(0), lookup(1), lookup(2), lookup(3)];
 
 /// Whether [`blend`] equals the scalar loop for these weights: all finite, and `alpha` and `beta` small enough
 /// for `alpha * 2^23` to be finite.
@@ -66,7 +59,7 @@ pub(super) fn blend<'a, const ADD: bool>(
     // SAFETY: NEON is always there on aarch64; every load reads 16 bytes of an input chunk, every store writes
     // 16 bytes at `done`, which stays below `out.len()` because the chunks are as many as `out.len() / 16`.
     unsafe {
-        let lookups = LOOKUPS.map(|idx| vld1q_u8(idx.as_ptr()));
+        let lookups = [0, 1, 2, 3].map(|step| vld1q_u8(lookup(step).as_ptr()));
         let (alpha_v, beta_v, gamma_v) =
             (vdupq_n_f32(alpha), vdupq_n_f32(beta), vdupq_n_f32(gamma));
         let (alpha_c, beta_c) = (
