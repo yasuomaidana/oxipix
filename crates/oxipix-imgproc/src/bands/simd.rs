@@ -140,6 +140,23 @@ pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> 
     out
 }
 
+/// [`super::for_each_band`] for a picture that is already initialised: calls `work(first_row, band)` on bands of
+/// whole rows of `data`, so that a second pass over a picture goes to the same threads as the pass that made it.
+pub(crate) fn for_each_band_in_place<F>(threshold: usize, data: &mut [u8], row_len: usize, work: F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let len = data.len();
+    // SAFETY: `data` is exclusively borrowed for the call and valid for writes of `len` bytes.
+    let out = unsafe { OutBuf::from_raw_parts_mut(data.as_mut_ptr(), len) };
+    super::for_each_band(threshold, out, row_len, |first, band| {
+        // SAFETY: every byte of `band` was initialised before it was handed out, and `work` only overwrites them.
+        let rows = unsafe { band.assume_init() };
+        work(first, rows);
+        rows
+    });
+}
+
 pub(super) fn run_rows<'a>(
     out: OutBuf<'a>,
     threshold: usize,

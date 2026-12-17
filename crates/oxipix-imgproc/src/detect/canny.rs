@@ -13,7 +13,7 @@
 mod flood;
 mod rows;
 
-use crate::bands::{filled, for_each_band};
+use crate::bands::{filled, for_each_band, for_each_band_in_place};
 use crate::blur::gaussian_blur;
 use crate::gradient::Response;
 use flood::{flood, strong};
@@ -30,6 +30,10 @@ const STRONG: u8 = 255;
 
 /// Pixels from which the rows are split into bands: about 3 ns of work each.
 const PARALLEL_FROM: usize = 1 << 16;
+
+/// Most bands of rows a picture is split into. The worker pool would cut a large picture into more, shorter
+/// bands, and every band border is a seam that the last flood has to follow.
+const MAX_BANDS: usize = 32;
 
 /// Pixels from which the last pass, which only clears the weak pixels, is split too.
 const CLEAR_PARALLEL_FROM: usize = 1 << 21;
@@ -50,7 +54,10 @@ fn edges(
     // Strong pixels on the first and last row of each band.
     let seams = Mutex::new(Vec::new());
     let mut state = filled(width * height, |out| {
-        for_each_band(PARALLEL_FROM, out, width, |first, band| {
+        // Rows in a unit of the bands: a picture is cut in at most `MAX_BANDS` of them.
+        let unit = height.div_ceil(MAX_BANDS);
+        for_each_band(PARALLEL_FROM, out, width * unit, |first, band| {
+            let first = first * unit;
             let mut candidates = Candidates::new(source, (width, height), thresholds, first);
             let mut line = vec![0u8; width];
             let done = band.write_rows(width, |k, row| {
@@ -71,7 +78,7 @@ fn edges(
     });
     let seams = seams.into_inner().unwrap_or_else(PoisonError::into_inner);
     flood(&mut state, width, seams);
-    crate::rows::for_each_band_from(CLEAR_PARALLEL_FROM, &mut state, width, |_, band| {
+    for_each_band_in_place(CLEAR_PARALLEL_FROM, &mut state, width, |_, band| {
         for s in band {
             *s = if *s == STRONG { STRONG } else { 0 };
         }
