@@ -303,11 +303,8 @@ mod tests {
                 // Whole steps (none without a SIMD pass); NEON adds one overlapping step for the rest.
                 let step = vector_step(C);
                 let whole = out_w / step * step * usize::from(step < usize::MAX);
-                let want = if cfg!(target_arch = "aarch64") && out_w >= step {
-                    out_w
-                } else {
-                    whole
-                };
+                let overlapped = usize::from(cfg!(target_arch = "aarch64") && out_w >= step);
+                let want = whole + overlapped * (out_w - whole);
                 assert_eq!(done, want, "{C}, width {width}");
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
