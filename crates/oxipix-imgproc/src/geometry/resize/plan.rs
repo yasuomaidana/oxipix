@@ -32,12 +32,34 @@ pub(crate) struct Table {
     pub(crate) out: u32,
 }
 
+impl Table {
+    /// When byte `k` takes the source bytes `o + 2k` and `o + 2k + 1` for one `o`, moves the window to start at `o`
+    /// (it then lies in `0..32`, inside the old one) and returns true.
+    fn make_pairs(&mut self) -> bool {
+        let o = self.left[0];
+        let regular = (0..16).all(|k| {
+            usize::from(o) + 2 * k + 1 < 255
+                && self.left[k] == o + 2 * k as u8
+                && self.right[k] == self.left[k] + 1
+        });
+        if regular {
+            self.base += u32::from(o);
+            self.left = std::array::from_fn(|k| 2 * k as u8);
+            self.right = std::array::from_fn(|k| 2 * k as u8 + 1);
+        }
+        regular
+    }
+}
+
 /// Consecutive blocks of a row that are applied the same way.
 pub(crate) enum Segment {
     /// Blocks of `len` bytes (8 or 16) that load a window of `regs` registers (1 to 3) and look up in it.
     Tables {
         regs: usize,
         len: usize,
+        /// Every block takes the even bytes as left and the odd bytes as right neighbours of a 32 byte window
+        /// (a shrink by two of a grey picture): a de-interleaving load replaces the lookups.
+        pairs: bool,
         tables: Vec<Table>,
     },
     /// A block that needs bytes outside its window.
@@ -204,17 +226,22 @@ impl Builder {
         for k in 0..len {
             (block.left[k], block.right[k], block.weight[k]) = tap(k);
         }
-        let Some(table) = self.lookup(&block, window) else {
+        let Some(mut table) = self.lookup(&block, window) else {
             self.segments.push(Segment::Loose(block));
             return;
         };
-        let regs = window.len as usize / 16;
+        let mut regs = window.len as usize / 16;
+        let pairs = self.channels == 1 && len == 16 && table.make_pairs();
+        if pairs {
+            regs = 2;
+        }
         if let Some(Segment::Tables {
             regs: r,
             len: l,
+            pairs: p,
             tables,
         }) = self.segments.last_mut()
-            && (*r, *l) == (regs, len)
+            && (*r, *l, *p) == (regs, len, pairs)
         {
             tables.push(table);
             return;
@@ -222,6 +249,7 @@ impl Builder {
         self.segments.push(Segment::Tables {
             regs,
             len,
+            pairs,
             tables: vec![table],
         });
     }
@@ -481,6 +509,57 @@ mod tests {
         let (tables, loose) = segments(&Plan::new(channels, sw, dw));
         assert!(tables > 0);
         assert!(loose <= max_loose, "got {loose} loose blocks");
+    }
+
+    /// How many 16 byte blocks of `plan` use the de-interleaving load.
+    fn paired(plan: &Plan) -> usize {
+        plan.segments
+            .iter()
+            .map(|s| match s {
+                Segment::Tables {
+                    pairs: true,
+                    tables,
+                    ..
+                } => tables.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    #[rstest]
+    #[case(1, 1920, 960, true)]
+    #[case(1, 256, 128, true)]
+    #[case(1, 451, 225, true)]
+    #[case(1, 64, 53, false)]
+    #[case(1, 64, 128, false)]
+    #[case(3, 1920, 960, false)]
+    #[case(4, 1920, 960, false)]
+    fn a_grey_shrink_by_two_pairs_even_and_odd_bytes(
+        #[case] channels: usize,
+        #[case] sw: usize,
+        #[case] dw: usize,
+        #[case] pairs: bool,
+    ) {
+        let plan = Plan::new(channels, sw, dw);
+        assert_eq!(paired(&plan) > 0, pairs);
+        // Pair windows stay inside the row and their indices still describe the same bytes.
+        for segment in &plan.segments {
+            if let Segment::Tables {
+                pairs: true,
+                tables,
+                regs,
+                ..
+            } = segment
+            {
+                assert_eq!(*regs, 2);
+                for t in tables {
+                    assert!(t.base as usize + 32 <= sw);
+                    assert!(
+                        (0..16).all(|k| t.left[k] == 2 * k as u8 && t.right[k] == t.left[k] + 1)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
