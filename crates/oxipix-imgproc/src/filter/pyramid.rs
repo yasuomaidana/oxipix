@@ -282,13 +282,15 @@ mod tests {
                 });
                 let done = out_w - tail_bytes.get() / C;
                 assert!(done <= out_w);
-                // Whole steps only (none without a SIMD pass).
+                // Whole steps (none without a SIMD pass); NEON adds one overlapping step for the rest.
                 let step = vector_step(C);
-                assert_eq!(
-                    done,
-                    out_w / step * step * usize::from(step < usize::MAX),
-                    "{C}, width {width}"
-                );
+                let whole = out_w / step * step * usize::from(step < usize::MAX);
+                let want = if cfg!(target_arch = "aarch64") && out_w >= step {
+                    out_w
+                } else {
+                    whole
+                };
+                assert_eq!(done, want, "{C}, width {width}");
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
         }
