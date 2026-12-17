@@ -14,3 +14,5 @@ pub(crate) mod hough;
 pub(crate) mod laplacian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod pyr_down;
+#[cfg(feature = "imgproc")]
+pub(crate) mod resize;

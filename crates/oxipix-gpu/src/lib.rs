@@ -58,5 +58,7 @@ pub use ops::hough::hough_lines_async;
 pub use ops::laplacian::Laplacian;
 #[cfg(feature = "imgproc")]
 pub use ops::pyr_down::PyrDown;
+#[cfg(feature = "imgproc")]
+pub use ops::resize::Resize;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};
