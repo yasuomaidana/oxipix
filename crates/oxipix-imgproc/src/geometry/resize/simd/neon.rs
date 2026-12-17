@@ -302,12 +302,64 @@ unsafe fn column<const NEAR: u16, const FAR: u16, const SHIFT: i32>(
 /// [`super::blend_generic`]: the scalar loop is already vector code on NEON.
 pub(crate) use generic::blend_scalar as blend_generic;
 
-/// [`super::horizontal`]: the scalar loop (NEON is not needed for the gate on this mode).
+/// [`super::horizontal`]: sixteen output elements per step, their sources picked from 64 bytes of the row by two
+/// table lookups (see [`generic::Window`]); what the windows do not cover is the scalar loop.
 pub(crate) fn horizontal(
     line: &[u8],
     columns: &crate::geometry::resize::generic::Columns,
     channels: usize,
     out: &mut [i16],
 ) {
-    generic::horizontal_scalar(line, columns, 0, channels, out);
+    assert!(
+        columns.windows.is_empty() || line.len() >= columns.window_line,
+        "the row is shorter than the one the windows were made for"
+    );
+    let step = generic::Columns::advance(channels);
+    for (i, window) in columns.windows.iter().enumerate() {
+        let to = &mut out[i * step..][..generic::STEP];
+        // SAFETY: the window was made for a row of `line.len()` bytes, so `base + 64` bytes are readable (`line`
+        // is the row of the resize that built `columns`, as `horizontal`'s caller checked), and `to` holds 16
+        // values.
+        unsafe { step_window(line, window, to) };
+    }
+    // Pixels from the first element the windows did not produce (a whole number of pixels by the step).
+    let done = columns.windows.len() * step;
+    generic::horizontal_scalar(line, columns, done / channels, channels, out);
+}
+
+/// One [`generic::Window`] step: `(left * w0 + right * w1) >> 4` for sixteen output elements.
+///
+/// # Safety
+///
+/// `line` must hold `window.base + 64` bytes, and `to` 16 values.
+#[inline(always)]
+unsafe fn step_window(line: &[u8], window: &generic::Window, to: &mut [i16]) {
+    // SAFETY: the caller guarantees the extents.
+    unsafe {
+        let table = vld1q_u8_x4(line.as_ptr().add(window.base as usize));
+        let left = vqtbl4q_u8(table, vld1q_u8(window.left.as_ptr()));
+        let right = vqtbl4q_u8(table, vld1q_u8(window.right.as_ptr()));
+        let (w0, w1) = (
+            vld1q_u16_x2(window.first.as_ptr()),
+            vld1q_u16_x2(window.second.as_ptr()),
+        );
+        let mix = |l: uint16x8_t, r: uint16x8_t, w0: uint16x8_t, w1: uint16x8_t| {
+            let low = vmlal_u16(
+                vmull_u16(vget_low_u16(l), vget_low_u16(w0)),
+                vget_low_u16(r),
+                vget_low_u16(w1),
+            );
+            let high = vmlal_high_u16(vmull_high_u16(l, w0), r, w1);
+            vreinterpretq_s16_u16(vcombine_u16(vshrn_n_u32::<4>(low), vshrn_n_u32::<4>(high)))
+        };
+        let low = mix(
+            vmovl_u8(vget_low_u8(left)),
+            vmovl_u8(vget_low_u8(right)),
+            w0.0,
+            w1.0,
+        );
+        let high = mix(vmovl_high_u8(left), vmovl_high_u8(right), w0.1, w1.1);
+        vst1q_s16(to.as_mut_ptr(), low);
+        vst1q_s16(to.as_mut_ptr().add(8), high);
+    }
 }

@@ -7,6 +7,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use super::exact;
 use super::generic::Columns;
 use super::plan::Plan;
 
@@ -14,6 +15,8 @@ pub(crate) use crate::bands::{OutBuf, filled};
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "aarch64")]
+mod neon_exact;
 #[cfg(target_arch = "aarch64")]
 mod neon_gather;
 #[cfg(target_arch = "aarch64")]
@@ -218,6 +221,37 @@ pub(crate) fn horizontal_double(line: &[u8], channels: usize, out: &mut [i16]) {
     arch::horizontal_double(line, channels, out);
     #[cfg(not(target_arch = "x86_64"))]
     super::generic::double_scalar(line, channels, 0..line.len() / channels, out);
+}
+
+/// `out[i] = top[i] * (256 - weight) + bottom[i] * weight` (the vertical blend of an exact resize, see
+/// [`exact::vertical_scalar`]).
+pub(crate) fn exact_vertical(top: &[u8], bottom: &[u8], weight: u16, out: &mut [u16]) {
+    assert!(weight <= 256 && top.len() == out.len() && bottom.len() == out.len());
+    #[cfg(target_arch = "aarch64")]
+    neon_exact::vertical(top, bottom, weight, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    exact::vertical_scalar(top, bottom, weight, out);
+}
+
+/// One row of an exact resize from the vertically blended source row `v` (see [`exact::horizontal_scalar`]).
+///
+/// # Panics
+///
+/// If `v` is too short for the columns or `out` is not as long as them.
+pub(crate) fn exact_horizontal<'a>(
+    v: &[u16],
+    columns: &exact::Columns,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    // The vector code reads without further checks within these extents.
+    assert!(
+        v.len() >= columns.reach() && out.len() == columns.len(),
+        "the row does not fit the columns"
+    );
+    #[cfg(target_arch = "aarch64")]
+    return neon_exact::horizontal(v, columns, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    exact::horizontal_scalar(v, columns, 0, out)
 }
 
 /// Runs `fill` over `out` and verifies every byte was written.
