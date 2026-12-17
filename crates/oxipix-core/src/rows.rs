@@ -83,6 +83,16 @@ pub fn on_pool_thread() -> bool {
     false
 }
 
+/// Threads the calling context may use: the size of the rayon pool it runs in (`ThreadPoolBuilder::install` sets
+/// it), or 1 without the `parallel` feature.
+#[must_use]
+pub fn caller_threads() -> usize {
+    #[cfg(feature = "parallel")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    1
+}
+
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
 /// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
 /// the pool woke and finished, so it takes bands itself, starting at once, alongside one task per other thread.

@@ -42,7 +42,9 @@ fn effective(threshold: usize) -> usize {
 /// Whether [`for_each_band`] with this `threshold` runs `len` output elements on more than one band.
 pub(crate) fn splits(threshold: usize, len: usize) -> bool {
     let large = len >= effective(threshold);
-    cfg!(feature = "parallel") && large && pool_threads() > 1
+    // A caller in a rayon pool of one thread gets one band, on the Apple pool too.
+    let several = pool_threads() > 1 && oxipix_core::rows::caller_threads() > 1;
+    cfg!(feature = "parallel") && large && several
 }
 
 /// Calls `work(first_row, band)` on bands of whole rows of `out`, one band per thread below [`FINE_FROM`]
@@ -105,7 +107,8 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0 && out.len() >= threshold {
+    if row_len > 0 && out.len() >= threshold && oxipix_core::rows::caller_threads() > 1 {
+        // A caller that installed a one-thread rayon pool asked for one thread: the pool honours it.
         return dispatch_bands(out, row_len, work);
     }
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
@@ -159,6 +162,16 @@ mod tests {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let expected = cfg!(feature = "parallel") && threads > 1;
         assert_eq!(splits(0, 1 << 30), expected);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn nothing_splits_for_a_caller_in_a_pool_of_one_thread() {
+        let one = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one thread");
+        assert!(!one.install(|| splits(0, 1 << 30)));
     }
 
     #[test]
