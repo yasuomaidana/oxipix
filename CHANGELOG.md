@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
   `imgproc::arith::convert_scale` byte for byte (OXI-159).
 - `oxipix_gpu::AddWeighted` (with `imgproc`, native targets): `alpha * x + beta * y + gamma` of a chain's picture and a
   second resident one, equal to `imgproc::arith::add_weighted` byte for byte (OXI-163).
+- `oxipix_gpu::{Erode, Dilate}`: rectangular morphology on resident grey pictures (OXI-162).
 
 ### Changed
 
@@ -22,6 +23,7 @@ All notable changes to this project are documented here. The format follows
   The results are unchanged (OXI-163).
 - With `parallel`, a rayon pool of one thread now runs the row bands on the calling thread instead of handing them to
   that thread (OXI-163).
+- Faster `imgproc::morph` erosion and dilation, threaded with `parallel`; outputs unchanged (OXI-162).
 
 ## [0.2.1] - 2026-12-15
 
