@@ -43,21 +43,10 @@ where
     split(effective(threshold), per_band, out, row_len, work)
 }
 
-/// Elements from which a band of [`for_each_short_band`] is split once more on the portable path.
-#[cfg_attr(
-    all(
-        feature = "apple-pool",
-        feature = "parallel",
-        target_vendor = "apple",
-        not(test)
-    ),
-    allow(dead_code)
-)]
-const SPLIT_AGAIN_FROM: usize = 1 << 14;
-
 /// [`for_each_band`] for a kernel that takes a few times longer than the ones the macOS floor was chosen for:
-/// `threshold` holds on every platform. The portable path makes four bands per thread and splits each band again if
-/// it still has [`SPLIT_AGAIN_FROM`] elements, so that a slow core does not hold the others up.
+/// `threshold` holds on every platform, and the bands are the default ones of [`crate::rows`] (four per thread,
+/// so that a slow core does not hold the others up). They are cut once: splitting each of them again made
+/// 640x480 `add_weighted` a third slower, as the tasks became shorter than the cost of starting them.
 #[inline(always)]
 pub(crate) fn for_each_short_band<'a, F>(
     threshold: usize,
@@ -68,27 +57,7 @@ pub(crate) fn for_each_short_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    #[cfg(all(
-        feature = "apple-pool",
-        feature = "parallel",
-        target_vendor = "apple",
-        not(test)
-    ))]
-    return split(threshold, 1, out, row_len, work);
-    #[cfg(not(all(
-        feature = "apple-pool",
-        feature = "parallel",
-        target_vendor = "apple",
-        not(test)
-    )))]
-    split(threshold, 1, out, row_len, |first, band| {
-        simd::run_rows(
-            band,
-            threshold.min(SPLIT_AGAIN_FROM),
-            row_len.max(1),
-            &|row, piece| work(first + row, piece),
-        )
-    })
+    split(threshold, 1, out, row_len, work)
 }
 
 /// Threads of the machine, read once.
@@ -215,20 +184,6 @@ mod tests {
             calls.into_inner() > 1,
             cfg!(feature = "parallel") && threads > 1
         );
-    }
-
-    #[test]
-    fn large_bands_are_split_again_with_their_own_row_numbers() {
-        let out = filled(4096 * 64, |buf| {
-            for_each_short_band(64, buf, 64, |first, band| {
-                band.write_rows(64, |k, row| {
-                    let v = ((first + k) % 251) as u8;
-                    row.fill_chunks::<1>(|_, d| d[0] = v)
-                })
-            })
-        });
-        let want: Vec<u8> = (0..4096).flat_map(|r| [(r % 251) as u8; 64]).collect();
-        assert_eq!(out, want);
     }
 
     #[cfg(not(target_os = "macos"))]
