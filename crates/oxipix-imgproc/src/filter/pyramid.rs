@@ -13,7 +13,7 @@
 
 pub use super::pyramid_up::{pyr_up, pyr_up_into};
 use super::simd::pyramid as simd;
-use crate::bands::{OutBuf, filled, for_each_short_band};
+use crate::bands::{OutBuf, filled, for_each_stripe};
 use image::{ImageBuffer, Pixel};
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
@@ -42,10 +42,14 @@ where
 /// Output elements from which the bands run in parallel: the kernel is fast, so pictures far smaller than the
 /// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture). On x86-64 the
 /// AVX2 kernel finishes a gray 128 x 128 output in less time than the pool needs to wake up.
-const PARALLEL_MIN: usize = if cfg!(target_arch = "aarch64") {
+const PARALLEL_MIN: usize = if cfg!(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple"
+)) {
     1 << 14
 } else {
-    1 << 15
+    1 << 17
 };
 
 /// Pixels of room after the right border of the row of vertical sums.
@@ -102,7 +106,7 @@ fn filter<'a, const C: usize>(
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
-    for_each_short_band(PARALLEL_MIN, out, out_row, |first, band| {
+    for_each_stripe(PARALLEL_MIN, out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];

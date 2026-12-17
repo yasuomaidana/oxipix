@@ -58,8 +58,10 @@ kernels!(
 pub(in crate::filter) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
     #[cfg(target_arch = "x86_64")]
     let done = super::avx2::vertical(rows, out);
-    // The compiler vectorises the scalar loop well enough with NEON, which every aarch64 target has.
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is part of the aarch64 baseline of every Rust target with `std`.
+    let done = unsafe { neon::vertical(rows, out) };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let done = {
         let _ = (rows, out);
         0
@@ -74,6 +76,37 @@ mod neon {
 
     /// Output pixels per step.
     const STEP: usize = 8;
+
+    /// `out = a + 4 b + 6 c + 4 d + e` over the first whole 16 bytes; returns their count.
+    #[target_feature(enable = "neon")]
+    pub(super) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
+        let n = out.len().min(rows.iter().map(|r| r.len()).min().unwrap_or(0)) / 16 * 16;
+        let [a, b, c, d, e] = rows.map(|r| &r[..n]);
+        for i in (0..n).step_by(16) {
+            // SAFETY: `i + 16 <= n`, which every row and `out` hold.
+            unsafe {
+                let (va, vb, vc, vd, ve) = (
+                    vld1q_u8(a.as_ptr().add(i)),
+                    vld1q_u8(b.as_ptr().add(i)),
+                    vld1q_u8(c.as_ptr().add(i)),
+                    vld1q_u8(d.as_ptr().add(i)),
+                    vld1q_u8(e.as_ptr().add(i)),
+                );
+                let six = vdup_n_u8(6);
+                let lo = vmlaq_n_u16(
+                    vaddl_u8(vget_low_u8(va), vget_low_u8(ve)),
+                    vaddl_u8(vget_low_u8(vb), vget_low_u8(vd)),
+                    4,
+                );
+                let hi = vmlaq_n_u16(vaddl_high_u8(va, ve), vaddl_high_u8(vb, vd), 4);
+                let lo = vmlal_u8(lo, vget_low_u8(vc), six);
+                let hi = vmlal_high_u8(hi, vc, vcombine_u8(six, six));
+                vst1q_u16(out.as_mut_ptr().add(i), lo);
+                vst1q_u16(out.as_mut_ptr().add(i + 8), hi);
+            }
+        }
+        n
+    }
 
     /// The structure load and store of `C` interleaved channels. A trait, so that every call is static and
     /// the bounds checks can be removed from the loop. NEON is statically enabled on aarch64.

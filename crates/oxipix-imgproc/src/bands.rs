@@ -83,6 +83,23 @@ where
     split(threshold, 1, out, row_len, work)
 }
 
+/// [`for_each_short_band`] for a kernel of tens of microseconds per call (`pyr_down`): the work is cut into
+/// stripes of about 32 KB (at most 128), one task each, on the Apple pool and on the portable path alike, so a
+/// small picture makes two or three tasks and not four per thread.
+#[inline(always)]
+pub(crate) fn for_each_stripe<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    let per_band = stripe_rows(out.len(), row_len.max(1));
+    split(threshold, per_band, out, row_len, work)
+}
+
 /// Threads of the machine, read once.
 fn pool_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -127,7 +144,6 @@ fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
 }
 
 /// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).
-#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 fn stripe_rows(len: usize, row_len: usize) -> usize {
     (len / row_len)
         .div_ceil((len / (1 << 15)).clamp(1, 128))
