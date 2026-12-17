@@ -1,0 +1,80 @@
+# Throwaway benchmark: oxipix against OpenCV on hosted runners of several operating systems and CPU architectures.
+# Runs only on the branch `ci-bench-cross-os` (push) or by hand. Hosted runners are shared and noisy (2 to 4 vCPUs):
+# read the ratios r = oxipix / OpenCV, not the absolute times. The OpenCV version is whatever the OS package gives.
+name: bench-cross-os
+
+on:
+  push:
+    branches: [ci-bench-cross-os]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: windows-x86_64, os: windows-latest }
+          - { name: macos-arm64, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: OpenCV (apt)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopencv-dev clang libclang-dev pkg-config
+          pkg-config --modversion opencv4
+
+      - name: OpenCV (brew)
+        if: startsWith(matrix.os, 'macos')
+        run: |
+          brew install opencv pkgconf llvm
+          ls "$(brew --prefix opencv)/lib/pkgconfig"
+          echo "PKG_CONFIG_PATH=$(brew --prefix opencv)/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix opencv)/lib:$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - name: OpenCV (chocolatey)
+        if: startsWith(matrix.os, 'windows')
+        shell: pwsh
+        run: |
+          choco install opencv -y --no-progress
+          $libdir = (Get-ChildItem -Path C:\tools\opencv\build\x64 -Recurse -Filter 'opencv_world*.lib' | Where-Object { $_.Name -notmatch 'd\.lib$' } | Select-Object -First 1)
+          $name = [IO.Path]::GetFileNameWithoutExtension($libdir.Name)
+          $bin = (Get-ChildItem -Path C:\tools\opencv\build\x64 -Recurse -Filter "$name.dll" | Select-Object -First 1).Directory.FullName
+          "OPENCV_LINK_LIBS=$name" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "OPENCV_LINK_PATHS=$($libdir.Directory.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "OPENCV_INCLUDE_PATHS=C:\tools\opencv\build\include" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Build the harness (oxipix by path, release)
+        working-directory: comparisons/ci-bench
+        run: cargo build --release
+
+      - name: Run (3 interleaved rounds; 1 thread and all threads; 451x300, 640x480, 1920x1080)
+        working-directory: comparisons/ci-bench
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          ./target/release/ci-bench out/results.csv 3 | tee out/run.log
+          head -n 2 out/run.log > out/header.txt
+          echo "oxipix commit $(git rev-parse --short HEAD) on ${{ matrix.name }} (${{ matrix.os }}); runner $(nproc 2>/dev/null || echo ?) cpus" >> out/header.txt
+          python3 summary.py out/results.csv out/header.txt | tee out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.name }}
+          path: comparisons/ci-bench/out/

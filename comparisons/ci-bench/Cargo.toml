@@ -1,0 +1,15 @@
+[package]
+name = "ci-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Cross-OS oxipix vs OpenCV timing harness for GitHub Actions (throwaway; not part of the oxipix workspace)"
+
+# Its own workspace: the oxipix root workspace must not adopt it.
+[workspace]
+
+[dependencies]
+oxipix = { path = "../..", default-features = false, features = ["imgproc", "parallel"] }
+image = { version = "0.25", default-features = false }
+rayon = "1"
+opencv = { version = "0.102", default-features = false, features = ["imgproc"] }
