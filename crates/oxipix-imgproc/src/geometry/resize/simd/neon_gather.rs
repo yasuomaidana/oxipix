@@ -15,18 +15,17 @@ trait Window {
     ///
     /// `window` must point to as many readable bytes as the window has (16, 32 or 48).
     unsafe fn load(window: *const u8) -> Self::Loaded;
-    /// Looks up the bytes of `loaded` selected by `index` (indices past the window read as zero).
-    unsafe fn lookup(loaded: Self::Loaded, index: uint8x16_t) -> uint8x16_t;
-    /// The left and right neighbours of a block's bytes.
-    #[inline(always)]
+    /// The left and right neighbours of a block's bytes; `left` and `right` select them by table lookup
+    /// (indices past the window read as zero).
+    ///
+    /// # Safety
+    ///
+    /// Register operations only.
     unsafe fn neighbours(
         loaded: Self::Loaded,
         left: uint8x16_t,
         right: uint8x16_t,
-    ) -> (uint8x16_t, uint8x16_t) {
-        // SAFETY: register table lookups only.
-        unsafe { (Self::lookup(loaded, left), Self::lookup(loaded, right)) }
-    }
+    ) -> (uint8x16_t, uint8x16_t);
 }
 
 /// A window of 32 bytes whose even bytes are the left and whose odd bytes are the right neighbours.
@@ -38,10 +37,6 @@ impl Window for Pairs {
     unsafe fn load(window: *const u8) -> Self::Loaded {
         // SAFETY: caller guarantees 32 readable bytes.
         unsafe { vld2q_u8(window) }
-    }
-    #[inline(always)]
-    unsafe fn lookup(loaded: Self::Loaded, _index: uint8x16_t) -> uint8x16_t {
-        loaded.0
     }
     #[inline(always)]
     unsafe fn neighbours(
@@ -65,9 +60,13 @@ macro_rules! impl_window {
                 unsafe { $load(window) }
             }
             #[inline(always)]
-            unsafe fn lookup(loaded: Self::Loaded, index: uint8x16_t) -> uint8x16_t {
-                // SAFETY: register table lookup only.
-                unsafe { $lookup(loaded, index) }
+            unsafe fn neighbours(
+                loaded: Self::Loaded,
+                left: uint8x16_t,
+                right: uint8x16_t,
+            ) -> (uint8x16_t, uint8x16_t) {
+                // SAFETY: register table lookups only.
+                unsafe { ($lookup(loaded, left), $lookup(loaded, right)) }
             }
         }
     };
