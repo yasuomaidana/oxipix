@@ -193,3 +193,49 @@ fn fft_kernels_agree_exactly(#[case] w: u32, #[case] h: u32) {
         assert_eq!(scores(usize::MAX).into_raw(), scores(0).into_raw());
     }
 }
+
+/// Resize over many shapes (widths below 16, one row or column, odd sizes, scales 1/3 to 3, 1 and 4 channels, every
+/// mode): the banded and striped paths must equal the sequential one byte for byte.
+#[test]
+fn resize_agrees_on_many_shapes() {
+    use image::{GrayImage, RgbaImage};
+    let shapes = [
+        (1, 40),
+        (40, 1),
+        (5, 7),
+        (15, 9),
+        (17, 17),
+        (33, 31),
+        (100, 75),
+        (257, 129),
+    ];
+    let scales = [(1, 3), (1, 2), (3, 4), (3, 2), (2, 1), (3, 1)];
+    let modes = [
+        ResizeCompat::KleidiCv,
+        ResizeCompat::Portable,
+        ResizeCompat::Exact,
+    ];
+    for (w, h) in shapes {
+        let (grey, rgba) = (
+            GrayImage::from_raw(w, h, noise(w, h, 21).into_raw()).unwrap(),
+            RgbaImage::from_fn(w, h, |x, y| {
+                let v = noise(w, h, 22).get_pixel(x, y).0[0];
+                image::Rgba([v, v.wrapping_mul(5), 255 - v, v ^ 0x5a])
+            }),
+        );
+        for (n, d) in scales {
+            let (dw, dh) = ((w * n / d).max(1), (h * n / d).max(1));
+            for compat in modes {
+                let run = |min| {
+                    with_min_elements(min, || {
+                        (
+                            resized(&grey, dw, dh, compat).into_raw(),
+                            resized(&rgba, dw, dh, compat).into_raw(),
+                        )
+                    })
+                };
+                assert_eq!(run(usize::MAX), run(0), "{w}x{h} -> {dw}x{dh} {compat:?}");
+            }
+        }
+    }
+}
