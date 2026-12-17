@@ -4,11 +4,16 @@
 //! compiler vectorises one output byte per lane. Only the rows that the vertical pass still needs are kept, in
 //! a ring per band, instead of a whole intermediate picture. The results equal the general separable path.
 
-use crate::rows::{clamp_row, for_each_band};
+use crate::bands::{OutBuf, filled};
+use crate::rows::clamp_row;
 use image::{ImageBuffer, Pixel};
 
 /// Rows that are handed out together, so that the rows two bands filter twice stay a small share.
 const BAND_ROWS: usize = 16;
+
+/// Output bytes from which the bands go to several threads (the threshold of [`crate::rows`]).
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+const PARALLEL_FROM: usize = 1 << 18;
 
 /// The picture blurred by the symmetric `weights`, or `None` when the window is not one of 3, 5, 7 or 9 taps.
 pub(super) fn blur<P>(
@@ -31,44 +36,76 @@ where
     }
     let channels = usize::from(P::CHANNEL_COUNT);
     let row_len = w as usize * channels;
-    let mut out = vec![0u8; row_len * h as usize];
-    kernel(
-        &image.as_raw()[..out.len()],
-        (row_len, channels),
-        weights,
-        &mut out,
-    );
+    let len = row_len * h as usize;
+    let out = filled(len, |out| {
+        kernel(&image.as_raw()[..len], (row_len, channels), weights, out)
+    });
     Some(ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer"))
 }
 
 /// Filters `raw` into `out` with a window of `N` taps, one band of rows at a time.
-fn windowed<const N: usize>(
+///
+/// On Apple targets with `apple-pool` the bands go to [`crate::bands::for_each_band`], so that they share the
+/// worker pool of the kernels that call this one (Canny) instead of waking a second pool next to it.
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+fn windowed<'a, const N: usize>(
     raw: &[u8],
     (row_len, channels): (usize, usize),
     weights: &[u16],
-    out: &mut [u8],
-) {
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
     let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
     let height = out.len() / row_len;
-    for_each_band(out, row_len * BAND_ROWS, |unit, band| {
-        let first = unit * BAND_ROWS;
-        // Horizontally filtered rows; row `y` sits in slot `y % N`.
-        let mut ring = vec![0u8; N * row_len];
-        let mut next = first.saturating_sub(N / 2);
-        for (k, dst) in band.chunks_exact_mut(row_len).enumerate() {
-            let y = first + k;
-            while next <= (y + N / 2).min(height - 1) {
-                let slot = &mut ring[(next % N) * row_len..][..row_len];
-                horizontal(&raw[next * row_len..][..row_len], channels, &weights, slot);
-                next += 1;
-            }
-            let rows = std::array::from_fn(|t| {
-                let row = clamp_row(y, t as isize - (N / 2) as isize, height);
-                &ring[(row % N) * row_len..][..row_len]
-            });
-            combine(rows, &weights, dst);
+    crate::bands::for_each_band(PARALLEL_FROM, out, row_len * BAND_ROWS, |unit, band| {
+        band.fill_zeroed(|band| {
+            filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
+        })
+    })
+}
+
+/// Filters `raw` into `out` with a window of `N` taps, one band of rows at a time, on the rayon pool.
+#[cfg(not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")))]
+fn windowed<'a, const N: usize>(
+    raw: &[u8],
+    (row_len, channels): (usize, usize),
+    weights: &[u16],
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
+    let height = out.len() / row_len;
+    out.fill_zeroed(|out| {
+        crate::rows::for_each_band(out, row_len * BAND_ROWS, |unit, band| {
+            filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
+        });
+    })
+}
+
+/// The rows of one band, which starts at row `unit * BAND_ROWS`.
+fn filter_rows<const N: usize>(
+    raw: &[u8],
+    (row_len, channels): (usize, usize),
+    weights: &[u16; N],
+    height: usize,
+    unit: usize,
+    band: &mut [u8],
+) {
+    let first = unit * BAND_ROWS;
+    // Horizontally filtered rows; row `y` sits in slot `y % N`.
+    let mut ring = vec![0u8; N * row_len];
+    let mut next = first.saturating_sub(N / 2);
+    for (k, dst) in band.chunks_exact_mut(row_len).enumerate() {
+        let y = first + k;
+        while next <= (y + N / 2).min(height - 1) {
+            let slot = &mut ring[(next % N) * row_len..][..row_len];
+            horizontal(&raw[next * row_len..][..row_len], channels, weights, slot);
+            next += 1;
         }
-    });
+        let rows = std::array::from_fn(|t| {
+            let row = clamp_row(y, t as isize - (N / 2) as isize, height);
+            &ring[(row % N) * row_len..][..row_len]
+        });
+        combine(rows, weights, dst);
+    }
 }
 
 /// `out[i] = (sum of weights[t] * rows[t][i] + 128) >> 8`, adding the two taps that share a weight first.

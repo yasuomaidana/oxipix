@@ -4,7 +4,7 @@
 //! arithmetic vectorises. Each angle owns its row, so with `parallel` the angles are split over the worker threads
 //! with nothing to merge, and the counts do not depend on the number of threads.
 
-use crate::rows::for_each_band_from;
+use crate::bands::for_each_cell_band;
 use image::GrayImage;
 
 /// Angles searched, one degree apart.
@@ -62,7 +62,7 @@ fn accumulate(edges: &GrayImage, stride: usize, origin: i32) -> Vec<u32> {
         usize::MAX
     };
     let voted = &mut accumulator[stride..][..ANGLES * stride];
-    for_each_band_from(split, voted, stride, |first, rows| {
+    for_each_cell_band(split, voted, stride, |first, rows| {
         for (row, &angle) in rows.chunks_exact_mut(stride).zip(&angles[first..]) {
             vote(row, (&x, &y), angle, origin);
         }

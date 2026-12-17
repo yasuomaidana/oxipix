@@ -15,6 +15,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   angles are split over the worker threads. The lines and their order are unchanged (OXI-164).
 - `gradient::laplacian` sums three rows in one pass instead of building intermediate planes, `gradient::normalize_abs`
   divides in vectorisable `f32`, and both run on row bands with `parallel`. Every output value is unchanged (OXI-174).
+- With `apple-pool`, the small-window Gaussian blur runs its bands on the same spinning worker pool as the Canny bands
+  that follow it, so `canny::canny` is no longer slower than without `apple-pool`, and the blur itself is up to twice
+  as fast from 640x480 up. Canny cuts a large picture in at most 32 bands, and its last pass and the votes of
+  `hough::hough_lines` run on the same pool, so the pipeline never has two pools at work. Outputs are unchanged
+  (OXI-178).
 
 ## [0.2.1] - 2026-12-15
 
