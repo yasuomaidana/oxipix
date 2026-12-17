@@ -57,6 +57,8 @@ pub struct GpuContext {
     #[cfg(feature = "imgproc")]
     gaussian: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
+    filter2d: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
     laplacian: crate::ops::laplacian::Pipelines,
     convert_scale: wgpu::ComputePipeline,
     /// Compiled on first use.
@@ -125,10 +127,14 @@ impl GpuContext {
 
         #[cfg(feature = "imgproc")]
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
+        #[cfg(feature = "imgproc")]
+        let filter2d = pipeline("oxipix filter2d", crate::ops::filter2d::WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
             gaussian,
+            #[cfg(feature = "imgproc")]
+            filter2d,
             #[cfg(feature = "imgproc")]
             laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -227,6 +233,25 @@ impl GpuContext {
         buffer
     }
 
+    /// The compute pipeline of a kernel that runs as one pass (the Canny passes are recorded by `ops::canny`).
+    fn pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            #[cfg(feature = "imgproc")]
+            KernelId::Canny => unreachable!("recorded by ops::canny"),
+            KernelId::Convolve3x3 => &self.convolve,
+            KernelId::WarpPerspective => &self.warp,
+            KernelId::Undistort => &self.undistort,
+            KernelId::ResizeExact => &self.resize_exact,
+            #[cfg(feature = "imgproc")]
+            KernelId::GaussianBlur => &self.gaussian,
+            #[cfg(feature = "imgproc")]
+            KernelId::Filter2d => &self.filter2d,
+            #[cfg(feature = "imgproc")]
+            KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
+            KernelId::ConvertScale => &self.convert_scale,
+        }
+    }
+
     /// Binds `src` (0), each uniform and table (`1..`), and `dst` (last), then records one compute pass.
     /// The returned buffers must live until the encoder is submitted.
     pub(crate) fn dispatch(
@@ -235,19 +260,11 @@ impl GpuContext {
         step: &Step,
         (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
     ) -> Vec<PooledBuffer> {
-        let pipeline = match step.kernel {
-            #[cfg(feature = "imgproc")]
-            KernelId::Canny => return crate::ops::canny::record(self, encoder, step, (src, dst)),
-            KernelId::Convolve3x3 => &self.convolve,
-            KernelId::WarpPerspective => &self.warp,
-            KernelId::Undistort => &self.undistort,
-            KernelId::ResizeExact => &self.resize_exact,
-            #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur => &self.gaussian,
-            #[cfg(feature = "imgproc")]
-            KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
-            KernelId::ConvertScale => &self.convert_scale,
-        };
+        #[cfg(feature = "imgproc")]
+        if matches!(step.kernel, KernelId::Canny) {
+            return crate::ops::canny::record(self, encoder, step, (src, dst));
+        }
+        let pipeline = self.pipeline(step.kernel);
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),
             (&step.tables, wgpu::BufferUsages::STORAGE),

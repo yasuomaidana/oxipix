@@ -4,8 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
+  a binomial Gaussian), built only when its bytes provably equal those of the `f32` reference (OXI-182).
+
 ### Changed
 
+- `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
+  a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
+  (OXI-182).
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
   are summed in one pass in 16-bit fixed point and only the rows the vertical pass needs are kept. Every output byte
   is unchanged (OXI-172).
