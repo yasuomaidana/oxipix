@@ -90,7 +90,8 @@ mod circles {
     use image::{GrayImage, Luma};
     use rstest::rstest;
 
-    fn plain(image: &GrayImage, p: &CircleParams) -> Vec<Circle> {
+    /// The edge pixels and the accumulator, every pixel voting for every radius.
+    fn votes(image: &GrayImage, p: &CircleParams) -> (Vec<(u32, u32)>, Vec<u32>) {
         let (w, h) = (image.width() as usize, image.height() as usize);
         let edges = canny(image, p.canny_high / 2.0, p.canny_high);
         let smooth = gaussian_blur(image, 2.0);
@@ -102,53 +103,67 @@ mod circles {
             points.push((x as u32, y as u32));
             let (dx, dy) = (f32::from(gx.as_raw()[i]), f32::from(gy.as_raw()[i]));
             let norm = dx.hypot(dy).max(f32::MIN_POSITIVE);
-            let direction = (dx / norm, dy / norm);
-            for sign in [1.0f32, -1.0] {
-                for r in p.min_radius..=p.max_radius {
-                    let cx = (x as f32 + sign * r as f32 * direction.0).round();
-                    let cy = (y as f32 + sign * r as f32 * direction.1).round();
-                    if cx >= 0.0 && cy >= 0.0 && (cx as usize) < w && (cy as usize) < h {
-                        accumulator[cy as usize * w + cx as usize] += 1;
-                    }
-                }
-            }
-        }
-        let mut centres = Vec::new();
-        for y in 1..h.saturating_sub(1) {
-            for x in 1..w.saturating_sub(1) {
-                let i = y * w + x;
-                let v = accumulator[i];
-                if v > p.votes
-                    && v > accumulator[i - 1]
-                    && v >= accumulator[i + 1]
-                    && v > accumulator[i - w]
-                    && v >= accumulator[i + w]
-                {
-                    centres.push((v, x, y));
-                }
-            }
-        }
-        centres.sort_by(|a, b| b.0.cmp(&a.0).then((a.2, a.1).cmp(&(b.2, b.1))));
-        let mut circles: Vec<Circle> = Vec::new();
-        for (_, x, y) in centres {
-            if !circles
-                .iter()
-                .all(|c| (c.x - x as f32).hypot(c.y - y as f32) >= p.min_distance)
+            for (sign, r) in [1.0f32, -1.0]
+                .into_iter()
+                .flat_map(|s| (p.min_radius..=p.max_radius).map(move |r| (s, r as f32)))
             {
-                continue;
-            }
-            let mut bins = vec![0u32; p.max_radius as usize + 3];
-            for &(px, py) in &points {
-                let d = ((px as f32 - x as f32).powi(2) + (py as f32 - y as f32).powi(2)).sqrt();
-                if d >= p.min_radius as f32 - 1.0 && d <= p.max_radius as f32 + 1.0 {
-                    bins[(d.round() as usize).min(p.max_radius as usize + 2)] += 1;
+                let cx = (x as f32 + sign * r * (dx / norm)).round();
+                let cy = (y as f32 + sign * r * (dy / norm)).round();
+                if cx >= 0.0 && cy >= 0.0 && (cx as usize) < w && (cy as usize) < h {
+                    accumulator[cy as usize * w + cx as usize] += 1;
                 }
             }
-            let best = (p.min_radius as usize..=p.max_radius as usize)
-                .map(|r| (r, bins[r - 1] + bins[r] + bins[r + 1]))
-                .max_by_key(|(r, count)| (*count, std::cmp::Reverse(*r)))
-                .filter(|(_, count)| *count >= p.votes);
-            if let Some((r, _)) = best {
+        }
+        (points, accumulator)
+    }
+
+    /// The cells above the threshold that are local maxima, strongest first.
+    fn peaks(accumulator: &[u32], (w, h): (usize, usize), votes: u32) -> Vec<(u32, usize, usize)> {
+        let mut found = Vec::new();
+        for (y, x) in
+            (1..h.saturating_sub(1)).flat_map(|y| (1..w.saturating_sub(1)).map(move |x| (y, x)))
+        {
+            let i = y * w + x;
+            let v = accumulator[i];
+            let above = v > accumulator[i - 1] && v > accumulator[i - w];
+            let level = v >= accumulator[i + 1] && v >= accumulator[i + w];
+            if v > votes && above && level {
+                found.push((v, x, y));
+            }
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0).then((a.2, a.1).cmp(&(b.2, b.1))));
+        found
+    }
+
+    /// The radius with the most edge pixels at it and its two neighbours, every pixel looked at.
+    fn radius(points: &[(u32, u32)], (x, y): (usize, usize), p: &CircleParams) -> Option<u32> {
+        let mut bins = vec![0u32; p.max_radius as usize + 3];
+        for &(px, py) in points {
+            let d = ((px as f32 - x as f32).powi(2) + (py as f32 - y as f32).powi(2)).sqrt();
+            if d >= p.min_radius as f32 - 1.0 && d <= p.max_radius as f32 + 1.0 {
+                bins[(d.round() as usize).min(p.max_radius as usize + 2)] += 1;
+            }
+        }
+        // The first radius to reach the largest count.
+        let mut best = (p.min_radius as usize, 0);
+        for r in p.min_radius as usize..=p.max_radius as usize {
+            let count = bins[r - 1] + bins[r] + bins[r + 1];
+            if count > best.1 {
+                best = (r, count);
+            }
+        }
+        (best.1 >= p.votes).then_some(best.0 as u32)
+    }
+
+    fn plain(image: &GrayImage, p: &CircleParams) -> Vec<Circle> {
+        let size = (image.width() as usize, image.height() as usize);
+        let (points, accumulator) = votes(image, p);
+        let mut circles: Vec<Circle> = Vec::new();
+        for (_, x, y) in peaks(&accumulator, size, p.votes) {
+            let apart = circles
+                .iter()
+                .all(|c| (c.x - x as f32).hypot(c.y - y as f32) >= p.min_distance);
+            if let Some(r) = radius(&points, (x, y), p).filter(|_| apart) {
                 circles.push(Circle {
                     x: x as f32,
                     y: y as f32,

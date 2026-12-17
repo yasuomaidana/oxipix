@@ -6,12 +6,6 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- `hough::hough_circles`: each centre reads its radius from the edge pixels around it (a row index of the edge list) instead of
-  from all of them, and the votes are counted band by band on the worker threads with `parallel`. The circles are
-  unchanged; 4K goes from 396 ms to 71 ms on one thread, and the 1080p and 4K cells that lost to OpenCV now win (OXI-179).
-
 ## [0.2.1] - 2026-12-15
 
 ### Added

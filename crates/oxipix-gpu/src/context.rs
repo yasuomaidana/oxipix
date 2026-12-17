@@ -66,6 +66,9 @@ pub struct GpuContext {
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) hough: std::sync::OnceLock<crate::ops::hough::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
+    pub(crate) circles: std::sync::OnceLock<crate::ops::circles::Pipelines>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -140,6 +143,8 @@ impl GpuContext {
             canny: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             hough: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            circles: std::sync::OnceLock::new(),
         })
     }
 

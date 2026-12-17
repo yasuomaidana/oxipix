@@ -102,17 +102,17 @@ fn radii_in_rows(
     (y, dy): (f32, f32),
     (first, end): (usize, usize),
     p: &CircleParams,
-) -> std::ops::RangeInclusive<u32> {
+) -> std::ops::Range<u32> {
     if dy.abs() < FLAT {
-        return p.min_radius..=p.max_radius;
+        return p.min_radius..p.max_radius + 1;
     }
     let (a, b) = ((first as f32 - 0.5 - y) / dy, (end as f32 - 0.5 - y) / dy);
     let (lo, hi) = (a.min(b) - 2.0, a.max(b) + 2.0);
     let (min, max) = (p.min_radius as f32, p.max_radius as f32);
     if hi < min || lo > max {
-        return 1..=0;
+        return 0..0;
     }
-    (lo.max(min) as u32)..=(hi.min(max) as u32)
+    (lo.max(min) as u32)..(hi.min(max) as u32 + 1)
 }
 
 /// Adds the votes of the edge pixels that land in the rows of `band`, which starts at accumulator row `first`.
