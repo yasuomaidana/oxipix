@@ -10,7 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   two table lookups (about four times faster on grey, three on colour); `ResizeCompat::Portable` resamples sixteen
   bytes per step on NEON and blends rows in vector code; the setups of the latest resizes (taps and gather windows)
   are kept; the halving by two works on a whole band; the work runs in 32 KB stripes that the calling thread helps
-  with. Every output byte is unchanged (OXI-187).
+  with; a grey picture shrunk by two loads even and odd bytes with one de-interleaving load. Every output byte is
+  unchanged (OXI-187).
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
   are summed in one pass in 16-bit fixed point and only the rows the vertical pass needs are kept. Every output byte
   is unchanged (OXI-172).
