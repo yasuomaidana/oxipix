@@ -113,16 +113,16 @@ unsafe fn lerp16(a: uint8x16_t, b: uint8x16_t, w_lo: int16x8_t, w_hi: int16x8_t)
 ///
 /// Register loads from valid aligned fields of `table`.
 #[inline(always)]
-unsafe fn load_meta(
-    table: &Table,
-    cn: uint8x16_t,
-) -> (uint8x16_t, uint8x16_t, int16x8_t, int16x8_t) {
-    // SAFETY: `left` has 16 `u8`s and `weight` has 16 `i16`s.
+unsafe fn load_meta(table: &Table) -> (uint8x16_t, uint8x16_t, int16x8_t, int16x8_t) {
+    // SAFETY: `left` and `right` have 16 `u8`s and `weight` has 16 `i16`s.
     unsafe {
-        let left = vld1q_u8(table.left.as_ptr());
-        let right = vqaddq_u8(left, cn);
         let weights = table.weight.as_ptr();
-        (left, right, vld1q_s16(weights), vld1q_s16(weights.add(8)))
+        (
+            vld1q_u8(table.left.as_ptr()),
+            vld1q_u8(table.right.as_ptr()),
+            vld1q_s16(weights),
+            vld1q_s16(weights.add(8)),
+        )
     }
 }
 
@@ -149,15 +149,15 @@ unsafe fn gather_table<W: Window>(
 
 /// Dispatches each segment of `plan` to `$loose` or `$run::<Window, Store>`.
 macro_rules! visit_segments {
-    ($plan:expr, $cn:expr, $loose:expr, $run:ident($($arg:expr),*)) => {
+    ($plan:expr, $loose:expr, $run:ident($($arg:expr),*)) => {
         for segment in &$plan.segments {
             match segment {
                 Segment::Loose(block) => $loose(block),
-                Segment::Tables { regs: 1, len: 16, tables } => $run::<One, Sixteen>($($arg,)* tables, $cn),
-                Segment::Tables { regs: 2, len: 16, tables } => $run::<Two, Sixteen>($($arg,)* tables, $cn),
-                Segment::Tables { regs: 3, len: 16, tables } => $run::<Three, Sixteen>($($arg,)* tables, $cn),
-                Segment::Tables { regs: 1, tables, .. } => $run::<One, Eight>($($arg,)* tables, $cn),
-                Segment::Tables { tables, .. } => $run::<Two, Eight>($($arg,)* tables, $cn),
+                Segment::Tables { regs: 1, len: 16, tables } => $run::<One, Sixteen>($($arg,)* tables),
+                Segment::Tables { regs: 2, len: 16, tables } => $run::<Two, Sixteen>($($arg,)* tables),
+                Segment::Tables { regs: 3, len: 16, tables } => $run::<Three, Sixteen>($($arg,)* tables),
+                Segment::Tables { regs: 1, tables, .. } => $run::<One, Eight>($($arg,)* tables),
+                Segment::Tables { tables, .. } => $run::<Two, Eight>($($arg,)* tables),
             }
         }
     };
@@ -197,14 +197,8 @@ pub(crate) fn gather_row(row: &[u8], plan: &Plan, out: &mut [u8]) {
     // SAFETY: `simd::gather_row` verified `row`/`out` lengths against `plan`, and `Builder::lookup`
     // guarantees every segment stays inside `0..plan.src_len` and `0..plan.dst_len`.
     unsafe {
-        let cn = vdupq_n_u8(plan.channels);
         let (rp, op) = (row.as_ptr(), out.as_mut_ptr());
-        visit_segments!(
-            plan,
-            cn,
-            |b| loose_block(row, b, out),
-            tables_gather(rp, op)
-        );
+        visit_segments!(plan, |b| loose_block(row, b, out), tables_gather(rp, op));
     }
 }
 
@@ -214,7 +208,7 @@ trait BlendOp {
     unsafe fn loose(&mut self, block: &crate::geometry::resize::plan::Block);
     /// # Safety
     /// Caller's buffers and `tables` must satisfy `plan` length guarantees for every table in `tables`.
-    unsafe fn run<W: Window, S: Store>(&mut self, vw: int16x8_t, tables: &[Table], cn: uint8x16_t);
+    unsafe fn run<W: Window, S: Store>(&mut self, vw: int16x8_t, tables: &[Table]);
 }
 
 macro_rules! blend_op {
@@ -242,12 +236,7 @@ macro_rules! blend_op {
                 }
             }
             #[inline(always)]
-            unsafe fn run<W: Window, S: Store>(
-                &mut self,
-                vw: int16x8_t,
-                tables: &[Table],
-                cn: uint8x16_t,
-            ) {
+            unsafe fn run<W: Window, S: Store>(&mut self, vw: int16x8_t, tables: &[Table]) {
                 // SAFETY: caller verified all slices against `plan` bounds.
                 unsafe {
                     $tables::<W, S>(
@@ -257,7 +246,6 @@ macro_rules! blend_op {
                         self.out_ptr,
                         vw,
                         tables,
-                        cn,
                     );
                 }
             }
@@ -291,7 +279,7 @@ unsafe fn run_blend<B: BlendOp>(plan: &Plan, w: u16, mut op: B) {
     let weight = i16::try_from(w).unwrap_or(i16::MAX);
     // SAFETY: register splats and table calls inside `op.run`, whose slices caller verified against `plan`.
     unsafe {
-        let (cn, vw) = (vdupq_n_u8(plan.channels), vdupq_n_s16(weight));
+        let vw = vdupq_n_s16(weight);
         for segment in &plan.segments {
             match segment {
                 Segment::Loose(block) => op.loose(block),
@@ -299,21 +287,21 @@ unsafe fn run_blend<B: BlendOp>(plan: &Plan, w: u16, mut op: B) {
                     regs: 1,
                     len: 16,
                     tables,
-                } => op.run::<One, Sixteen>(vw, tables, cn),
+                } => op.run::<One, Sixteen>(vw, tables),
                 Segment::Tables {
                     regs: 2,
                     len: 16,
                     tables,
-                } => op.run::<Two, Sixteen>(vw, tables, cn),
+                } => op.run::<Two, Sixteen>(vw, tables),
                 Segment::Tables {
                     regs: 3,
                     len: 16,
                     tables,
-                } => op.run::<Three, Sixteen>(vw, tables, cn),
+                } => op.run::<Three, Sixteen>(vw, tables),
                 Segment::Tables {
                     regs: 1, tables, ..
-                } => op.run::<One, Eight>(vw, tables, cn),
-                Segment::Tables { tables, .. } => op.run::<Two, Eight>(vw, tables, cn),
+                } => op.run::<One, Eight>(vw, tables),
+                Segment::Tables { tables, .. } => op.run::<Two, Eight>(vw, tables),
             }
         }
     }
@@ -374,17 +362,12 @@ pub(crate) fn gather_pair_and_blend<'a>(
 
 /// # Safety
 /// `row` and `out` must be valid for all offsets referenced by `tables` and window `W`.
-unsafe fn tables_gather<W: Window, S: Store>(
-    row: *const u8,
-    out: *mut u8,
-    tables: &[Table],
-    cn: uint8x16_t,
-) {
+unsafe fn tables_gather<W: Window, S: Store>(row: *const u8, out: *mut u8, tables: &[Table]) {
     for table in tables {
         // SAFETY: caller verified `row`/`out` lengths >= `plan.src_len`/`plan.dst_len`, and
         // `Builder::lookup` guarantees `base + window <= src_len` and `out + block_len <= dst_len`.
         unsafe {
-            let (left, right, w_lo, w_hi) = load_meta(table, cn);
+            let (left, right, w_lo, w_hi) = load_meta(table);
             let result = gather_table::<W>(row, table.base, left, right, w_lo, w_hi);
             S::store(out.add(table.out as usize), result);
         }
@@ -400,12 +383,11 @@ unsafe fn tables_gather_blend<W: Window, S: Store>(
     out: *mut u8,
     vw: int16x8_t,
     tables: &[Table],
-    cn: uint8x16_t,
 ) {
     for table in tables {
         // SAFETY: caller verified all row/cache/out slices cover `plan.src_len`/`plan.dst_len`.
         unsafe {
-            let (left, right, w_lo, w_hi) = load_meta(table, cn);
+            let (left, right, w_lo, w_hi) = load_meta(table);
             let bot = gather_table::<W>(row, table.base, left, right, w_lo, w_hi);
             let offset = table.out as usize;
             let top_v = S::load(top.add(offset));
@@ -424,12 +406,11 @@ unsafe fn tables_pair_blend<W: Window, S: Store>(
     out: *mut u8,
     vw: int16x8_t,
     tables: &[Table],
-    cn: uint8x16_t,
 ) {
     for table in tables {
         // SAFETY: caller verified all row/cache/out slices cover `plan.src_len`/`plan.dst_len`.
         unsafe {
-            let (left, right, w_lo, w_hi) = load_meta(table, cn);
+            let (left, right, w_lo, w_hi) = load_meta(table);
             let top = gather_table::<W>(row0, table.base, left, right, w_lo, w_hi);
             let bot = gather_table::<W>(row1, table.base, left, right, w_lo, w_hi);
             let offset = table.out as usize;
