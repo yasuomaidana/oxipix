@@ -230,11 +230,9 @@ fn average_2x2<'a>(source: Picture, out: OutBuf<'a>) -> &'a mut [u8] {
     let row_len = source.size.width / 2 * source.channels;
     let stride = source.size.width * source.channels;
     for_each_band(out, row_len, |first, band| {
-        band.write_rows(row_len, |k, row| {
-            let top = &source.data[2 * (first + k) * stride..][..stride];
-            let bottom = &source.data[(2 * (first + k) + 1) * stride..][..stride];
-            simd::average_rows(top, bottom, source.channels, row)
-        })
+        let rows = band.len() / row_len;
+        let src = &source.data[2 * first * stride..][..2 * rows * stride];
+        simd::average_band(src, stride, source.channels, band)
     })
 }
 
