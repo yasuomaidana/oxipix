@@ -80,7 +80,11 @@ mod neon {
     /// `out = a + 4 b + 6 c + 4 d + e` over the first whole 16 bytes; returns their count.
     #[target_feature(enable = "neon")]
     pub(super) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
-        let n = out.len().min(rows.iter().map(|r| r.len()).min().unwrap_or(0)) / 16 * 16;
+        let n = out
+            .len()
+            .min(rows.iter().map(|r| r.len()).min().unwrap_or(0))
+            / 16
+            * 16;
         let [a, b, c, d, e] = rows.map(|r| &r[..n]);
         for i in (0..n).step_by(16) {
             // SAFETY: `i + 16 <= n`, which every row and `out` hold.
