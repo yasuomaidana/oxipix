@@ -65,6 +65,9 @@ pub struct GpuContext {
     pub(crate) canny: std::sync::OnceLock<crate::ops::canny::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
+    pub(crate) threshold: std::sync::OnceLock<crate::ops::threshold::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
     pub(crate) hough: std::sync::OnceLock<crate::ops::hough::Pipelines>,
 }
 
@@ -140,6 +143,8 @@ impl GpuContext {
             canny: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             hough: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            threshold: std::sync::OnceLock::new(),
         })
     }
 
@@ -234,6 +239,10 @@ impl GpuContext {
         let pipeline = match step.kernel {
             #[cfg(feature = "imgproc")]
             KernelId::Canny => return crate::ops::canny::record(self, encoder, step, (src, dst)),
+            #[cfg(feature = "imgproc")]
+            KernelId::Threshold => {
+                return crate::ops::threshold::record(self, encoder, step, (src, dst));
+            }
             KernelId::Convolve3x3 => &self.convolve,
             KernelId::WarpPerspective => &self.warp,
             KernelId::Undistort => &self.undistort,

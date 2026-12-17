@@ -20,6 +20,8 @@ pub(crate) mod sealed {
         #[cfg(feature = "imgproc")]
         Canny,
         #[cfg(feature = "imgproc")]
+        Threshold,
+        #[cfg(feature = "imgproc")]
         LaplacianAbsolute,
         /// Runs a measuring pass before the writing one.
         #[cfg(feature = "imgproc")]

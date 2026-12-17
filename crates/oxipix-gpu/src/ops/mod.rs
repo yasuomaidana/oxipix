@@ -8,3 +8,5 @@ pub(crate) mod gaussian;
 pub(crate) mod hough;
 #[cfg(feature = "imgproc")]
 pub(crate) mod laplacian;
+#[cfg(feature = "imgproc")]
+pub(crate) mod threshold;

@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `threshold::histogram`, `threshold::otsu_level` and `equalize::equalize_hist` are faster (up to 30 % on photos with
+  large flat areas): sixteen sub-histograms spaced off a power of two, filled from 16-byte reads. The counts and every
+  output byte are unchanged (OXI-181).
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
   are summed in one pass in 16-bit fixed point and only the rows the vertical pass needs are kept. Every output byte
   is unchanged (OXI-172).
