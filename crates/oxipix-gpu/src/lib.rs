@@ -44,6 +44,10 @@ pub use op::Undistort;
 pub use op::{Convolve3x3, GpuOp, WarpPerspective};
 #[cfg(feature = "imgproc")]
 pub use ops::canny::Canny;
+#[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+pub use ops::circles::hough_circles;
+#[cfg(feature = "imgproc")]
+pub use ops::circles::hough_circles_async;
 #[cfg(feature = "imgproc")]
 pub use ops::gaussian::GaussianBlur;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
