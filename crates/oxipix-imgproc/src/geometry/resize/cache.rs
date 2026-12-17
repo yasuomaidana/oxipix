@@ -18,10 +18,6 @@ type Key = (usize, [usize; 4]);
 pub(crate) struct Recent<V>(Mutex<Vec<(Key, Arc<V>)>>);
 
 impl<V> Recent<V> {
-    const fn new() -> Self {
-        Self(Mutex::new(Vec::new()))
-    }
-
     /// The setup for `key`, built with `build` unless one of the latest [`KEPT`] resizes used it.
     fn get(&self, key: Key, build: impl FnOnce() -> V) -> Arc<V> {
         // A poisoned lock only means another thread panicked while holding a list that is always consistent.
@@ -41,9 +37,9 @@ impl<V> Recent<V> {
     }
 }
 
-static PLANS: Recent<Plan> = Recent::new();
-static GENERIC: Recent<generic::Setup> = Recent::new();
-static EXACT: Recent<exact::Setup> = Recent::new();
+static PLANS: Recent<Plan> = Recent(Mutex::new(Vec::new()));
+static GENERIC: Recent<generic::Setup> = Recent(Mutex::new(Vec::new()));
+static EXACT: Recent<exact::Setup> = Recent(Mutex::new(Vec::new()));
 
 /// The plan of a `channels`-channel row of `sw` pixels resized to `dw`.
 pub(crate) fn plan(channels: usize, sw: usize, dw: usize) -> Arc<Plan> {

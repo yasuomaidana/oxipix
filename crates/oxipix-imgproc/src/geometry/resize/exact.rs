@@ -97,8 +97,10 @@ impl Columns {
             .flat_map(|t| std::iter::repeat_n(t.weight, channels))
             .collect();
         let blocks: Option<Vec<Block>> = first
-            .chunks_exact(BLOCK)
-            .zip(second.chunks_exact(BLOCK))
+            .as_chunks::<BLOCK>()
+            .0
+            .iter()
+            .zip(second.as_chunks::<BLOCK>().0)
             .map(|(f, s)| window(f, s))
             .collect();
         let top = |v: &[u32]| v.iter().max().map_or(0, |m| *m as usize + 1);
@@ -137,7 +139,7 @@ fn window(first: &[u32], second: &[u32]) -> Option<Block> {
     }
     let bytes = |sources: &[u32]| {
         let mut out = [0u8; 2 * BLOCK];
-        for (pair, e) in out.chunks_exact_mut(2).zip(sources) {
+        for (pair, e) in out.as_chunks_mut::<2>().0.iter_mut().zip(sources) {
             let at = 2 * (*e - base) as u8;
             pair.copy_from_slice(&[at, at + 1]);
         }
@@ -283,6 +285,7 @@ mod tests {
                 ((64, 48), (21, 17)),
                 ((5, 5), (50, 40)),
                 ((1, 6), (3, 2)),
+                ((100, 40), (9, 5)),
             ] {
                 let data = crate::testing::noise((s.0 * channels) as u32, s.1 as u32, 9).into_raw();
                 let picture = Picture {
@@ -312,18 +315,14 @@ mod tests {
         }
     }
 
+    /// Source and target widths of the blend tests: narrow, wide, shrinking by more than a window and growing.
+    const WIDTHS: [(usize, usize); 6] =
+        [(1, 1), (10, 4), (34, 30), (98, 301), (641, 534), (1000, 90)];
+
     #[test]
     fn the_vector_blends_match_the_scalar_ones() {
         for channels in 1..=4usize {
-            for (width, target) in [
-                (1, 1),
-                (2, 5),
-                (9, 4),
-                (33, 29),
-                (200, 167),
-                (97, 300),
-                (640, 533),
-            ] {
+            for (width, target) in WIDTHS {
                 let columns = Columns::new(&taps(width, target), channels);
                 let n = width * channels;
                 let (top, bottom) = (

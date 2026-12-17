@@ -236,12 +236,30 @@ pub(crate) fn horizontal(line: &[u8], columns: &Columns, channels: usize, out: &
     );
 }
 
+/// One source row resampled to the destination columns: [`horizontal_double`] for a `doubling` of three or four
+/// channels where the target has a vector kernel for it (x86-64), [`horizontal`] otherwise.
+pub(crate) fn resample(
+    line: &[u8],
+    columns: &Columns,
+    (channels, doubling): (usize, bool),
+    out: &mut [i16],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if doubling {
+        return horizontal_double(line, channels, out);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = doubling;
+    horizontal(line, columns, channels, out);
+}
+
 /// [`horizontal`] for a row resampled to twice its width, whose weights are fixed (see
 /// [`generic::double_scalar`]): `out` holds `2 * line.len()` values.
 ///
 /// # Panics
 ///
 /// If `channels` is not 3 or 4, or `out` is not twice as long as `line`.
+#[cfg_attr(not(any(test, target_arch = "x86_64")), allow(dead_code))]
 pub(crate) fn horizontal_double(line: &[u8], channels: usize, out: &mut [i16]) {
     assert!(
         matches!(channels, 3 | 4) && out.len() == 2 * line.len() && !line.is_empty(),

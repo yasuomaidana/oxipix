@@ -342,15 +342,11 @@ pub(crate) fn blend_generic<'a>(
         };
         vqrshrun_n_s16::<2>(vaddq_s16(high(t, w0), high(b, w1)))
     };
-    for (i, (t, b)) in top
-        .chunks_exact(16)
-        .zip(bottom.chunks_exact(16))
-        .take(steps)
-        .enumerate()
-    {
-        // SAFETY: `t` and `b` hold 16 values and `op.add(16 * i)` 16 writable bytes within `out`.
+    let (tp, bp) = (top.as_ptr(), bottom.as_ptr());
+    for i in 0..steps {
+        // SAFETY: `steps` keeps the 16 values read from each row and the 16 bytes written within their slices.
         unsafe {
-            let (t, b) = (vld1q_s16_x2(t.as_ptr()), vld1q_s16_x2(b.as_ptr()));
+            let (t, b) = (vld1q_s16_x2(tp.add(16 * i)), vld1q_s16_x2(bp.add(16 * i)));
             let r = vcombine_u8(eight(t.0, b.0), eight(t.1, b.1));
             vst1q_u8(op.add(16 * i), r);
         }
