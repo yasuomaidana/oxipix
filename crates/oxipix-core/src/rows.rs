@@ -43,6 +43,16 @@ where
     for_each_band_from(PARALLEL_MIN_ELEMENTS, out, row_len, work);
 }
 
+/// Threads the calling context may use: the size of the rayon pool it runs in (`ThreadPoolBuilder::install` sets
+/// it), or 1 without the `parallel` feature.
+#[must_use]
+pub fn caller_threads() -> usize {
+    #[cfg(feature = "parallel")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    1
+}
+
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
 /// that are cheap enough per element that the shared threshold is too high. Tests still override it.
 #[inline(always)]

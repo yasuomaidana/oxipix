@@ -13,7 +13,7 @@
 
 pub use super::pyramid_up::{pyr_up, pyr_up_into};
 use super::simd::pyramid as simd;
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, filled, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
@@ -102,7 +102,7 @@ fn filter<'a, const C: usize>(
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
-    for_each_band(PARALLEL_MIN, out, out_row, |first, band| {
+    for_each_short_band(PARALLEL_MIN, out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];

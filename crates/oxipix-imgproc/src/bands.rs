@@ -115,7 +115,8 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0 && out.len() >= threshold {
+    if row_len > 0 && out.len() >= threshold && oxipix_core::rows::caller_threads() > 1 {
+        // A caller that installed a one-thread rayon pool asked for one thread: the pool honours it.
         return dispatch_bands(out, row_len, work);
     }
     // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
