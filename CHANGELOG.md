@@ -42,9 +42,6 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::contours`: `find_contours` and `approx_poly_dp` are faster, with the same borders, point order and
   hierarchy. The label image is 16-bit (32-bit once a picture has more than about 32000 borders), border following
   reads without bounds checks and Douglas-Peucker works on integer distances (OXI-166).
-- `hough::hough_circles`: each centre reads its radius from the edge pixels around it (a row index of the edge list) instead of
-  from all of them, and the votes are counted band by band on the worker threads with `parallel`. The circles are
-  unchanged; 4K goes from 396 ms to 71 ms on one thread, and the 1080p and 4K cells that lost to OpenCV now win (OXI-179).
 
 ## [0.2.1] - 2026-12-15
 

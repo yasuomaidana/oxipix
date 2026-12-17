@@ -53,6 +53,14 @@ assert_eq!(levels.len(), 2);
 counts the votes and picks the peaks; only the list of lines comes back. It equals `hough::hough_lines` of
 `oxipix-imgproc`, bit for bit and in the same order. Its result is a list, so it ends a chain and is not a `GpuOp`.
 
+## Hough circles on the device
+
+`hough_circles` takes a resident grey picture. The device runs the Canny edges (a `GaussianBlur::new(1.4)` and a `Canny`),
+a blur of sigma 2 for the gradient directions, the votes, the candidate centres and the radius of each; only the
+candidates come back, and the processor keeps the strongest ones that are `min_distance` apart. It equals
+`hough::hough_circles` of `oxipix-imgproc` on the pictures of its tests, circle for circle and in the same order. Its result is a list, so
+it ends a chain and is not a `GpuOp`. Radii up to 509 are supported.
+
 ## ORB on the device
 
 `orb::detect_and_compute` takes a resident grey picture, so it can end a chain with one upload. The device builds the
@@ -94,6 +102,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
 | `hough_lines` (with `imgproc`) | `hough::hough_lines` of a resident grey edge picture, equal to the CPU |
+| `hough_circles` (with `imgproc`) | `hough::hough_circles` of a resident grey picture, equal to the CPU |
 | `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
 | `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `WarpAffine`, `WarpHomography`, `Remap`, `GaussianBlur`, `Canny`, `Laplacian`, `ConvertScale`, `EqualizeHist`, `AddWeighted`, `Erode`, `Dilate`, `TopHat`, `BlackHat` and `Gradient` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |

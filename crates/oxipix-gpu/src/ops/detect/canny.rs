@@ -106,7 +106,7 @@ pub(crate) struct Pipelines([wgpu::ComputePipeline; 4]);
 
 impl Pipelines {
     fn new(device: &wgpu::Device) -> Self {
-        let source = include_str!("../shaders/detect/canny.wgsl");
+        let source = include_str!("../../shaders/detect/canny.wgsl");
         Self(
             ["classify", "link", "mark", "emit"]
                 .map(|entry| crate::context::compile_entry(device, entry, source, entry)),
