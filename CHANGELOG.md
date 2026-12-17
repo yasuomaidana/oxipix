@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
+  `imgproc::arith::convert_scale` byte for byte (OXI-159).
+
+### Changed
+
+- `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
+  threads. The results are unchanged (OXI-159).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

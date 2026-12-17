@@ -24,6 +24,8 @@ pub(crate) mod sealed {
         /// Runs a measuring pass before the writing one.
         #[cfg(feature = "imgproc")]
         LaplacianNormalized,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        ConvertScale,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the
