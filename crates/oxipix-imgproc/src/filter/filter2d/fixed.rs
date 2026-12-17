@@ -118,10 +118,11 @@ impl IntegerKernel {
     fn split(weights: &[u16], side: usize) -> Option<(Vec<u16>, Vec<u16>)> {
         let first = weights
             .chunks_exact(side)
-            .find(|row| row.iter().any(|m| *m > 0))?;
+            .find(|row| row.iter().any(|m| *m > 0))
+            .expect("the smallest positive weight is one unit");
         let g = first.iter().fold(0, |g, m| gcd(g, u32::from(*m)));
         let across: Vec<u16> = first.iter().map(|m| (u32::from(*m) / g) as u16).collect();
-        let pivot = across.iter().position(|m| *m > 0)?;
+        let pivot = (across.iter().position(|m| *m > 0)).expect("a row with a positive weight");
         let down = weights
             .chunks_exact(side)
             .map(|row| {
