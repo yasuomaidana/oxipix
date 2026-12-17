@@ -157,6 +157,24 @@ where
     });
 }
 
+/// [`for_each_band_in_place`] for rows of `row_cells` 32-bit cells: calls `work(first_row, band)` on bands of whole
+/// rows of `cells`.
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+pub(crate) fn for_each_cell_band<F>(threshold: usize, cells: &mut [u32], row_cells: usize, work: F)
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    let len = std::mem::size_of_val(cells);
+    // SAFETY: a `u32` slice is `len` initialised bytes, and the bytes are only viewed as `u32` again below.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(cells.as_mut_ptr().cast::<u8>(), len) };
+    for_each_band_in_place(threshold, bytes, row_cells * 4, |first, band| {
+        // SAFETY: every band starts at a whole number of rows of `u32` cells and has a whole number of cells.
+        let (head, band, tail) = unsafe { band.align_to_mut::<u32>() };
+        assert!(head.is_empty() && tail.is_empty());
+        work(first, band);
+    });
+}
+
 pub(super) fn run_rows<'a>(
     out: OutBuf<'a>,
     threshold: usize,
