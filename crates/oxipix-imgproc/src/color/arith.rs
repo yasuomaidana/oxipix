@@ -2,12 +2,13 @@
 //!
 //! Both are single passes over the raw buffers that the compiler vectorises. Each works in 16-bit integers whenever
 //! that gives the rounded `f32` result for every 8-bit input, and in `f32` otherwise: [`add_weighted`] for weights
-//! that are multiples of a power of two, such as 0.5 or 1.5. With the `parallel` feature both split large pictures
+//! that are multiples of a power of two, such as 0.5 or 1.5. On `aarch64` the `f32` loop of [`add_weighted`] is
+//! written in NEON with the same rounding, byte for byte. With the `parallel` feature both split large pictures
 //! into bands of rows on the worker pool.
 
-use crate::bands::{OutBuf, filled, for_each_short_band};
 #[cfg(target_arch = "aarch64")]
 use super::arith_neon;
+use crate::bands::{OutBuf, filled, for_each_band, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
 /// Output elements from which [`map_slices`] splits its work among threads.
@@ -49,7 +50,7 @@ fn map_slices<const N: usize>(
 ) -> Vec<u8> {
     let row_len = row_len.max(1);
     filled(inputs.first().map_or(0, |input| input.len()), |out| {
-        for_each_short_band(THREADS_FROM, out, row_len, |first, band| {
+        for_each_band(THREADS_FROM, out, row_len, |first, band| {
             let range = first * row_len..first * row_len + band.len();
             kernel(inputs.map(|input| &input[range.clone()]), band)
         })
@@ -431,8 +432,13 @@ mod tests {
             f32::from_bits(0x3F80_0000 | (state >> 9)) - 1.0
         };
         for _ in 0..60 {
-            let mut weight = |scale: f32| (next() - 0.5) * scale * 10f32.powi((next() * 6.0) as i32 - 3);
-            let weights = (weight(2.0), weight(2.0), weight(300.0) * (next() * 2.0).floor());
+            let mut weight =
+                |scale: f32| (next() - 0.5) * scale * 10f32.powi((next() * 6.0) as i32 - 3);
+            let weights = (
+                weight(2.0),
+                weight(2.0),
+                weight(300.0) * (next() * 2.0).floor(),
+            );
             let want: Vec<u8> = a
                 .iter()
                 .zip(b.iter())

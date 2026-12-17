@@ -67,7 +67,8 @@ pub(super) fn blend<'a, const ADD: bool>(
     // 16 bytes at `done`, which stays below `out.len()` because the chunks are as many as `out.len() / 16`.
     unsafe {
         let lookups = LOOKUPS.map(|idx| vld1q_u8(idx.as_ptr()));
-        let (alpha_v, beta_v, gamma_v) = (vdupq_n_f32(alpha), vdupq_n_f32(beta), vdupq_n_f32(gamma));
+        let (alpha_v, beta_v, gamma_v) =
+            (vdupq_n_f32(alpha), vdupq_n_f32(beta), vdupq_n_f32(gamma));
         let (alpha_c, beta_c) = (
             vdupq_n_f32(-(alpha * 8_388_608.0)),
             vdupq_n_f32(-(beta * 8_388_608.0)),
@@ -90,12 +91,13 @@ pub(super) fn blend<'a, const ADD: bool>(
             });
             let low = vcombine_s16(vqmovn_s32(rounded[0]), vqmovn_s32(rounded[1]));
             let high = vcombine_s16(vqmovn_s32(rounded[2]), vqmovn_s32(rounded[3]));
-            vst1q_u8(base.add(done), vcombine_u8(vqmovun_s16(low), vqmovun_s16(high)));
+            vst1q_u8(
+                base.add(done),
+                vcombine_u8(vqmovun_s16(low), vqmovun_s16(high)),
+            );
             done += 16;
         }
         // SAFETY: the loop initialised the first `done` bytes.
-        out.assume_prefix_and_fill_tail(done, |rest| {
-            rest.zip_from(&x[done..], &y[done..], scalar)
-        })
+        out.assume_prefix_and_fill_tail(done, |rest| rest.zip_from(&x[done..], &y[done..], scalar))
     }
 }
