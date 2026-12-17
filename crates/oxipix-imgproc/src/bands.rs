@@ -1,8 +1,10 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod lines;
 mod simd;
 
-pub(crate) use simd::{Lines, OutBuf, extend_filled, filled, fine_bands};
+pub(crate) use lines::Lines;
+pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands};
 
 /// Output elements below which a kernel stays on the calling thread on macOS, whatever the kernel asks for.
 #[cfg(target_os = "macos")]
