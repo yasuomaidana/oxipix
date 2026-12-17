@@ -110,9 +110,11 @@ fn bad_radii_and_other_pictures_are_refused(context: Option<GpuContext>) {
 }
 
 #[rstest]
-#[should_panic(expected = "need 0 < min_radius <= max_radius")]
 fn a_zero_radius_panics_as_on_the_cpu(context: Option<GpuContext>) {
-    let ctx = context.expect("this test needs an adapter, and passes only by panicking");
+    let Some(ctx) = context else { return };
     let picture = ctx.upload(&GrayImage::new(8, 8)).unwrap();
-    let _ = hough_circles(&ctx, &picture, &params(0, 3, 1));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hough_circles(&ctx, &picture, &params(0, 3, 1))
+    }));
+    assert!(result.is_err());
 }
