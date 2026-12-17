@@ -83,6 +83,17 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
+    /// Zeroes the buffer, then lets `write` fill it as a plain slice (the zeroes stay where `write` leaves them).
+    pub(crate) fn fill_zeroed(self, write: impl FnOnce(&mut [u8])) -> &'a mut [u8] {
+        for slot in &mut *self.0 {
+            slot.write(0);
+        }
+        // SAFETY: the loop above initialised every byte.
+        let done = unsafe { self.assume_init() };
+        write(done);
+        done
+    }
+
     /// Writes `combine(first[i], second[i])` to every byte `i`. Both inputs are as long as the buffer.
     pub(crate) fn zip_from<T: Copy>(
         self,
