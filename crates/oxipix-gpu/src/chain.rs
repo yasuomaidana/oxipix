@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use super::op::check_second;
-use super::op::sealed::Step;
+use super::op::sealed::Pass;
+use super::pool::Gpu;
 use super::{GpuChannels, GpuContext, GpuError, GpuImage, GpuOp};
 
 /// Operations run one after the other on a [`GpuImage`], created by [`GpuContext::chain`].
@@ -16,9 +17,9 @@ pub struct GpuChain<'a> {
     ops: Vec<Box<dyn GpuOp>>,
 }
 
-/// A checked pass, the second picture it reads and the shape of its result.
+/// The checked passes of one operation, the second picture its first pass reads and the shape of its result.
 struct Planned<'a> {
-    step: Step,
+    passes: Vec<Pass>,
     second: Option<&'a GpuImage>,
     shape: (u32, u32, GpuChannels),
 }
@@ -112,18 +113,37 @@ impl GpuChain<'_> {
                 }
             }
             let second = self.second_of(op.as_ref(), shape)?;
-            let step = op.step_for(width, height, channels);
             let len = out_channels.buffer_len(out_w, out_h);
-            gpu.check_size(len.max(op.scratch_len(width, height)))?;
-            gpu.check_grid(step.grid, len)?;
+            let passes = Self::passes_of(gpu, op.as_ref(), shape, len)?;
             shape = (out_w, out_h, out_channels);
             plan.push(Planned {
-                step,
+                passes,
                 second,
                 shape,
             });
         }
         Ok(plan)
+    }
+
+    /// The passes of `op` on a picture of `shape`, each checked against the device limits for a result of `len` bytes.
+    fn passes_of(
+        gpu: &Gpu,
+        op: &dyn GpuOp,
+        (width, height, channels): (u32, u32, GpuChannels),
+        len: u64,
+    ) -> Result<Vec<Pass>, GpuError> {
+        let first = Pass {
+            step: op.step_for(width, height, channels),
+            source: 0,
+            other: None,
+        };
+        let mut passes = vec![first];
+        passes.extend(op.then(width, height));
+        gpu.check_size(len.max(op.scratch_len(width, height)))?;
+        for pass in &passes {
+            gpu.check_grid(pass.step.grid, len)?;
+        }
+        Ok(passes)
     }
 
     /// The second picture of `op`, checked against this context and the shape of the picture it reads.
@@ -152,23 +172,32 @@ impl GpuChain<'_> {
         // Uniform buffers stay out of the pool until the whole chain has been submitted.
         let mut uniforms = Vec::new();
         for Planned {
-            step,
+            passes,
             second,
             shape,
         } in &plan
         {
             let (width, height, channels) = *shape;
-            let output = match spare.iter().position(|image| image.shape() == *shape) {
-                Some(at) => spare.swap_remove(at),
-                None => context.create_image(width, height, channels)?,
-            };
             let source = images.last().unwrap_or(input);
-            uniforms.extend(context.dispatch_with(
-                &mut encoder,
-                step,
-                (source.buffer(), output.buffer()),
-                second.map(GpuImage::buffer),
-            ));
+            // The results of the passes of this operation; all but the last are free once it is recorded.
+            let mut results: Vec<GpuImage> = Vec::new();
+            for (n, pass) in passes.iter().enumerate() {
+                let output = match spare.iter().position(|image| image.shape() == *shape) {
+                    Some(at) => spare.swap_remove(at),
+                    None => context.create_image(width, height, channels)?,
+                };
+                // Only the first pass reads the operation's second picture.
+                let own = second.filter(|_| n == 0).map(GpuImage::buffer);
+                let read: Vec<&wgpu::Buffer> = std::iter::once(pass.source)
+                    .chain(pass.other)
+                    .map(|k| k.checked_sub(1).map_or(source, |k| &results[k]).buffer())
+                    .chain(own)
+                    .collect();
+                uniforms.extend(context.dispatch(&mut encoder, &pass.step, &read, output.buffer()));
+                results.push(output);
+            }
+            let output = results.pop().expect("an operation has a pass");
+            spare.append(&mut results);
             if !keep_all {
                 spare.extend(images.pop());
             }

@@ -17,6 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   divides in vectorisable `f32`, and both run on row bands with `parallel`. Every output value is unchanged (OXI-174).
 - `morph::{erode, dilate}` (and so opening, closing, the hats and the gradient) are faster and, with `parallel`,
   run large pictures on several threads. Outputs are unchanged (OXI-162).
+- `morph::{open, close, top_hat, black_hat, gradient}` subtract on the same threads as the filters, and on one
+  thread radii up to 3 keep no whole intermediate picture. Outputs are unchanged (OXI-168).
 
 ## [0.2.1] - 2026-12-15
 

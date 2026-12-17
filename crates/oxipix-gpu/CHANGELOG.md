@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   grey picture, byte-equal to the CPU twin (OXI-174).
 - `Erode` and `Dilate` chain operations (with `imgproc`): rectangular morphology on resident grey pictures, byte-equal
   to the CPU twins (OXI-162).
+- `TopHat`, `BlackHat` and `Gradient` chain operations (with `imgproc`): three passes in one submission, byte-equal
+  to the CPU twins (OXI-168).
 
 ## [0.2.1] - 2026-12-15
 
