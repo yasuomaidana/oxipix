@@ -115,7 +115,7 @@ mod neon {
         for i in (0..len - 15).step_by(16) {
             step(i);
         }
-        if len % 16 != 0 {
+        if !len.is_multiple_of(16) {
             step(len - 16);
         }
         len
