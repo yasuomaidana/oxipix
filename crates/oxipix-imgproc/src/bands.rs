@@ -197,7 +197,7 @@ mod tests {
         let mut cells = vec![7u32; 90];
         for_each_cell_band(1 << 6, &mut cells, 9, |first, rows| {
             assert_eq!(rows.len() % 9, 0);
-            for (k, row) in rows.chunks_exact_mut(9).enumerate() {
+            for (k, row) in rows.as_chunks_mut::<9>().0.iter_mut().enumerate() {
                 row.iter_mut().for_each(|v| *v += (first + k) as u32);
             }
         });
