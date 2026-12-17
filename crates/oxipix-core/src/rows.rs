@@ -44,11 +44,12 @@ where
 }
 
 /// Rows in each band of [`for_each_fine_band`].
+#[cfg(any(test, feature = "parallel"))]
 const FINE_ROWS: usize = 8;
 
 /// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
-/// or whose cores differ in speed: idle threads steal the bands that are left, so no thread is left alone with a
-/// long one at the end.
+/// or whose cores differ in speed: free threads take the bands that are left, so no thread is left alone with a
+/// long one at the end. The calling thread takes bands too.
 #[inline(always)]
 pub fn for_each_fine_band<T, F>(out: &mut [T], row_len: usize, work: F)
 where
@@ -61,16 +62,58 @@ where
     let min = PARALLEL_MIN_ELEMENTS;
     #[cfg(feature = "parallel")]
     {
-        use rayon::prelude::*;
         if row_len > 0 && out.len() >= min {
-            out.par_chunks_mut(FINE_ROWS * row_len)
-                .enumerate()
-                .for_each(|(band, rows)| work(band * FINE_ROWS, rows));
+            share_bands(out, FINE_ROWS * row_len, &|band, rows| {
+                work(band * FINE_ROWS, rows)
+            });
             return;
         }
     }
     let _ = (min, row_len);
     work(0, out);
+}
+
+/// Whether the calling thread belongs to a rayon pool, whose size then bounds how far its work spreads. Always
+/// false without the `parallel` feature.
+#[must_use]
+pub fn on_pool_thread() -> bool {
+    #[cfg(feature = "parallel")]
+    return rayon::current_thread_index().is_some();
+    #[cfg(not(feature = "parallel"))]
+    false
+}
+
+/// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
+/// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
+/// the pool woke and finished, so it takes bands itself, starting at once, alongside one task per other thread.
+#[cfg(feature = "parallel")]
+fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    if on_pool_thread() {
+        use rayon::prelude::*;
+        out.par_chunks_mut(band_len)
+            .enumerate()
+            .for_each(|(band, rows)| work(band, rows));
+        return;
+    }
+    let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
+    let drain = || {
+        // The lock is held only to take a band, never while `work` runs.
+        let next = || {
+            bands
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next()
+        };
+        while let Some((band, rows)) = next() {
+            work(band, rows);
+        }
+    };
+    rayon::in_place_scope(|scope| {
+        for _ in 1..rayon::current_num_threads() {
+            scope.spawn(|_| drain());
+        }
+        drain();
+    });
 }
 
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
@@ -245,6 +288,25 @@ mod tests {
                 .enumerate()
                 .all(|(y, row)| row.iter().all(|v| *v == y))
         );
+    }
+
+    /// A thread of a pool splits the bands itself; the test above calls from outside one.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn fine_bands_visit_every_row_once_from_a_pool_thread() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("a pool of two threads");
+        pool.install(|| {
+            assert!(on_pool_thread());
+            fine_bands_visit_every_row_once(0, 37);
+        });
+    }
+
+    #[test]
+    fn a_test_thread_is_on_no_pool() {
+        assert!(!on_pool_thread());
     }
 
     #[test]

@@ -70,6 +70,22 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
+    /// Fills the buffer on bands of a few rows of `row_len` bytes ([`fine_bands`]): each
+    /// band is zeroed by the thread that takes it and then handed to `work` with the number of its first row.
+    pub(crate) fn zeroed_fine_bands(
+        self,
+        row_len: usize,
+        work: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) -> &'a mut [u8] {
+        fine_bands(&mut *self.0, row_len, &|first, band| {
+            band.fill(MaybeUninit::new(0));
+            // SAFETY: every byte of `band` has just been written.
+            work(first, unsafe { OutBuf(band).assume_init() });
+        });
+        // SAFETY: `fine_bands` hands every element to one band, and each band was zeroed above.
+        unsafe { self.assume_init() }
+    }
+
     /// Writes the buffer one `row_len`-byte chunk at a time, verifying every row's returned slice.
     pub(crate) fn write_rows(
         self,
@@ -139,6 +155,51 @@ pub(crate) fn extend_filled(
     assert_eq!(done.as_ptr(), spare.cast_const());
     // SAFETY: `done` proves the `len` bytes after `old` were initialised.
     unsafe { out.set_len(old + len) };
+}
+
+/// Rows in each band of [`fine_bands`] on the Apple pool.
+#[cfg(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple",
+    not(test)
+))]
+const POOL_ROWS: usize = 8;
+
+/// [`crate::rows::for_each_fine_band`] for the warps, whose calls can be a tenth of a millisecond. On Apple
+/// targets with `parallel` and `apple-pool`, a caller outside a rayon pool uses the spinning-then-parking pool
+/// instead: its threads are still awake from the previous call, where rayon's have to be woken. A thread of a
+/// rayon pool stays on that pool, which bounds the threads it asked for. As for the other kernels, unit tests stay
+/// on rayon.
+pub(crate) fn fine_bands<T: Send>(
+    out: &mut [T],
+    row_len: usize,
+    work: &(dyn Fn(usize, &mut [T]) + Sync),
+) {
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    if row_len > 0
+        && out.len() >= crate::rows::PARALLEL_MIN_ELEMENTS
+        && !crate::rows::on_pool_thread()
+    {
+        const { assert!(size_of::<T>() == 1) };
+        let adapter = |first: usize, ptr: *mut u8, len: usize| {
+            // SAFETY: `Pool::run` passes disjoint parts of `out`, which stays mutably borrowed until it
+            // returns, and `T` is one byte wide.
+            work(first, unsafe {
+                std::slice::from_raw_parts_mut(ptr.cast::<T>(), len)
+            });
+        };
+        let (ptr, len) = (out.as_mut_ptr().cast::<u8>(), out.len());
+        // SAFETY: `ptr[..len]` is `out`, exclusively borrowed.
+        unsafe { Pool::run(ptr, len, POOL_ROWS * row_len, POOL_ROWS, &adapter) };
+        return;
+    }
+    crate::rows::for_each_fine_band(out, row_len, work);
 }
 
 pub(super) fn run_rows<'a>(

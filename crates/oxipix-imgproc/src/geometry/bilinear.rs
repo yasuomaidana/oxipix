@@ -68,6 +68,14 @@ impl<'a, const C: usize> Source<'a, C> {
         }
     }
 
+    /// Whether every one of `positions` lies at least one pixel inside the picture.
+    pub(crate) fn well_inside(&self, positions: [(f32, f32); 2]) -> bool {
+        let (right, bottom) = (self.limit.0 - 1.0, self.limit.1 - 1.0);
+        positions
+            .iter()
+            .all(|&(u, v)| (u >= 1.0) & (v >= 1.0) & (u <= right) & (v <= bottom))
+    }
+
     /// The columns of `0..n` whose position is inside the source, for positions whose two coordinates each
     /// only rise or only fall along the row (as `(u + du * x) * inverse` does, rounding included). Each of
     /// the four borders then cuts the row once, so a search finds it without visiting the row; it starts

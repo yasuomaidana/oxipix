@@ -2,7 +2,7 @@
 
 mod simd;
 
-pub(crate) use simd::{OutBuf, extend_filled, filled};
+pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands};
 
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
 /// cores) are used.

@@ -22,6 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   to the CPU twins (OXI-168).
 - `WarpAffine` chain operation (with `imgproc`): bilinear affine warp of resident RGBA pictures, byte-equal to
   `imgproc::warp::warp_affine` on Metal (OXI-165).
+- `WarpHomography` chain operation (with `imgproc`): bilinear perspective warp of resident RGBA pictures, byte-equal
+  to `imgproc::warp::warp_perspective` on Metal (OXI-170). `WarpPerspective` is unchanged.
 
 ## [0.2.1] - 2026-12-15
 
