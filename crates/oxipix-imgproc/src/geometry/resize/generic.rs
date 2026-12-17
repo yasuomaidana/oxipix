@@ -64,13 +64,16 @@ pub(crate) struct Columns {
     /// The two weights packed as `first | second << 16` (each at most 2048).
     pub(crate) pair: Vec<u32>,
     /// The table-lookup windows of the leading blocks of the row (empty off aarch64 or until [`Self::windowed`]).
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) windows: Vec<Window>,
     /// The source bytes the windows were made for: the vector code reads up to this many.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) window_line: usize,
 }
 
 /// Output elements of a [`Window`] step, and the source bytes its table reads.
 pub(crate) const STEP: usize = 16;
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) const REACH: usize = 64;
 
 /// Sixteen consecutive output elements whose sources lie in 64 consecutive source bytes, so the vector code
@@ -109,16 +112,21 @@ impl Columns {
     }
 
     /// The elements one [`Window`] step advances over a row of `channels`-channel pixels.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) fn advance(channels: usize) -> usize {
         if channels == 3 { STEP - 1 } else { STEP }
     }
 
+    /// These columns without [`Window`]s: only aarch64 has code that reads them.
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn windowed(self, _: usize, _: usize) -> Self {
+        self
+    }
+
     /// These columns with the [`Window`]s of the leading blocks of a row of `line_len` source bytes that fit
-    /// them and `channels`-channel output rows. Only aarch64 has code that reads them.
+    /// them and `channels`-channel output rows.
+    #[cfg(target_arch = "aarch64")]
     pub(crate) fn windowed(mut self, channels: usize, line_len: usize) -> Self {
-        if !cfg!(target_arch = "aarch64") {
-            return self;
-        }
         self.window_line = line_len;
         let step = Self::advance(channels);
         let out_len = self.index.len() * channels;
@@ -133,6 +141,7 @@ impl Columns {
         self
     }
 
+    #[cfg(target_arch = "aarch64")]
     /// The window of the output elements `start..start + STEP`, or `None` if its sources do not fit one.
     fn window(
         &self,
@@ -206,8 +215,7 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
     let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
     // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
-    let doubling =
-        cfg!(not(target_arch = "aarch64")) && target.width == 2 * source.size.width && channels > 2;
+    let doubling = target.width == 2 * source.size.width && channels > 2;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
         band.write_rows(row_len, |k, row| {
@@ -215,11 +223,7 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
             let at = |r: i32| r.clamp(0, last) as usize;
             let fill = |index: usize, buffer: &mut [i16]| {
                 let line = &source.data[index * stride..][..stride];
-                if doubling {
-                    simd::horizontal_double(line, channels, buffer);
-                } else {
-                    simd::horizontal(line, columns, channels, buffer);
-                }
+                simd::resample(line, columns, (channels, doubling), buffer);
             };
             let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
             simd::blend_generic(top, bottom, (tap.first, tap.second), row)
@@ -267,6 +271,7 @@ fn horizontal_from<const C: usize>(line: &[u8], columns: &Columns, from: usize, 
 /// Destination pixels `2 * p` and `2 * p + 1` sit a quarter pixel left and right of source pixel `p`, so
 /// their weights are always 512 and 1536 (of 2048): `(512 * a + 1536 * b) >> 4` is `32 * a + 96 * b`, with the
 /// edge pixels repeated.
+#[cfg_attr(not(any(test, target_arch = "x86_64")), allow(dead_code))]
 pub(crate) fn double_scalar(line: &[u8], channels: usize, pixels: Range<usize>, out: &mut [i16]) {
     let last = line.len() / channels - 1;
     for p in pixels {
@@ -299,6 +304,13 @@ mod tests {
     use super::*;
 
     type Blend = for<'a> fn(&[i16], &[i16], (i32, i32), OutBuf<'a>) -> &'a mut [u8];
+
+    #[test]
+    fn the_gpu_axis_words_are_the_taps_flattened() {
+        assert_eq!(portable_axis(10, 20, true)[15..18], [2, 1536, 512]);
+        assert_eq!(portable_axis(10, 20, false)[..3], [u32::MAX, 512, 1536]);
+        assert_eq!(portable_axis(10, 20, false).len(), 60);
+    }
 
     #[test]
     fn column_taps_clamp_at_both_ends() {
@@ -347,6 +359,8 @@ mod tests {
                 (640, 533),
                 (97, 300),
                 (1000, 333),
+                (1000, 100),
+                (70, 3),
                 (1000, 1000),
                 (4000, 1999),
             ] {

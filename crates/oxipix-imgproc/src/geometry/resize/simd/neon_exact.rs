@@ -6,24 +6,20 @@ use core::arch::aarch64::*;
 
 /// NEON [`crate::geometry::resize::exact::vertical_scalar`] (`weight <= 256`, equal lengths).
 pub(crate) fn vertical(top: &[u8], bottom: &[u8], weight: u16, out: &mut [u16]) {
+    assert!(weight <= 256 && top.len() == out.len() && bottom.len() == out.len());
     let (w0, w1) = (256 - weight, weight);
     let blocks = out.len() / 16;
-    for ((o, t), b) in out
-        .chunks_exact_mut(16)
-        .zip(top.chunks_exact(16))
-        .zip(bottom.chunks_exact(16))
-    {
-        // SAFETY: `t` and `b` hold 16 bytes and `o` 16 `u16` values; the products fit 16 bits (`255 * 256`).
+    let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
+    for i in 0..blocks {
+        // SAFETY: `blocks` keeps the 16 bytes read from each row and the 16 values written within their slices
+        // (the products fit 16 bits: `255 * 256`).
         unsafe {
-            let (t, b) = (vld1q_u8(t.as_ptr()), vld1q_u8(b.as_ptr()));
+            let (t, b) = (vld1q_u8(tp.add(16 * i)), vld1q_u8(bp.add(16 * i)));
             let blend = |t: uint8x8_t, b: uint8x8_t| {
                 vmlaq_n_u16(vmulq_n_u16(vmovl_u8(t), w0), vmovl_u8(b), w1)
             };
-            vst1q_u16(o.as_mut_ptr(), blend(vget_low_u8(t), vget_low_u8(b)));
-            vst1q_u16(
-                o.as_mut_ptr().add(8),
-                blend(vget_high_u8(t), vget_high_u8(b)),
-            );
+            vst1q_u16(op.add(16 * i), blend(vget_low_u8(t), vget_low_u8(b)));
+            vst1q_u16(op.add(16 * i + 8), blend(vget_high_u8(t), vget_high_u8(b)));
         }
     }
     let done = blocks * 16;
