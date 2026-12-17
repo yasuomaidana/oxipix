@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `EqualizeHist` chain operation (with `imgproc`): histogram, table and lookup on the device, so a grey picture stays
   resident; byte-equal to `equalize::equalize_hist` (OXI-180).
+- `Threshold` chain operation (with `imgproc`): `THRESH_BINARY` of a resident grey picture with a fixed level or with
+  Otsu's level, which is found on the device (per-workgroup histograms, one invocation for the search) and never read
+  back; equal to the CPU twin `threshold_binary(otsu_level(x))` (OXI-181).
 - `GaussianBlur` chain operation (with `imgproc`): Gaussian blur of resident grey and RGBA pictures with a radius of
   at most 32, byte-equal to the CPU twin (OXI-172).
 - `Canny` chain operation (with `imgproc`): Canny edges of a resident grey picture, hysteresis included, byte-equal to

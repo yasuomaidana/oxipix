@@ -77,6 +77,9 @@ pub struct GpuContext {
     pub(crate) equalize: std::sync::OnceLock<crate::ops::equalize::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
+    pub(crate) threshold: std::sync::OnceLock<crate::ops::threshold::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
     pub(crate) hough: std::sync::OnceLock<crate::ops::hough::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
@@ -178,6 +181,8 @@ impl GpuContext {
             circles: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             template: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            threshold: std::sync::OnceLock::new(),
         })
     }
 
@@ -279,6 +284,9 @@ impl GpuContext {
             KernelId::Equalize => {
                 return crate::ops::equalize::record(self, encoder, step, (read[0], dst));
             }
+            KernelId::Threshold => {
+                return crate::ops::threshold::record(self, encoder, step, (read[0], dst));
+            }
             _ => {}
         }
         let pipeline = self.pipeline_of(step.kernel);
@@ -310,7 +318,7 @@ impl GpuContext {
     fn pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
         match kernel {
             #[cfg(feature = "imgproc")]
-            KernelId::Canny | KernelId::Equalize => {
+            KernelId::Canny | KernelId::Equalize | KernelId::Threshold => {
                 unreachable!("these kernels record their own passes")
             }
             KernelId::Convolve3x3 => &self.convolve,

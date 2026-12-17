@@ -15,6 +15,8 @@ pub(crate) mod laplacian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod morph;
 #[cfg(feature = "imgproc")]
+pub(crate) mod threshold;
+#[cfg(feature = "imgproc")]
 use crate::op::sealed::{KernelId, Step};
 #[cfg(feature = "imgproc")]
 pub(crate) use detect::{canny, circles, hough, template};
