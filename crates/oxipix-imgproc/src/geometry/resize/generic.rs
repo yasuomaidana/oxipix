@@ -53,6 +53,30 @@ pub(crate) struct Columns {
     pub(crate) right: Vec<u32>,
     /// The two weights packed as `first | second << 16` (each at most 2048).
     pub(crate) pair: Vec<u32>,
+    /// The table-lookup windows of the leading blocks of the row (empty off aarch64 or until [`Self::windowed`]).
+    pub(crate) windows: Vec<Window>,
+    /// The source bytes the windows were made for: the vector code reads up to this many.
+    pub(crate) window_line: usize,
+}
+
+/// Output elements of a [`Window`] step, and the source bytes its table reads.
+pub(crate) const STEP: usize = 16;
+pub(crate) const REACH: usize = 64;
+
+/// Sixteen consecutive output elements whose sources lie in 64 consecutive source bytes, so the vector code
+/// can pick them with two table lookups. Three-channel rows use 15 of the 16 lanes (the step is 15), so that
+/// a step is a whole number of pixels no more than for the other channel counts.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub(crate) struct Window {
+    /// The first source byte of the window.
+    pub(crate) base: u32,
+    /// Byte indices into the window of the left and the right source of each output element.
+    pub(crate) left: [u8; STEP],
+    pub(crate) right: [u8; STEP],
+    /// The weights of the two sources (at most 2048 each).
+    pub(crate) first: [u16; STEP],
+    pub(crate) second: [u16; STEP],
 }
 
 impl Columns {
@@ -69,7 +93,74 @@ impl Columns {
                 .iter()
                 .map(|t| t.first as u32 | (t.second as u32) << 16)
                 .collect(),
+            windows: Vec::new(),
+            window_line: 0,
         }
+    }
+
+    /// The elements one [`Window`] step advances over a row of `channels`-channel pixels.
+    pub(crate) fn advance(channels: usize) -> usize {
+        if channels == 3 { STEP - 1 } else { STEP }
+    }
+
+    /// These columns with the [`Window`]s of the leading blocks of a row of `line_len` source bytes that fit
+    /// them and `channels`-channel output rows. Only aarch64 has code that reads them.
+    pub(crate) fn windowed(mut self, channels: usize, line_len: usize) -> Self {
+        if !cfg!(target_arch = "aarch64") {
+            return self;
+        }
+        self.window_line = line_len;
+        let step = Self::advance(channels);
+        let out_len = self.index.len() * channels;
+        let mut start = 0;
+        while start + STEP <= out_len {
+            match self.window(channels, start, step, line_len) {
+                Some(window) => self.windows.push(window),
+                None => break,
+            }
+            start += step;
+        }
+        self
+    }
+
+    /// The window of the output elements `start..start + STEP`, or `None` if its sources do not fit one.
+    fn window(
+        &self,
+        channels: usize,
+        start: usize,
+        step: usize,
+        line_len: usize,
+    ) -> Option<Window> {
+        let element = |j: usize| {
+            let e = start + j.min(step - 1);
+            let (p, c) = (e / channels, e % channels);
+            let at = |x: u32| x as usize * channels + c;
+            let pair = self.pair[p];
+            (
+                at(self.index[p]),
+                at(self.right[p]),
+                (pair & 0xFFFF) as u16,
+                (pair >> 16) as u16,
+            )
+        };
+        let all: Vec<_> = (0..STEP).map(element).collect();
+        let base = all.iter().map(|e| e.0.min(e.1)).min()?;
+        let top = all.iter().map(|e| e.0.max(e.1)).max()?;
+        if top - base >= REACH || base + REACH > line_len {
+            return None;
+        }
+        let mut window = Window {
+            base: base as u32,
+            left: [0; STEP],
+            right: [0; STEP],
+            first: [0; STEP],
+            second: [0; STEP],
+        };
+        for (j, (l, r, f, s)) in all.into_iter().enumerate() {
+            (window.left[j], window.right[j]) = ((l - base) as u8, (r - base) as u8);
+            (window.first[j], window.second[j]) = (f, s);
+        }
+        Some(window)
     }
 
     /// Source pixels needed by the vector code: one past the rightmost one read.
@@ -83,13 +174,15 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
     let columns = Columns::new(
         &taps(source.size.width, target.width, true),
         source.size.width,
-    );
+    )
+    .windowed(source.channels, source.size.width * source.channels);
     let rows = taps(source.size.height, target.height, false);
     let (channels, row_len) = (source.channels, target.width * source.channels);
     let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
     // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
-    let doubling = target.width == 2 * source.size.width && channels > 2;
+    let doubling =
+        cfg!(not(target_arch = "aarch64")) && target.width == 2 * source.size.width && channels > 2;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
         band.write_rows(row_len, |k, row| {
@@ -228,8 +321,12 @@ mod tests {
                 (200, 167),
                 (640, 533),
                 (97, 300),
+                (1000, 333),
+                (1000, 1000),
+                (4000, 1999),
             ] {
-                let columns = Columns::new(&taps(width, target, true), width);
+                let columns = Columns::new(&taps(width, target, true), width)
+                    .windowed(channels, width * channels);
                 let line = crate::testing::noise((width * channels) as u32, 1, 3).into_raw();
                 let (mut fast, mut slow) = (vec![0; target * channels], vec![7; target * channels]);
                 simd::horizontal(&line, &columns, channels, &mut fast);
