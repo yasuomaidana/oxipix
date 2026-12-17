@@ -69,6 +69,8 @@ pub use ops::template::match_template;
 #[cfg(feature = "imgproc")]
 pub use ops::template::match_template_async;
 #[cfg(feature = "imgproc")]
+pub use ops::threshold::Threshold;
+#[cfg(feature = "imgproc")]
 pub use ops::{Remap, WarpAffine, WarpHomography};
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};
