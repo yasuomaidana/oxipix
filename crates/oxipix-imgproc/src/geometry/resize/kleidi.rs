@@ -229,9 +229,44 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
             let (s0, s1) = buf.split_at_mut(row_len);
             let mut ids = [usize::MAX; 2];
             let mut viter = VerticalIter::new(source.size.height, target.height, first, rows);
-            band.write_rows(row_len, |_, row| {
+            band.write_row_pairs(row_len, |_, rows_out| {
                 let tap = viter.next().expect("row tap");
-                step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row)
+                if rows_out.len() == row_len {
+                    return step_row(source, stride, &plan, tap, (s0, s1), &mut ids, rows_out);
+                }
+                let next = viter.next().expect("row tap");
+                // Two rows that each gather a pair of source rows of their own: one pass over the tables.
+                let apart = tap.0 != tap.1
+                    && next.0 != next.1
+                    && next.0 != tap.1
+                    && !ids.contains(&tap.0)
+                    && !ids.contains(&next.0);
+                if apart {
+                    let src = |r: usize| &source.data[r * stride..][..stride];
+                    let rows = [src(tap.0), src(tap.1), src(next.0), src(next.1)];
+                    ids[1] = next.1;
+                    ids[0] = usize::MAX;
+                    return simd::gather_quad_and_blend(
+                        rows,
+                        &plan,
+                        (&mut *s0, &mut *s1),
+                        (tap.2, next.2),
+                        rows_out,
+                    );
+                }
+                rows_out.write_two(row_len, |first, second| {
+                    let a = step_row(
+                        source,
+                        stride,
+                        &plan,
+                        tap,
+                        (&mut *s0, &mut *s1),
+                        &mut ids,
+                        first,
+                    );
+                    let b = step_row(source, stride, &plan, next, (s0, s1), &mut ids, second);
+                    (a, b)
+                })
             })
         })
     })
