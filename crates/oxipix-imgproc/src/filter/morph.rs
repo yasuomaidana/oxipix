@@ -14,7 +14,9 @@
 
 use image::GrayImage;
 
-use super::simd::morph::{fold, fold_into, fold_strided, fold_strided_into};
+use super::simd::morph::{
+    fold, fold_into, fold_strided, fold_strided_into, fold_strided_tail_into,
+};
 use crate::bands::{OutBuf, extend_filled, filled, for_each_band, splits};
 
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
@@ -25,6 +27,12 @@ const fn neutral<const MAX: bool>() -> u8 {
 
 /// Largest radius whose window is folded in one pass.
 const FOLD_RADIUS: usize = 15;
+
+/// Neighbours combined at once by the first step of a long window along a row.
+const GROUP: usize = 4;
+
+/// Smallest radius down the columns that is folded by blocks of rows ([`Herk`]) and not window by window.
+const HERK_RADIUS: usize = 8;
 
 /// Work buffers of the doubling table.
 #[derive(Default)]
@@ -98,6 +106,62 @@ impl Plane<'_> {
     }
 }
 
+/// `row` = the extreme of `previous`, the run so far (none at the start of a block), and the source row `src`
+/// (none outside the picture, where the row does not count).
+fn extend_run<const MAX: bool>(row: &mut [u8], previous: Option<&[u8]>, src: Option<&[u8]>) {
+    match (previous, src) {
+        (Some(run), Some(src)) => fold::<MAX, 2>([run, src], row),
+        (Some(run), None) => row.copy_from_slice(run),
+        (None, Some(src)) => row.copy_from_slice(src),
+        (None, None) => row.fill(neutral::<MAX>()),
+    }
+}
+
+/// Running extremes down the columns, after van Herk and Gil-Werman: the rows are cut into blocks of
+/// `2 * ry + 1`; `before[e]` holds the extreme from the start of the block of row `e` to `e`, `after[e]` from `e`
+/// to the end of the block. Any window of that many rows is then the extreme of one `after` row and one `before`
+/// row, whatever the radius.
+#[derive(Default)]
+struct Herk {
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+impl Herk {
+    /// Rebuilds both tables for the output rows `first..first + count`, which read the rows `first - ry` on;
+    /// rows outside the picture do not count.
+    fn build<const MAX: bool>(&mut self, plane: &Plane, first: usize, count: usize) {
+        let (width, ry) = (plane.width, plane.ry);
+        let (rows, block) = (count + 2 * ry, 2 * ry + 1);
+        let start = first as isize - ry as isize;
+        let source = |e: usize| {
+            let y = start + e as isize;
+            (0..plane.height as isize)
+                .contains(&y)
+                .then(|| plane.row(y as usize))
+        };
+        self.before.resize(rows * width, 0);
+        self.after.resize(rows * width, 0);
+        for e in 0..rows {
+            let (done, row) = self.before.split_at_mut(e * width);
+            let previous = (e % block != 0).then(|| &done[(e - 1) * width..]);
+            extend_run::<MAX>(&mut row[..width], previous, source(e));
+        }
+        for e in (0..rows).rev() {
+            let (row, done) = self.after.split_at_mut((e + 1) * width);
+            let next = (e % block != block - 1 && e + 1 != rows).then(|| &done[..width]);
+            extend_run::<MAX>(&mut row[e * width..], next, source(e));
+        }
+    }
+
+    /// The extreme of the window of output row `k` (counted from the `first` of [`Herk::build`]).
+    fn row<const MAX: bool>(&self, ry: usize, width: usize, k: usize, out: &mut [u8]) {
+        let low = &self.after[k * width..(k + 1) * width];
+        let high = &self.before[(k + 2 * ry) * width..(k + 2 * ry + 1) * width];
+        fold::<MAX, 2>([low, high], out);
+    }
+}
+
 /// The extreme along `line`, a row with `rx` neutral values on each side, into the `out.len()` window centres.
 #[inline(always)]
 fn across<'a, const MAX: bool>(
@@ -108,7 +172,15 @@ fn across<'a, const MAX: bool>(
 ) -> &'a mut [u8] {
     match rx {
         0 => out.zip_from(line, line, |a, _| a),
-        1..=FOLD_RADIUS => fold_strided_into::<MAX>(line, 1, 2 * rx + 1, out),
+        1..=3 => fold_strided_into::<MAX>(line, 1, 2 * rx + 1, out),
+        4..=FOLD_RADIUS => {
+            // The extreme of every `GROUP` neighbours once, then of the groups that tile the window; the last
+            // group overlaps the one before it, which does not change an extreme.
+            let len = 2 * rx + 1;
+            table.cur.resize(out.len() + len - GROUP, 0);
+            fold_strided::<MAX>(line, 1, GROUP, &mut table.cur);
+            fold_strided_tail_into::<MAX>(&table.cur, GROUP, len / GROUP, len - GROUP, out)
+        }
         _ => {
             let len = 2 * rx + 1;
             table.cur.clear();
@@ -126,9 +198,18 @@ fn filter_band<'a, const MAX: bool>(plane: &Plane, first: usize, band: OutBuf<'a
     let columns = (ry > FOLD_RADIUS).then(|| plane.table::<MAX>(first, count));
     let mut line = vec![neutral::<MAX>(); width + 2 * rx];
     let mut table = Table::default();
+    let (mut herk, chunk) = (Herk::default(), 4 * ry.max(1));
+    let use_herk = (HERK_RADIUS..=FOLD_RADIUS).contains(&ry);
     band.write_rows(width, |k, dst| {
         let y = first + k;
         let middle = &mut line[rx..rx + width];
+        if use_herk {
+            if k % chunk == 0 {
+                herk.build::<MAX>(plane, y, chunk.min(count - k));
+            }
+            herk.row::<MAX>(ry, width, k % chunk, middle);
+            return across::<MAX>(&line, rx, &mut table, dst);
+        }
         match (&columns, ry) {
             (Some((down, span)), _) => {
                 let lower = (k + 2 * ry + 1 - span) * width;
@@ -409,6 +490,24 @@ mod tests {
         let image = noise(size.0, size.1);
         assert_eq!(erode(&image, rx, ry), naive(&image, rx, ry, true));
         assert_eq!(dilate(&image, rx, ry), naive(&image, rx, ry, false));
+    }
+
+    /// Windows folded in groups along the rows and by blocks of rows down the columns, on pictures that are
+    /// taller than several blocks and not a multiple of one.
+    #[rstest]
+    fn long_windows_match_the_direct_window(
+        #[values((50, 70), (33, 41), (200, 3))] size: (u32, u32),
+        #[values((4, 8), (9, 10), (15, 15), (12, 9), (5, 14), (8, 0))] radii: (u32, u32),
+    ) {
+        let image = noise(size.0, size.1);
+        assert_eq!(
+            erode(&image, radii.0, radii.1),
+            naive(&image, radii.0, radii.1, true)
+        );
+        assert_eq!(
+            dilate(&image, radii.0, radii.1),
+            naive(&image, radii.0, radii.1, false)
+        );
     }
 
     /// Forces the bands on (with the `parallel` feature they run on the pool).
