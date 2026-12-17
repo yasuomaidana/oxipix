@@ -225,25 +225,27 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
     let plan = super::cache::plan(source.channels, source.size.width, target.width);
     for_each_band(out, row_len, |first, band| {
         let rows = band.len() / row_len;
-        let mut stack = [0u8; 2048];
-        let mut heap = if row_len > 1024 {
-            vec![0u8; 2 * row_len]
-        } else {
-            Vec::new()
-        };
-        let buf = if row_len <= 1024 {
-            &mut stack[..2 * row_len]
-        } else {
-            &mut heap[..]
-        };
-        let (s0, s1) = buf.split_at_mut(row_len);
-        let mut ids = [usize::MAX; 2];
-        let mut viter = VerticalIter::new(source.size.height, target.height, first, rows);
-        band.write_rows(row_len, |_, row| {
-            let tap = viter.next().expect("row tap");
-            step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row)
+        with_cache(2 * row_len, |buf| {
+            let (s0, s1) = buf.split_at_mut(row_len);
+            let mut ids = [usize::MAX; 2];
+            let mut viter = VerticalIter::new(source.size.height, target.height, first, rows);
+            band.write_rows(row_len, |_, row| {
+                let tap = viter.next().expect("row tap");
+                step_row(source, stride, &plan, tap, (s0, s1), &mut ids, row)
+            })
         })
     })
+}
+
+/// Runs `f` on `len` zeroed bytes: on the stack when they fit (and only as many bytes of it as the row needs).
+fn with_cache<R>(len: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
+    if len <= 512 {
+        f(&mut [0u8; 512][..len])
+    } else if len <= 2048 {
+        f(&mut [0u8; 2048][..len])
+    } else {
+        f(&mut vec![0u8; len])
+    }
 }
 
 #[cfg(test)]

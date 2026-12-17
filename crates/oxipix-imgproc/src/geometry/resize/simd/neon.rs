@@ -232,6 +232,7 @@ unsafe fn average8(a: uint8x16_t, b: uint8x16_t) -> uint8x8_t {
 /// the columns in registers. Sixteen outputs come from eight sources and the first of the next eight; the last
 /// eight sources are done by one more step whose neighbour past the end repeats the last source (the clamp),
 /// and the first output, which is clamped too, is computed alone.
+#[inline(always)]
 pub(crate) fn upscale_row<'a>(
     top: &[u8],
     bottom: &[u8],
@@ -267,12 +268,15 @@ pub(crate) fn upscale_row<'a>(
     // neighbour on the left). Each pair is one 16-bit lane, the even byte low and the odd one inserted above
     // it, and the 16-byte store at `o` is aligned whenever the row is.
     // SAFETY: register arithmetic and the 16-byte store to `o`, whose extent the callers give.
-    let columns = |ahead: uint16x8_t, behind: uint16x8_t, near: uint16x8_t, o: *mut u8| unsafe {
+    let pairs = |ahead: uint16x8_t, behind: uint16x8_t, near: uint16x8_t| unsafe {
         let left = vextq_u16::<7>(behind, ahead);
         let two_near = vaddq_u16(near, near);
         let even = vrshrq_n_u16::<4>(vaddq_u16(left, two_near));
         let odd = vrshrq_n_u16::<4>(vaddq_u16(ahead, two_near));
-        vst1q_u8(o, vreinterpretq_u8_u16(vsliq_n_u16::<8>(even, odd)));
+        vreinterpretq_u8_u16(vsliq_n_u16::<8>(even, odd))
+    };
+    let columns = |ahead: uint16x8_t, behind: uint16x8_t, near: uint16x8_t, o: *mut u8| unsafe {
+        vst1q_u8(o, pairs(ahead, behind, near));
     };
     // The sums with the next source of the eight sources `near`, given the eight after them.
     let sums = |near: uint16x8_t, after: uint16x8_t| unsafe {
@@ -286,12 +290,39 @@ pub(crate) fn upscale_row<'a>(
     let mut near = vertical(0);
     // The source before the first is the first itself.
     let mut behind = unsafe { vdupq_n_u16(2 * blend(0)) };
-    for k in 0..(width / 8 - 1) {
-        let after = vertical(8 * k + 8);
-        let ahead = sums(near, after);
-        // SAFETY: `16 * k + 16 <= 2 * (width - 8) < 2 * width == out.len()`.
-        unsafe { columns(ahead, behind, near, dst.add(16 * k)) };
-        (near, behind) = (after, ahead);
+    // Two steps at a time, from running pointers: the stores and loads then need no scaled-index addressing,
+    // and the two 16-byte stores are one pair store.
+    let (mut t, mut b, mut o) = (top.as_ptr(), bottom.as_ptr(), dst);
+    let steps = width / 8 - 1;
+    // SAFETY: each step moves the pointers by 8, 8 and 16 bytes; `steps` steps end the loads at `width` of each
+    // row and the 16-byte stores at `2 * (width - 8) < 2 * width == out.len()`.
+    unsafe {
+        let next = |t: &mut *const u8, b: &mut *const u8| {
+            *t = t.add(8);
+            *b = b.add(8);
+            vmlal_u8(
+                vmull_u8(vld1_u8(*t), vdup_n_u8(w0 as u8)),
+                vld1_u8(*b),
+                vdup_n_u8(w1 as u8),
+            )
+        };
+        for _ in 0..steps / 2 {
+            let (mid, last) = (next(&mut t, &mut b), next(&mut t, &mut b));
+            let (first_ahead, second_ahead) = (sums(near, mid), sums(mid, last));
+            let (f, s) = (
+                pairs(first_ahead, behind, near),
+                pairs(second_ahead, first_ahead, mid),
+            );
+            vst1q_u8_x2(o, uint8x16x2_t(f, s));
+            o = o.add(32);
+            (near, behind) = (last, second_ahead);
+        }
+        if steps % 2 == 1 {
+            let after = next(&mut t, &mut b);
+            let ahead = sums(near, after);
+            vst1q_u8(o, pairs(ahead, behind, near));
+            (near, behind) = (after, ahead);
+        }
     }
     // The last eight sources: the neighbour of the last one is itself.
     let start = width - 8;
