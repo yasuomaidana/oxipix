@@ -17,6 +17,40 @@ trait Window {
     unsafe fn load(window: *const u8) -> Self::Loaded;
     /// Looks up the bytes of `loaded` selected by `index` (indices past the window read as zero).
     unsafe fn lookup(loaded: Self::Loaded, index: uint8x16_t) -> uint8x16_t;
+    /// The left and right neighbours of a block's bytes.
+    #[inline(always)]
+    unsafe fn neighbours(
+        loaded: Self::Loaded,
+        left: uint8x16_t,
+        right: uint8x16_t,
+    ) -> (uint8x16_t, uint8x16_t) {
+        // SAFETY: register table lookups only.
+        unsafe { (Self::lookup(loaded, left), Self::lookup(loaded, right)) }
+    }
+}
+
+/// A window of 32 bytes whose even bytes are the left and whose odd bytes are the right neighbours.
+struct Pairs;
+
+impl Window for Pairs {
+    type Loaded = uint8x16x2_t;
+    #[inline(always)]
+    unsafe fn load(window: *const u8) -> Self::Loaded {
+        // SAFETY: caller guarantees 32 readable bytes.
+        unsafe { vld2q_u8(window) }
+    }
+    #[inline(always)]
+    unsafe fn lookup(loaded: Self::Loaded, _index: uint8x16_t) -> uint8x16_t {
+        loaded.0
+    }
+    #[inline(always)]
+    unsafe fn neighbours(
+        loaded: Self::Loaded,
+        _left: uint8x16_t,
+        _right: uint8x16_t,
+    ) -> (uint8x16_t, uint8x16_t) {
+        (loaded.0, loaded.1)
+    }
 }
 
 /// A window of one, two, or three 16-byte registers.
@@ -143,7 +177,8 @@ unsafe fn gather_table<W: Window>(
     // SAFETY: caller guarantees readable window bytes at `row + base`.
     unsafe {
         let win = W::load(row.add(base as usize));
-        lerp16(W::lookup(win, left), W::lookup(win, right), w_lo, w_hi)
+        let (l, r) = W::neighbours(win, left, right);
+        lerp16(l, r, w_lo, w_hi)
     }
 }
 
@@ -153,9 +188,10 @@ macro_rules! visit_segments {
         for segment in &$plan.segments {
             match segment {
                 Segment::Loose(block) => $loose(block),
-                Segment::Tables { regs: 1, len: 16, tables } => $run::<One, Sixteen>($($arg,)* tables),
-                Segment::Tables { regs: 2, len: 16, tables } => $run::<Two, Sixteen>($($arg,)* tables),
-                Segment::Tables { regs: 3, len: 16, tables } => $run::<Three, Sixteen>($($arg,)* tables),
+                Segment::Tables { pairs: true, tables, .. } => $run::<Pairs, Sixteen>($($arg,)* tables),
+                Segment::Tables { regs: 1, len: 16, tables, .. } => $run::<One, Sixteen>($($arg,)* tables),
+                Segment::Tables { regs: 2, len: 16, tables, .. } => $run::<Two, Sixteen>($($arg,)* tables),
+                Segment::Tables { regs: 3, len: 16, tables, .. } => $run::<Three, Sixteen>($($arg,)* tables),
                 Segment::Tables { regs: 1, tables, .. } => $run::<One, Eight>($($arg,)* tables),
                 Segment::Tables { tables, .. } => $run::<Two, Eight>($($arg,)* tables),
             }
@@ -284,19 +320,27 @@ unsafe fn run_blend<B: BlendOp>(plan: &Plan, w: u16, mut op: B) {
             match segment {
                 Segment::Loose(block) => op.loose(block),
                 Segment::Tables {
+                    pairs: true,
+                    tables,
+                    ..
+                } => op.run::<Pairs, Sixteen>(vw, tables),
+                Segment::Tables {
                     regs: 1,
                     len: 16,
                     tables,
+                    ..
                 } => op.run::<One, Sixteen>(vw, tables),
                 Segment::Tables {
                     regs: 2,
                     len: 16,
                     tables,
+                    ..
                 } => op.run::<Two, Sixteen>(vw, tables),
                 Segment::Tables {
                     regs: 3,
                     len: 16,
                     tables,
+                    ..
                 } => op.run::<Three, Sixteen>(vw, tables),
                 Segment::Tables {
                     regs: 1, tables, ..

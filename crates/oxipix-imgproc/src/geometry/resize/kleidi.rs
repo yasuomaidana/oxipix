@@ -131,7 +131,9 @@ pub(crate) fn gather_scalar(row: &[u8], plan: &Plan, out: &mut [u8]) {
     for segment in &plan.segments {
         match segment {
             super::plan::Segment::Loose(block) => loose_block(row, block, out),
-            super::plan::Segment::Tables { regs, len, tables } => {
+            super::plan::Segment::Tables {
+                regs, len, tables, ..
+            } => {
                 let bytes = 16 * regs;
                 for table in tables {
                     let bytes_out = &mut out[table.out as usize..][..*len];
