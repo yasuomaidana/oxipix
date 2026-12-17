@@ -17,7 +17,7 @@ pub(crate) mod morph;
 #[cfg(feature = "imgproc")]
 use crate::op::sealed::{KernelId, Step};
 #[cfg(feature = "imgproc")]
-pub(crate) use detect::{canny, circles, hough};
+pub(crate) use detect::{canny, circles, hough, template};
 
 #[cfg(feature = "imgproc")]
 /// The pass of a warp: the sizes, then the matrix, padded to whole 16-byte words.

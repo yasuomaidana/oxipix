@@ -64,6 +64,10 @@ pub use ops::hough::hough_lines_async;
 pub use ops::laplacian::Laplacian;
 #[cfg(feature = "imgproc")]
 pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
+#[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+pub use ops::template::match_template;
+#[cfg(feature = "imgproc")]
+pub use ops::template::match_template_async;
 #[cfg(feature = "imgproc")]
 pub use ops::{Remap, WarpAffine, WarpHomography};
 pub use pool::PoolStats;
