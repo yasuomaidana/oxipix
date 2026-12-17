@@ -75,6 +75,7 @@ pub(crate) struct Columns {
     pub(crate) second: Vec<u32>,
     pub(crate) weight: Vec<u16>,
     /// The windows of the full blocks, if every one fits (a shrink by more than [`WINDOW`] / [`BLOCK`] does not).
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) blocks: Option<Vec<Block>>,
     /// The largest index read plus one, or a whole window past the first element of the last block.
     reach: usize,
@@ -180,11 +181,27 @@ pub(crate) fn horizontal_scalar<'a>(
     out.fill_chunks::<1>(|i, o| o[0] = element(v, columns, from + i))
 }
 
+/// What an exact resize of one size needs besides the pixels: the columns and the taps of the rows.
+pub(crate) struct Setup {
+    columns: Columns,
+    rows: Vec<Tap>,
+}
+
+impl Setup {
+    /// The setup of a resize of `channels`-channel pictures from `s` to `d`.
+    pub(crate) fn new(channels: usize, s: Size, d: Size) -> Self {
+        Self {
+            columns: Columns::new(&taps(s.width, d.width), channels),
+            rows: taps(s.height, d.height),
+        }
+    }
+}
+
 /// Resizes `source` into `out` like `cv::resize(..., INTER_LINEAR_EXACT)`.
 pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
     let channels = source.channels;
-    let columns = Columns::new(&taps(source.size.width, target.width), channels);
-    let rows = taps(source.size.height, target.height);
+    let setup = super::cache::exact(channels, source.size, target);
+    let (columns, rows) = (&setup.columns, &setup.rows);
     let row_len = target.width * channels;
     let stride = source.size.width * channels;
     for_each_band(out, row_len, |first, band| {
@@ -198,7 +215,7 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
                 tap.weight,
                 &mut blended[..stride],
             );
-            simd::exact_horizontal(&blended, &columns, row)
+            simd::exact_horizontal(&blended, columns, row)
         })
     })
 }

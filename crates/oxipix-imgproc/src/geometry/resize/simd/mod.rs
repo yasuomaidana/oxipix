@@ -132,6 +132,7 @@ pub(crate) fn gather_pair_and_blend<'a>(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 /// One row of a shrink by two: `(t[2x] + t[2x+1] + b[2x] + b[2x+1] + 2) >> 2` per channel.
 pub(crate) fn average_rows<'a>(
     top: &[u8],
@@ -140,6 +141,35 @@ pub(crate) fn average_rows<'a>(
     out: OutBuf<'a>,
 ) -> &'a mut [u8] {
     arch::average_rows(top, bottom, channels, out)
+}
+
+/// [`average_band`] one row pair at a time, for the targets without a faster one.
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) fn average_band_rows<'a>(
+    src: &[u8],
+    stride: usize,
+    channels: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let row_len = stride / 2;
+    out.write_rows(row_len, |y, row| {
+        let pair = &src[2 * y * stride..][..2 * stride];
+        arch::average_rows(&pair[..stride], &pair[stride..], channels, row)
+    })
+}
+
+/// The rows of `out` (each half the `stride` bytes of a source row) shrunk by two from the `2 * rows` source rows
+/// of `src`: [`average_rows`] on each pair, without the checks of a row at a time.
+pub(crate) fn average_band<'a>(
+    src: &[u8],
+    stride: usize,
+    channels: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    #[cfg(target_arch = "aarch64")]
+    return arch::average_band(src, stride, channels, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    average_band_rows(src, stride, channels, out)
 }
 
 /// One row of an exact 2x or 4x enlargement from the row of vertical blends `v` (see
@@ -265,7 +295,7 @@ pub(crate) fn write_into(out: &mut [u8], fill: impl FnOnce(OutBuf<'_>) -> &mut [
 }
 
 /// Yields `(out_ptr, top_chunk, bottom_chunk)` for each full step of `I` source values and `O` output bytes.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(super) fn blocks<'a, T, const I: usize, const O: usize>(
     (top, bottom): (&'a [T], &'a [T]),
     out: &mut OutBuf<'_>,
