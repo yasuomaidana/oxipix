@@ -165,6 +165,7 @@ fn grey_pictures_agree_too() {
 #[case(97, 61)]
 #[case(64, 48)]
 #[case(45, 31)]
+#[case(160, 120)]
 fn fft_kernels_agree_exactly(#[case] w: u32, #[case] h: u32) {
     use super::{phase, template};
     let (a, b) = (noise(w, h, 3), noise(w, h, 4));
