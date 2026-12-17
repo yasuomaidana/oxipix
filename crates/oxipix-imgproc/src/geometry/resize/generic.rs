@@ -45,6 +45,16 @@ pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
         .collect()
 }
 
+/// The taps of an axis as `[index, first weight, second weight]` words (the index may be -1 for rows), for the
+/// GPU kernel. `columns` clamps the positions to the picture as the columns of [`resize_into`] do.
+#[must_use]
+pub fn portable_axis(source: usize, target: usize, columns: bool) -> Vec<u32> {
+    taps(source, target, columns)
+        .iter()
+        .flat_map(|t| [t.index as u32, t.first as u32, t.second as u32])
+        .collect()
+}
+
 /// The columns of a resize as parallel arrays, the layout the vector code reads.
 pub(crate) struct Columns {
     /// The left source pixel of each destination pixel.
