@@ -46,6 +46,8 @@ All notable changes to this project are documented here. The format follows
   warps without `apple-pool` from outside a rayon pool (OXI-176).
 - Without `apple-pool` (with `parallel`), `resize`, `pyr_down` and the other kernels on the short-kernel bands take
   eight bands per thread and the calling thread takes part, so fewer of their calls wait for the pool (OXI-177).
+- Row bands called from a thread of a rayon pool are shared like those called from outside one: the calling thread takes
+  bands at once and the pool's other threads take what is left (OXI-188).
 
 ## [0.2.1] - 2026-12-15
 
