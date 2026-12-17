@@ -129,7 +129,7 @@ mod tests {
     fn in_place_bands_change_every_row_once() {
         let mut data = vec![1u8; 300];
         for_each_band_in_place(1 << 10, &mut data, 10, |first, rows| {
-            for (k, row) in rows.chunks_exact_mut(10).enumerate() {
+            for (k, row) in rows.as_chunks_mut::<10>().0.iter_mut().enumerate() {
                 row.iter_mut().for_each(|v| *v += (first + k) as u8);
             }
         });
@@ -144,7 +144,7 @@ mod tests {
             for_each_band(1 << 10, buf, 10, |first, band| {
                 band.fill_zeroed(|rows| {
                     assert!(rows.iter().all(|&v| v == 0));
-                    for (k, row) in rows.chunks_exact_mut(10).enumerate() {
+                    for (k, row) in rows.as_chunks_mut::<10>().0.iter_mut().enumerate() {
                         row[3] = (first + k) as u8 + 1;
                     }
                 })
