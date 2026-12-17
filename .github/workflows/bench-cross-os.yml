@@ -1,11 +1,11 @@
 # Throwaway benchmark: oxipix against OpenCV on hosted runners of several operating systems and CPU architectures.
-# Runs only on the branch `ci-bench-cross-os` (push) or by hand. Hosted runners are shared and noisy (2 to 4 vCPUs):
+# Runs only on the branch `bench/ci-cross-os` (push) or by hand. Hosted runners are shared and noisy (2 to 4 vCPUs):
 # read the ratios r = oxipix / OpenCV, not the absolute times. The OpenCV version is whatever the OS package gives.
 name: bench-cross-os
 
 on:
   push:
-    branches: [ci-bench-cross-os]
+    branches: ["bench/ci-cross-os"]
   workflow_dispatch:
 
 permissions:
