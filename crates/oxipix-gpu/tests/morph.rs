@@ -9,9 +9,10 @@ use rstest::rstest;
 
 fn noise(width: u32, height: u32) -> GrayImage {
     GrayImage::from_fn(width, height, |x, y| {
-        let mixed =
-            (x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B)).wrapping_mul(0xC2B2_AE35);
-        Luma([(mixed >> 24) as u8])
+        let mixed = x
+            .wrapping_mul(0x9E37_79B9)
+            .wrapping_add(y.wrapping_mul(0x85EB_CA6B));
+        Luma([(mixed.wrapping_mul(0xC2B2_AE35) >> 24) as u8])
     })
 }
 

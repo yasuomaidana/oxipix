@@ -292,9 +292,18 @@ impl GpuContext {
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
+            KernelId::ConvertScale | KernelId::AddWeighted | KernelId::Morph => {
+                self.pointwise_pipeline_of(kernel)
+            }
+        }
+    }
+
+    /// The pipeline of a kernel from the arithmetic and rectangular-window families.
+    fn pointwise_pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
             KernelId::ConvertScale => &self.convert_scale,
             KernelId::AddWeighted => &self.add_weighted,
-            KernelId::Morph => &self.morph,
+            _ => &self.morph,
         }
     }
 
