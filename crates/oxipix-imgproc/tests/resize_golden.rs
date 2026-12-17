@@ -90,5 +90,5 @@ fn every_golden_file_is_reproduced_exactly() {
             &bad[..bad.len().min(5)]
         );
     }
-    assert!(total >= 63);
+    assert!(total >= 63 + 1232);
 }
