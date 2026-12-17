@@ -19,6 +19,11 @@ pub(crate) mod sealed {
         GaussianBlur,
         #[cfg(feature = "imgproc")]
         Canny,
+        #[cfg(feature = "imgproc")]
+        LaplacianAbsolute,
+        /// Runs a measuring pass before the writing one.
+        #[cfg(feature = "imgproc")]
+        LaplacianNormalized,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the

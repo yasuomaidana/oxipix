@@ -50,5 +50,7 @@ pub use ops::gaussian::GaussianBlur;
 pub use ops::hough::hough_lines;
 #[cfg(feature = "imgproc")]
 pub use ops::hough::hough_lines_async;
+#[cfg(feature = "imgproc")]
+pub use ops::laplacian::Laplacian;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};

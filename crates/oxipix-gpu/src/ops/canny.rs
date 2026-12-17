@@ -106,20 +106,11 @@ pub(crate) struct Pipelines([wgpu::ComputePipeline; 4]);
 
 impl Pipelines {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("oxipix canny"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/detect/canny.wgsl").into()),
-        });
-        Self(["classify", "link", "mark", "emit"].map(|entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            })
-        }))
+        let source = include_str!("../shaders/detect/canny.wgsl");
+        Self(
+            ["classify", "link", "mark", "emit"]
+                .map(|entry| crate::context::compile_entry(device, entry, source, entry)),
+        )
     }
 }
 

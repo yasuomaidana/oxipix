@@ -55,6 +55,8 @@ pub struct GpuContext {
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
     gaussian: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
+    laplacian: crate::ops::laplacian::Pipelines,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -124,6 +126,8 @@ impl GpuContext {
         Ok(Self {
             #[cfg(feature = "imgproc")]
             gaussian,
+            #[cfg(feature = "imgproc")]
+            laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
             adapter_name,
             convolve,
@@ -236,6 +240,8 @@ impl GpuContext {
             KernelId::ResizeExact => &self.resize_exact,
             #[cfg(feature = "imgproc")]
             KernelId::GaussianBlur => &self.gaussian,
+            #[cfg(feature = "imgproc")]
+            KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
         };
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),
@@ -250,6 +256,10 @@ impl GpuContext {
             .chain(buffers.iter().map(|b| &**b))
             .chain(std::iter::once(dst));
         let resources: Vec<&wgpu::Buffer> = resources.collect();
+        #[cfg(feature = "imgproc")]
+        if matches!(step.kernel, KernelId::LaplacianNormalized) {
+            self.record(encoder, &self.laplacian.measure, &resources, step.grid);
+        }
         self.record(encoder, pipeline, &resources, step.grid);
         buffers
     }
@@ -309,6 +319,16 @@ impl GpuContext {
 
 /// The compute pipeline of a shader whose entry point is `main`.
 pub(crate) fn compile(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ComputePipeline {
+    compile_entry(device, label, source, "main")
+}
+
+/// [`compile`] for the entry point `entry`.
+pub(crate) fn compile_entry(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    entry: &str,
+) -> wgpu::ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -317,7 +337,7 @@ pub(crate) fn compile(device: &wgpu::Device, label: &str, source: &str) -> wgpu:
         label: Some(label),
         layout: None,
         module: &module,
-        entry_point: Some("main"),
+        entry_point: Some(entry),
         compilation_options: wgpu::PipelineCompilationOptions::default(),
         cache: None,
     })
