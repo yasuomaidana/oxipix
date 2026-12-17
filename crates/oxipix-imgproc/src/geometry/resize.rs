@@ -32,17 +32,26 @@ pub use generic::portable_axis;
 use image::{ImageBuffer, Pixel};
 use simd::OutBuf;
 
-/// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
-/// microseconds for a megapixel), but a picture of this size already takes OpenCV's threads a fraction of
-/// the time it takes one.
-const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
+/// Output elements below which a resize runs on the calling thread. The kernels take tens of microseconds for a
+/// small picture, so the pool that spins (Apple) pays from 16 K elements and the rayon pool, whose threads
+/// have to be woken, from 128 K.
+const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple"
+)) {
+    1 << 14
+} else {
+    1 << 17
+};
 
-/// [`crate::bands::for_each_band`] for the resize kernels.
+/// [`crate::bands::for_each_stripe`] for the resize kernels: stripes of about 32 KB, which the calling thread helps
+/// to run.
 pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work)
+    crate::bands::for_each_stripe(PARALLEL_MIN_ELEMENTS, out, row_len, work)
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.

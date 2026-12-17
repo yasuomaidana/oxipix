@@ -57,9 +57,7 @@ fn average_blocks<'a>(
     mut out: OutBuf<'a>,
     half: impl Fn(uint8x16_t, uint8x16_t) -> uint8x8_t,
 ) -> &'a mut [u8] {
-    let steps = (out.len() / 32)
-        .min(top.len() / 64)
-        .min(bottom.len() / 64);
+    let steps = (out.len() / 32).min(top.len() / 64).min(bottom.len() / 64);
     let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
     for i in 0..steps {
         // SAFETY: `steps` bounds the 64 bytes read from each row and the 32 written within `out` (plain pointer
@@ -135,15 +133,11 @@ fn average_planes<'a, P: Planes>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>)
     let steps = (out.len() / dst)
         .min(top.len() / src)
         .min(bottom.len() / src);
-    let op = out.as_mut_ptr();
-    for (i, (t, b)) in top
-        .chunks_exact(src)
-        .zip(bottom.chunks_exact(src))
-        .take(steps)
-        .enumerate()
-    {
-        // SAFETY: `t` and `b` hold `16 * CHANNELS` bytes and `op.add(i * dst)` holds `8 * CHANNELS`.
-        unsafe { P::average(t.as_ptr(), b.as_ptr(), op.add(i * dst)) };
+    let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
+    for i in 0..steps {
+        // SAFETY: `steps` keeps the `16 * CHANNELS` bytes read from each row and the `8 * CHANNELS` written within
+        // their slices (plain pointer arithmetic: chunk iterators were slower).
+        unsafe { P::average(tp.add(i * src), bp.add(i * src), op.add(i * dst)) };
     }
     let done = steps * dst;
     // SAFETY: the loop above initialised the first `done` bytes of `out`.
