@@ -8,7 +8,8 @@ use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
-    ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
+    ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, MEDIAN_3X3_WGSL, MEDIAN_5X5_WGSL,
+    PERSPECTIVE_WARP_WGSL,
     RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
     WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
 };
@@ -66,6 +67,7 @@ pub struct GpuContext {
     add_weighted: wgpu::ComputePipeline,
     morph: wgpu::ComputePipeline,
     subtract: wgpu::ComputePipeline,
+    median: [wgpu::ComputePipeline; 2],
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -138,6 +140,10 @@ impl GpuContext {
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
         let morph = pipeline("oxipix rectangular morphology", RECT_MORPH_WGSL);
         let subtract = pipeline("oxipix saturating subtraction", SUBTRACT_WGSL);
+        let median = [
+            pipeline("oxipix median 3x3", MEDIAN_3X3_WGSL),
+            pipeline("oxipix median 5x5", MEDIAN_5X5_WGSL),
+        ];
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -157,6 +163,7 @@ impl GpuContext {
             add_weighted,
             morph,
             subtract,
+            median,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -305,6 +312,8 @@ impl GpuContext {
             | KernelId::AddWeighted
             | KernelId::Morph
             | KernelId::Subtract => self.pointwise_pipeline_of(kernel),
+            KernelId::Median3x3 => &self.median[0],
+            KernelId::Median5x5 => &self.median[1],
         }
     }
 

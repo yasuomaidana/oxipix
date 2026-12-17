@@ -37,6 +37,12 @@ pub const ORB_CORNERS_WGSL: &str = include_str!("shaders/orb_corners.wgsl");
 /// WGSL compute shader for ORB's rotated BRIEF, equal to the CPU bit for bit.
 pub const ORB_BRIEF_WGSL: &str = include_str!("shaders/orb_brief.wgsl");
 
+/// WGSL compute shader for the 3x3 median of grey or RGBA pictures.
+pub const MEDIAN_3X3_WGSL: &str = include_str!("shaders/filter/median3.wgsl");
+
+/// WGSL compute shader for the 5x5 median of grey or RGBA pictures.
+pub const MEDIAN_5X5_WGSL: &str = include_str!("shaders/filter/median5.wgsl");
+
 /// WGSL compute shader for `INTER_LINEAR_EXACT` of packed grey pictures, with taps computed on the CPU.
 pub const RESIZE_EXACT_WGSL: &str = include_str!("shaders/resize_exact.wgsl");
 

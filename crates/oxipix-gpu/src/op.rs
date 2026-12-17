@@ -42,6 +42,10 @@ pub(crate) mod sealed {
         /// `a - b` of two packed grey pictures, stopping at 0.
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         Subtract,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Median3x3,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Median5x5,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the second
