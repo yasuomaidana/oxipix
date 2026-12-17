@@ -294,6 +294,7 @@ impl GpuContext {
             KernelId::WarpPerspective
             | KernelId::WarpAffine
             | KernelId::WarpHomography
+            | KernelId::Remap
             | KernelId::Undistort
             | KernelId::ResizeExact => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
