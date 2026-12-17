@@ -77,17 +77,21 @@ mod neon {
     /// Output pixels per step.
     const STEP: usize = 8;
 
-    /// `out = a + 4 b + 6 c + 4 d + e` over the first whole 16 bytes; returns their count.
+    /// `out = a + 4 b + 6 c + 4 d + e` over whole steps of 16 bytes, the last one overlapping the one before it when
+    /// the length is not a multiple of 16 (it writes the same values again); returns the count, which is the whole
+    /// length unless that is under 16.
     #[target_feature(enable = "neon")]
     pub(super) fn vertical(rows: [&[u8]; 5], out: &mut [u16]) -> usize {
-        let n = out
+        let len = out
             .len()
-            .min(rows.iter().map(|r| r.len()).min().unwrap_or(0))
-            / 16
-            * 16;
-        let [a, b, c, d, e] = rows.map(|r| &r[..n]);
-        for i in (0..n).step_by(16) {
-            // SAFETY: `i + 16 <= n`, which every row and `out` hold.
+            .min(rows.iter().map(|r| r.len()).min().unwrap_or(0));
+        if len < 16 {
+            return 0;
+        }
+        let [a, b, c, d, e] = rows.map(|r| &r[..len]);
+        let dst = out.as_mut_ptr();
+        let step = |i: usize| {
+            // SAFETY: `i + 16 <= len`, which every row and `out` hold.
             unsafe {
                 let (va, vb, vc, vd, ve) = (
                     vld1q_u8(a.as_ptr().add(i)),
@@ -105,11 +109,17 @@ mod neon {
                 let hi = vmlaq_n_u16(vaddl_high_u8(va, ve), vaddl_high_u8(vb, vd), 4);
                 let lo = vmlal_u8(lo, vget_low_u8(vc), six);
                 let hi = vmlal_high_u8(hi, vc, vcombine_u8(six, six));
-                vst1q_u16(out.as_mut_ptr().add(i), lo);
-                vst1q_u16(out.as_mut_ptr().add(i + 8), hi);
+                vst1q_u16(dst.add(i), lo);
+                vst1q_u16(dst.add(i + 8), hi);
             }
+        };
+        for i in (0..len - 15).step_by(16) {
+            step(i);
         }
-        n
+        if len % 16 != 0 {
+            step(len - 16);
+        }
+        len
     }
 
     /// The structure load and store of `C` interleaved channels. A trait, so that every call is static and
@@ -206,20 +216,46 @@ mod neon {
         let dst = out.as_mut_ptr();
         for (s, next) in rest.chunks_exact(2 * STEP * C).take(steps).enumerate() {
             let [next_even, next_odd] = split::<C, K>(next);
-            let bytes: [uint8x8_t; C] = std::array::from_fn(|k| {
-                let second = vextq_u16::<1>(even[k], next_even[k]);
-                let outer = vaddq_u16(even[k], vextq_u16::<2>(even[k], next_even[k]));
-                let inner = vaddq_u16(odd[k], vextq_u16::<1>(odd[k], next_odd[k]));
-                let sum = vmlaq_n_u16(outer, inner, 4);
-                // `vrshrn` adds 128 before the shift.
-                vrshrn_n_u16::<8>(vmlaq_n_u16(sum, second, 6))
-            });
+            let bytes = combine::<C>(even, odd, next_even, next_odd);
             // SAFETY: `s < steps <= out.len() / (STEP * C)`, so `STEP * C` bytes at `dst.add(s * STEP * C)`
             // are within `out`.
             unsafe { K::store(dst.add(s * STEP * C), bytes) };
             (even, odd) = (next_even, next_odd);
         }
-        steps * STEP
+        let pixels = out.len() / C;
+        let mut done = steps * STEP;
+        // The pixels that do not fill a step: one more step ending at the last pixel, which writes again some
+        // of the values of the step before it. The caller leaves room after the sums for its loads.
+        if done < pixels && pixels >= STEP {
+            let start = pixels - STEP;
+            let base = 2 * start * C;
+            let [even, odd] = split::<C, K>(&sums[base..]);
+            let [next_even, next_odd] = split::<C, K>(&sums[base + 2 * STEP * C..]);
+            let bytes = combine::<C>(even, odd, next_even, next_odd);
+            // SAFETY: `start + STEP = pixels`, so `STEP * C` bytes at `dst.add(start * C)` are within `out`.
+            unsafe { K::store(dst.add(start * C), bytes) };
+            done = pixels;
+        }
+        done
+    }
+
+    /// Eight output pixels from the even and odd pixels of two consecutive steps of sums.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn combine<const C: usize>(
+        even: [uint16x8_t; C],
+        odd: [uint16x8_t; C],
+        next_even: [uint16x8_t; C],
+        next_odd: [uint16x8_t; C],
+    ) -> [uint8x8_t; C] {
+        std::array::from_fn(|k| {
+            let second = vextq_u16::<1>(even[k], next_even[k]);
+            let outer = vaddq_u16(even[k], vextq_u16::<2>(even[k], next_even[k]));
+            let inner = vaddq_u16(odd[k], vextq_u16::<1>(odd[k], next_odd[k]));
+            let sum = vmlaq_n_u16(outer, inner, 4);
+            // `vrshrn` adds 128 before the shift.
+            vrshrn_n_u16::<8>(vmlaq_n_u16(sum, second, 6))
+        })
     }
 
     /// The four-channel pixels `0, 2` and `1, 3` of the four that start at `src`.
@@ -253,6 +289,22 @@ mod neon {
             unsafe { vst1_u8(dst.add(s * 8), vrshrn_n_u16::<8>(sum)) };
             (even, odd) = (next_even, next_odd);
         }
-        steps * 2
+        let pixels = out.len() / 4;
+        let mut done = steps * 2;
+        // The last pixel of an odd count: a step ending there rewrites the one before it.
+        if done < pixels && pixels >= 2 {
+            let start = pixels - 2;
+            let base = 8 * start;
+            let [even, odd] = split_rgba(&sums[base..]);
+            let [next_even, next_odd] = split_rgba(&sums[base + 16..]);
+            let second = vextq_u16::<4>(even, next_even);
+            let outer = vaddq_u16(even, next_even);
+            let inner = vaddq_u16(odd, vextq_u16::<4>(odd, next_odd));
+            let sum = vmlaq_n_u16(vmlaq_n_u16(outer, inner, 4), second, 6);
+            // SAFETY: `start + 2 = pixels`, so 8 bytes at `dst.add(4 * start)` are within `out`.
+            unsafe { vst1_u8(dst.add(4 * start), vrshrn_n_u16::<8>(sum)) };
+            done = pixels;
+        }
+        done
     }
 }
