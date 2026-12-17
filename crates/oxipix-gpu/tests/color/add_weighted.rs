@@ -1,6 +1,6 @@
 //! `AddWeighted` on the GPU equals `oxipix_imgproc::arith::add_weighted` byte for byte.
 //! Every test that needs a device is skipped when there is no GPU adapter.
-#![cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::Arc;
 

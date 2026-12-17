@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `equalize::equalize_hist` is faster: the lookup of every pixel uses NEON `tbl` on AArch64, and with `parallel` the
+  histogram and the lookup run on row bands from a quarter of a megapixel. Every output byte is unchanged (OXI-180).
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
   are summed in one pass in 16-bit fixed point and only the rows the vertical pass needs are kept. Every output byte
   is unchanged (OXI-172).

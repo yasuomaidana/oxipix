@@ -1,6 +1,5 @@
 //! `ConvertScale` on the GPU equals `oxipix_imgproc::arith::convert_scale` byte for byte.
 //! Every test that needs a device is skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
 use image::{GrayImage, Luma, Rgba, RgbaImage};
 use oxipix_gpu::{ConvertScale, GpuChannels, GpuContext, GpuOp};
