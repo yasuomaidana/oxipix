@@ -32,7 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   (the warps and `remap`) uses NEON on aarch64. Outputs are unchanged (OXI-165).
 - With `apple-pool`, the small-window Gaussian blur runs its bands on the same spinning worker pool as the Canny bands
   that follow it, so `canny::canny` is no longer slower than without `apple-pool`, and the blur itself is up to twice
-  as fast from 640x480 up. Outputs are unchanged (OXI-178).
+  as fast from 640x480 up. Canny cuts a large picture in at most 32 bands and its last pass runs on the same pool.
+  Outputs are unchanged (OXI-178).
 
 ## [0.2.1] - 2026-12-15
 

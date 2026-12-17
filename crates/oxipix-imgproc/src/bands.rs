@@ -2,7 +2,7 @@
 
 mod simd;
 
-pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands};
+pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
 
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
 /// cores) are used.
@@ -162,6 +162,19 @@ mod tests {
             .collect();
         assert_eq!(out, expected);
         calls.into_inner()
+    }
+
+    #[test]
+    fn in_place_bands_change_every_row_once() {
+        let mut data = vec![1u8; 300];
+        for_each_band_in_place(1 << 10, &mut data, 10, |first, rows| {
+            for (k, row) in rows.chunks_exact_mut(10).enumerate() {
+                row.iter_mut().for_each(|v| *v += (first + k) as u8);
+            }
+        });
+        for (y, row) in data.chunks(10).enumerate() {
+            assert!(row.iter().all(|&v| v == 1 + y as u8));
+        }
     }
 
     #[test]
