@@ -1,64 +1,19 @@
 //! Hough transforms: straight lines (standard) and circles (gradient method), following OpenCV.
 //!
 //! Lines vote with precomputed sine and cosine tables at one pixel and one degree resolution and keep the
-//! accumulator cells that are local maxima of their four neighbours. Circles let every edge pixel vote only
+//! accumulator cells that are local maxima of their four neighbours ([`hough_lines`]). Circles let every edge pixel vote only
 //! along its gradient direction, which turns the three-dimensional search into a two-dimensional one; the
 //! radius of each centre is then read from the distances to the edge pixels around it. Gradient directions
 //! are taken from a Gaussian-smoothed copy (sigma 2).
+
+mod lines;
+
+pub use lines::hough_lines;
 
 use super::canny::canny;
 use crate::blur::gaussian_blur;
 use crate::gradient::{sobel_x, sobel_y};
 use image::GrayImage;
-
-/// Lines `(rho, theta)` supported by more than `threshold` edge pixels (non-zero pixels of `edges`), strongest
-/// first. `rho` is in pixels and `theta` in radians within `0..pi`.
-#[must_use]
-pub fn hough_lines(edges: &GrayImage, threshold: u32) -> Vec<(f32, f32)> {
-    let (w, h) = (edges.width() as usize, edges.height() as usize);
-    let angles = 180usize;
-    let rho_count = (w + h) * 2 + 1;
-    let (sin, cos): (Vec<f32>, Vec<f32>) = (0..angles)
-        .map(|n| (n as f32).to_radians().sin_cos())
-        .unzip();
-    let stride = rho_count + 2;
-    let mut accumulator = vec![0u32; (angles + 2) * stride];
-    for i in (0..edges.as_raw().len()).filter(|&i| edges.as_raw()[i] != 0) {
-        let (x, y) = ((i % w) as f32, (i / w) as f32);
-        for n in 0..angles {
-            let r = (x * cos[n] + y * sin[n]).round() as isize + ((rho_count - 1) / 2) as isize;
-            accumulator[(n + 1) * stride + r as usize + 1] += 1;
-        }
-    }
-    let mut found: Vec<(u32, f32, f32)> = Vec::new();
-    for n in 0..angles {
-        for r in 0..rho_count {
-            let base = (n + 1) * stride + r + 1;
-            let v = accumulator[base];
-            if v > threshold
-                && v > accumulator[base - 1]
-                && v >= accumulator[base + 1]
-                && v > accumulator[base - stride]
-                && v >= accumulator[base + stride]
-            {
-                found.push((
-                    v,
-                    r as f32 - ((rho_count - 1) / 2) as f32,
-                    (n as f32).to_radians(),
-                ));
-            }
-        }
-    }
-    found.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then(a.1.total_cmp(&b.1))
-            .then(a.2.total_cmp(&b.2))
-    });
-    found
-        .into_iter()
-        .map(|(_, rho, theta)| (rho, theta))
-        .collect()
-}
 
 /// A circle found by [`hough_circles`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,6 +150,10 @@ pub fn hough_circles(image: &GrayImage, p: &CircleParams) -> Vec<Circle> {
     }
     circles
 }
+
+#[cfg(test)]
+#[path = "hough/tests.rs"]
+mod parity;
 
 #[cfg(test)]
 mod tests {

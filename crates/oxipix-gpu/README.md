@@ -45,6 +45,12 @@ assert_eq!(levels.len(), 2);
 |---|---|---|
 | `imgproc` | no | Adds `GpuImageExt::gpu_undistort` and the `Undistort`, `ResizeExact`, `GaussianBlur` and `Canny` operations |
 
+## Hough lines on the device
+
+`hough_lines` takes a resident grey edge picture, for example the result of a chain that ends in `Canny`. The device
+counts the votes and picks the peaks; only the list of lines comes back. It equals `hough::hough_lines` of
+`oxipix-imgproc`, bit for bit and in the same order. Its result is a list, so it ends a chain and is not a `GpuOp`.
+
 ## ORB on the device
 
 `orb::detect_and_compute` takes a resident grey picture, so it can end a chain with one upload. The device builds the
@@ -85,6 +91,7 @@ assert_eq!(sharpened.dimensions(), (32, 32));
 | `GpuContext::{global, new, new_async, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::{upload, create_image}`, `GpuImage`, `GpuChannels`, `GpuPixel` | images resident in GPU memory |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` | chains of operations in one submission |
+| `hough_lines` (with `imgproc`) | `hough::hough_lines` of a resident grey edge picture, equal to the CPU |
 | `orb::detect_and_compute` (with `imgproc`) | `cv::ORB::detectAndCompute` on a resident grey picture, equal to the CPU |
 | `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `ResizeExact`, `GaussianBlur` and `Canny` (with `imgproc`) | the operations and their CPU twins |
 | `GpuContext::{pool_stats, clear_pool}`, `PoolStats` | the buffer pool |
