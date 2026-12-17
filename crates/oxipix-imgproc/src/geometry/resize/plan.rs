@@ -25,6 +25,8 @@ pub(crate) struct Block {
 #[repr(C, align(16))]
 pub(crate) struct Table {
     pub(crate) left: [u8; 16],
+    /// `left` plus the channel count, saturating: what the vector code would otherwise compute per block.
+    pub(crate) right: [u8; 16],
     pub(crate) weight: [i16; 16],
     pub(crate) base: u32,
     pub(crate) out: u32,
@@ -46,6 +48,8 @@ pub(crate) enum Segment {
 pub(crate) struct Plan {
     pub(crate) src_len: usize,
     pub(crate) dst_len: usize,
+    /// Bytes per pixel; the tables carry the right indices now, so only the tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) channels: u8,
     pub(crate) segments: Vec<Segment>,
 }
@@ -237,6 +241,7 @@ impl Builder {
         };
         let mut table = Table {
             left: [255; 16],
+            right: [255; 16],
             weight: [0; 16],
             base: base as u32,
             out: block.out as u32,
@@ -251,6 +256,7 @@ impl Builder {
                 return None;
             }
             table.left[k] = l;
+            table.right[k] = exp;
             table.weight[k] = block.weight[k] as i16;
         }
         Some(table)
