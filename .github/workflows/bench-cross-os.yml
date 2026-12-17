@@ -49,6 +49,8 @@ jobs:
         shell: pwsh
         run: |
           choco install opencv -y --no-progress
+          choco upgrade llvm -y --no-progress
+          & 'C:\Program Files\LLVM\bin\clang.exe' --version
           $libdir = (Get-ChildItem -Path C:\tools\opencv\build\x64 -Recurse -Filter 'opencv_world*.lib' | Where-Object { $_.Name -notmatch 'd\.lib$' } | Select-Object -First 1)
           $name = [IO.Path]::GetFileNameWithoutExtension($libdir.Name)
           $bin = (Get-ChildItem -Path C:\tools\opencv\build\x64 -Recurse -Filter "$name.dll" | Select-Object -First 1).Directory.FullName
