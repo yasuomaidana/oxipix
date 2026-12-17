@@ -96,6 +96,12 @@ trait Planes {
     ///
     /// `t` and `b` must be readable for `16 * CHANNELS` bytes and `o` writable for `8 * CHANNELS`.
     unsafe fn average(t: *const u8, b: *const u8, o: *mut u8);
+    /// [`Planes::average`] twice in a row (32 source pixels into 16), with one store for all of the output.
+    ///
+    /// # Safety
+    ///
+    /// `t` and `b` must be readable for `32 * CHANNELS` bytes and `o` writable for `16 * CHANNELS`.
+    unsafe fn average_wide(t: *const u8, b: *const u8, o: *mut u8);
 }
 
 /// Two channels.
@@ -112,6 +118,25 @@ impl Planes for Two2 {
             vst2_u8(o, uint8x8x2_t(average8(t.0, b.0), average8(t.1, b.1)));
         }
     }
+
+    #[inline(always)]
+    unsafe fn average_wide(t: *const u8, b: *const u8, o: *mut u8) {
+        // SAFETY: the caller guarantees the extents.
+        unsafe {
+            let (t, b) = (
+                (vld2q_u8(t), vld2q_u8(t.add(32))),
+                (vld2q_u8(b), vld2q_u8(b.add(32))),
+            );
+            let plane = |x: usize| {
+                let pick = |v: &uint8x16x2_t| if x == 0 { v.0 } else { v.1 };
+                vcombine_u8(
+                    average8(pick(&t.0), pick(&b.0)),
+                    average8(pick(&t.1), pick(&b.1)),
+                )
+            };
+            vst2q_u8(o, uint8x16x2_t(plane(0), plane(1)));
+        }
+    }
 }
 
 impl Planes for Three3 {
@@ -125,6 +150,25 @@ impl Planes for Three3 {
             vst3_u8(o, r);
         }
     }
+
+    #[inline(always)]
+    unsafe fn average_wide(t: *const u8, b: *const u8, o: *mut u8) {
+        // SAFETY: the caller guarantees the extents.
+        unsafe {
+            let (t, b) = (
+                (vld3q_u8(t), vld3q_u8(t.add(48))),
+                (vld3q_u8(b), vld3q_u8(b.add(48))),
+            );
+            let plane = |x: usize| {
+                let pick = |v: &uint8x16x3_t| [v.0, v.1, v.2][x];
+                vcombine_u8(
+                    average8(pick(&t.0), pick(&b.0)),
+                    average8(pick(&t.1), pick(&b.1)),
+                )
+            };
+            vst3q_u8(o, uint8x16x3_t(plane(0), plane(1), plane(2)));
+        }
+    }
 }
 
 /// Eight output pixels per step, from 16 source pixels read as planes.
@@ -134,9 +178,15 @@ fn average_planes<'a, P: Planes>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>)
         .min(top.len() / src)
         .min(bottom.len() / src);
     let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
-    for i in 0..steps {
-        // SAFETY: `steps` keeps the `16 * CHANNELS` bytes read from each row and the `8 * CHANNELS` written within
-        // their slices (plain pointer arithmetic: chunk iterators were slower).
+    let mut i = 0;
+    while i + 2 <= steps {
+        // SAFETY: `i + 2 <= steps` keeps the `32 * CHANNELS` bytes read from each row and the `16 * CHANNELS`
+        // written within their slices (plain pointer arithmetic: chunk iterators were slower).
+        unsafe { P::average_wide(tp.add(i * src), bp.add(i * src), op.add(i * dst)) };
+        i += 2;
+    }
+    if i < steps {
+        // SAFETY: the last step, `i + 1 == steps`, has its `16 * CHANNELS` bytes in each row.
         unsafe { P::average(tp.add(i * src), bp.add(i * src), op.add(i * dst)) };
     }
     let done = steps * dst;
@@ -197,11 +247,16 @@ pub(crate) fn upscale_row<'a>(
     assert_eq!(out.len(), 2 * width);
     let (w0, w1) = weights;
     // The eight vertical blends at source column `at`.
+    assert!(bottom.len() == width);
     let vertical = |at: usize| {
-        let (t, b) = (&top[at..at + 8], &bottom[at..at + 8]);
-        // SAFETY: `t` and `b` are 8 bytes, the extent of the loads.
+        debug_assert!(at + 8 <= width);
+        // SAFETY: every caller passes `at + 8 <= width` (the steps stop at `width - 8`), and both rows hold
+        // `width` bytes (asserted above), so the two 8-byte loads are in range.
         unsafe {
-            let (t, b) = (vld1_u8(t.as_ptr()), vld1_u8(b.as_ptr()));
+            let (t, b) = (
+                vld1_u8(top.as_ptr().add(at)),
+                vld1_u8(bottom.as_ptr().add(at)),
+            );
             vmlal_u8(vmull_u8(t, vdup_n_u8(w0 as u8)), b, vdup_n_u8(w1 as u8))
         }
     };
