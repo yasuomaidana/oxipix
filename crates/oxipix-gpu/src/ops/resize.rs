@@ -3,7 +3,7 @@
 use crate::GpuChannels;
 use crate::op::GpuOp;
 use crate::op::sealed::{Kernel, KernelId, Step};
-use image::{GrayImage, RgbaImage};
+use image::{ImageBuffer, Luma, Pixel, Rgba};
 use oxipix_imgproc::geometry::resize::{ResizeCompat, portable_axis, resize};
 
 /// WGSL source of the kernel.
@@ -63,17 +63,18 @@ impl Kernel for Resize {
 
     fn cpu(&self, pixels: &[u8], width: u32, height: u32, channels: GpuChannels) -> Vec<u8> {
         match channels {
-            GpuChannels::Gray => {
-                let image = GrayImage::from_raw(width, height, pixels.to_vec())
-                    .expect("buffer matches dimensions");
-                resize(&image, self.width, self.height, ResizeCompat::Portable).into_raw()
-            }
-            GpuChannels::Rgba => {
-                let image = RgbaImage::from_raw(width, height, pixels.to_vec())
-                    .expect("buffer matches dimensions");
-                resize(&image, self.width, self.height, ResizeCompat::Portable).into_raw()
-            }
+            GpuChannels::Gray => self.twin::<Luma<u8>>(pixels, (width, height)),
+            GpuChannels::Rgba => self.twin::<Rgba<u8>>(pixels, (width, height)),
         }
+    }
+}
+
+impl Resize {
+    /// The CPU twin on a picture of pixel type `P`.
+    fn twin<P: Pixel<Subpixel = u8>>(&self, pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
+        let image = ImageBuffer::<P, _>::from_raw(width, height, pixels.to_vec())
+            .expect("buffer matches dimensions");
+        resize(&image, self.width, self.height, ResizeCompat::Portable).into_raw()
     }
 }
 
