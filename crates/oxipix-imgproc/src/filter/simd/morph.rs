@@ -186,6 +186,9 @@ pub(in super::super) fn fold_into<'a, const MAX: bool, const N: usize>(
 /// minima of one vector, set the pace.
 const WIDE: usize = 8;
 
+/// `tail` of [`fold_strided_raw`] when there is no extra source.
+const NO_TAIL: usize = usize::MAX;
+
 /// `out[i]` = the extreme of `base[k * stride + i]` over `k < count`, for `len` bytes: a fold of
 /// sources that are evenly spaced, which saves the table of their addresses.
 ///
@@ -199,13 +202,17 @@ unsafe fn fold_strided_raw<const MAX: bool>(
     count: usize,
     out: *mut u8,
     len: usize,
+    tail: usize,
 ) {
     if len < LANES {
         for i in 0..len {
             // SAFETY: every read is inside the span the caller promised.
-            let value = (1..count).fold(unsafe { base.add(i).read() }, |v, k| {
-                byte::<MAX>(v, unsafe { base.add(k * stride + i).read() })
-            });
+            let value = (1..count)
+                .map(|k| k * stride)
+                .chain((tail != NO_TAIL).then_some(tail))
+                .fold(unsafe { base.add(i).read() }, |v, k| {
+                    byte::<MAX>(v, unsafe { base.add(k + i).read() })
+                });
             // SAFETY: `i < len`.
             unsafe { out.add(i).write(value) };
         }
@@ -214,32 +221,45 @@ unsafe fn fold_strided_raw<const MAX: bool>(
     let mut at = 0;
     while at + WIDE * LANES <= len {
         // SAFETY: `at + WIDE * LANES <= len`, inside the promised span.
-        unsafe {
-            let first = base.add(at);
-            let mut acc = std::array::from_fn::<_, WIDE, _>(|k| vector::load(first.add(k * LANES)));
-            for j in 1..count {
-                let from = first.add(j * stride);
-                for (k, a) in acc.iter_mut().enumerate() {
-                    *a = vector::pick::<MAX>(*a, vector::load(from.add(k * LANES)));
-                }
-            }
-            for (k, a) in acc.into_iter().enumerate() {
-                vector::store(out.add(at + k * LANES), a);
-            }
-        }
+        unsafe { strided_vectors::<MAX, WIDE>(base, stride, count, tail, out, at) };
         at += WIDE * LANES;
     }
     while at < len {
-        let start = at.min(len - LANES);
-        // SAFETY: `start + LANES <= len`; a block that overlaps the last one recombines bytes harmlessly.
-        unsafe {
-            let mut acc = vector::load(base.add(start));
-            for j in 1..count {
-                acc = vector::pick::<MAX>(acc, vector::load(base.add(j * stride + start)));
-            }
-            vector::store(out.add(start), acc);
-        }
+        // SAFETY: the block is moved back to end at `len`; it overlaps the last one and recombines bytes harmlessly.
+        unsafe { strided_vectors::<MAX, 1>(base, stride, count, tail, out, at.min(len - LANES)) };
         at += LANES;
+    }
+}
+
+/// `V` vectors from `at` of the fold of [`fold_strided_raw`].
+///
+/// # Safety
+/// As [`fold_strided_raw`], for the `V * LANES` bytes from `at`.
+#[inline(always)]
+unsafe fn strided_vectors<const MAX: bool, const V: usize>(
+    base: *const u8,
+    stride: usize,
+    count: usize,
+    tail: usize,
+    out: *mut u8,
+    at: usize,
+) {
+    // SAFETY: the caller's contract covers every load and store.
+    unsafe {
+        let first = base.add(at);
+        let mut acc = std::array::from_fn::<_, V, _>(|k| vector::load(first.add(k * LANES)));
+        let offsets = (1..count)
+            .map(|j| j * stride)
+            .chain((tail != NO_TAIL).then_some(tail));
+        for offset in offsets {
+            let from = first.add(offset);
+            for (k, a) in acc.iter_mut().enumerate() {
+                *a = vector::pick::<MAX>(*a, vector::load(from.add(k * LANES)));
+            }
+        }
+        for (k, a) in acc.into_iter().enumerate() {
+            vector::store(out.add(at + k * LANES), a);
+        }
     }
 }
 
@@ -259,7 +279,29 @@ pub(in super::super) fn fold_strided_into<'a, const MAX: bool>(
     assert!(count > 0 && base.len() >= (count - 1) * stride + len);
     // SAFETY: `base` covers the span (asserted), `out` is exclusively borrowed for `len` bytes and written whole.
     unsafe {
-        fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), len);
+        fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), len, NO_TAIL);
+        out.assume_init()
+    }
+}
+
+/// [`fold_strided_into`] with one more source, the slice that starts at `tail`.
+///
+/// # Panics
+///
+/// As [`fold_strided_into`], and when `base` is shorter than `tail` plus the slices.
+#[inline(always)]
+pub(in super::super) fn fold_strided_tail_into<'a, const MAX: bool>(
+    base: &[u8],
+    stride: usize,
+    count: usize,
+    tail: usize,
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let len = out.len();
+    assert!(count > 0 && base.len() >= ((count - 1) * stride).max(tail) + len);
+    // SAFETY: `base` covers every source (asserted), `out` is exclusively borrowed for `len` bytes and written whole.
+    unsafe {
+        fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), len, tail);
         out.assume_init()
     }
 }
@@ -278,7 +320,16 @@ pub(in super::super) fn fold_strided<const MAX: bool>(
 ) {
     assert!(count > 0 && base.len() >= (count - 1) * stride + out.len());
     // SAFETY: as in `fold_strided_into`.
-    unsafe { fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), out.len()) }
+    unsafe {
+        fold_strided_raw::<MAX>(
+            base.as_ptr(),
+            stride,
+            count,
+            out.as_mut_ptr(),
+            out.len(),
+            NO_TAIL,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +376,18 @@ mod tests {
             }
             assert_eq!(a, b);
         }
+    }
+
+    #[rstest]
+    fn the_extra_source_joins_the_strided_fold(#[values(5, 16, 130)] len: usize) {
+        let base = source(9, 3 * 7 + 5 + len);
+        let (mut a, mut b) = (vec![0; len], vec![0; len]);
+        let fixed: [&[u8]; 4] = [&base[..], &base[7..], &base[14..], &base[19..]];
+        fold::<false, 4>(fixed, &mut a);
+        // SAFETY: `b` is exclusively borrowed and `base` covers the sources.
+        let out = unsafe { OutBuf::from_raw_parts_mut(b.as_mut_ptr(), len) };
+        fold_strided_tail_into::<false>(&base, 7, 3, 19, out);
+        assert_eq!(a, b);
     }
 
     #[test]
