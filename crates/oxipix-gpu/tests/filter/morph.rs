@@ -1,6 +1,5 @@
 //! Rectangular erosion and dilation on resident grey pictures: byte-equal to the CPU twin, alone and chained.
 //! Every test that needs a device is skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
 use image::{GrayImage, Luma};
 use oxipix_gpu::{

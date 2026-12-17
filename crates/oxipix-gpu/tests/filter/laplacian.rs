@@ -1,5 +1,4 @@
 //! The resident Laplacian against its CPU twin, on every byte. Skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
 use image::{GrayImage, Luma, Rgba, RgbaImage};
 use oxipix_gpu::{GaussianBlur, GpuChannels, GpuContext, GpuOp, Laplacian};

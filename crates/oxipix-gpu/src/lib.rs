@@ -57,6 +57,8 @@ pub use ops::convert_scale::ConvertScale;
 #[cfg(feature = "imgproc")]
 pub use ops::equalize::EqualizeHist;
 #[cfg(feature = "imgproc")]
+pub use ops::filter2d::Filter2d;
+#[cfg(feature = "imgproc")]
 pub use ops::gaussian::GaussianBlur;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub use ops::hough::hough_lines;

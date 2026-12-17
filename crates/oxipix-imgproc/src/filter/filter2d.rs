@@ -4,6 +4,10 @@
 //! `f32` accumulators, so the inner loop is a plain element-wise multiply-add that vectorises. Pixels outside
 //! the picture repeat the nearest edge pixel; results are rounded and saturated to 0..=255.
 
+mod fixed;
+
+pub use fixed::IntegerKernel;
+
 use crate::rows::{clamp_row, for_each_band, pad_row};
 use image::{ImageBuffer, Pixel};
 
@@ -29,6 +33,24 @@ where
     if w == 0 || h == 0 {
         return image.clone();
     }
+    if let Some(plan) = IntegerKernel::new(kernel, side) {
+        let c = usize::from(P::CHANNEL_COUNT);
+        let raw = plan.apply(image.as_raw(), w as usize * c, c);
+        return ImageBuffer::from_raw(w, h, raw).expect("same length as the input buffer");
+    }
+    general(image, kernel, side)
+}
+
+/// The `f32` correlation, in tap order, for every kernel.
+fn general<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    kernel: &[f32],
+    side: usize,
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let (w, h) = image.dimensions();
     let c = usize::from(P::CHANNEL_COUNT);
     let (r, row_len, height) = (side / 2, w as usize * c, h as usize);
     let stride = row_len + 2 * r * c;
@@ -86,6 +108,114 @@ mod tests {
                 .zip(want.iter())
                 .all(|(a, b)| a.abs_diff(*b) <= 1)
         );
+    }
+
+    fn colour(w: u32, h: u32, seed: u32) -> RgbImage {
+        let grey = noise(w * 3, h, seed);
+        RgbImage::from_fn(w, h, |x, y| {
+            Rgb(std::array::from_fn(|c| {
+                grey.get_pixel(x * 3 + c as u32, y).0[0]
+            }))
+        })
+    }
+
+    /// Both paths on `image`; the fast one must be taken for `kernel` when `expect_fast`.
+    fn same_bytes<P: Pixel<Subpixel = u8>>(
+        image: &ImageBuffer<P, Vec<u8>>,
+        kernel: &[f32],
+        side: usize,
+        expect_fast: bool,
+    ) {
+        assert_eq!(IntegerKernel::new(kernel, side).is_some(), expect_fast);
+        assert_eq!(
+            filter2d(image, kernel, side).as_raw(),
+            general(image, kernel, side).as_raw()
+        );
+    }
+
+    #[rstest]
+    #[case(3)]
+    #[case(5)]
+    #[case(7)]
+    fn box_kernels_take_the_integer_path_with_the_same_bytes(#[case] side: usize) {
+        let kernel = vec![1.0 / (side * side) as f32; side * side];
+        for (w, h) in [(1, 1), (2, 3), (13, 9), (40, 70), (451, 33)] {
+            same_bytes(&noise(w, h, 3), &kernel, side, true);
+            same_bytes(&colour(w, h, 1), &kernel, side, true);
+        }
+    }
+
+    #[test]
+    fn bands_of_a_large_picture_join_without_a_seam() {
+        // 300 000 bytes: above the size from which the bands run on several threads.
+        same_bytes(&colour(500, 200, 4), &[1.0 / 25.0; 25], 5, true);
+        let row = [1.0f32, 2.0, 1.0];
+        let kernel: Vec<f32> = (0..9).map(|j| row[j / 3] * row[j % 3] / 17.0).collect();
+        same_bytes(&colour(500, 200, 5), &kernel, 3, true);
+    }
+
+    #[test]
+    fn binomial_and_other_integer_patterns_keep_the_bytes() {
+        let row = [1.0f32, 4.0, 6.0, 4.0, 1.0];
+        let binomial: Vec<f32> = (0..25).map(|j| row[j / 5] * row[j % 5] / 257.0).collect();
+        same_bytes(&noise(37, 41, 5), &binomial, 5, true);
+        // Not of rank one, so the window is summed directly.
+        let mut plus = vec![0.0f32; 25];
+        for j in [2, 7, 10, 11, 12, 13, 14, 17, 22] {
+            plus[j] = 1.0 / 9.0;
+        }
+        same_bytes(&noise(37, 41, 6), &plus, 5, true);
+        same_bytes(&noise(37, 41, 7), &[1.0 / 9.0; 9], 3, true);
+    }
+
+    #[test]
+    fn kernels_without_a_proof_take_the_general_path() {
+        let image = noise(9, 9, 2);
+        // Negative weights, a half-way tie (0.5 of an odd sum) and an irrational pattern.
+        same_bytes(
+            &image,
+            &[0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0],
+            3,
+            false,
+        );
+        same_bytes(
+            &image,
+            &[0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+            3,
+            false,
+        );
+        same_bytes(
+            &image,
+            &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            3,
+            false,
+        );
+        same_bytes(&image, &[0.0; 9], 3, false);
+    }
+
+    #[test]
+    fn accepted_random_patterns_never_change_a_byte() {
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        let image = noise(53, 35, 9);
+        for round in 0..300 {
+            let side = [3, 5, 7][round % 3];
+            let pattern: Vec<u32> = (0..side * side)
+                .map(|_| if next() % 3 == 0 { next() % 4 } else { 0 })
+                .collect();
+            let total: u32 = pattern.iter().sum::<u32>().max(1);
+            let scale = (1 + next() % 40) as f32 / (total as f32 * (1 + next() % 3) as f32);
+            let kernel: Vec<f32> = pattern.iter().map(|m| *m as f32 * scale).collect();
+            // Whatever the plan decides, the bytes equal the reference.
+            assert_eq!(
+                filter2d(&image, &kernel, side).as_raw(),
+                general(&image, &kernel, side).as_raw(),
+                "{kernel:?}"
+            );
+        }
     }
 
     #[test]
