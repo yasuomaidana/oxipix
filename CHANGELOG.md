@@ -66,6 +66,8 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
   neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
   faster (OXI-158, OXI-173).
+- Row bands called from a thread of a rayon pool are shared like those called from outside one: the calling thread takes
+  bands at once and the pool's other threads take what is left (OXI-188).
 
 ## [0.2.1] - 2026-12-15
 

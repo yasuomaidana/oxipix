@@ -118,17 +118,11 @@ pub fn on_pool_thread() -> bool {
 }
 
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
-/// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
-/// the pool woke and finished, so it takes bands itself, starting at once, alongside one task per other thread.
+/// part. The calling thread, whether or not it belongs to the pool, takes bands itself at once, alongside one task
+/// per other thread: a thread of the pool that split the bands as a parallel iterator does would hand them out
+/// one halving at a time, and the pool's other threads, asleep between calls, would reach them later.
 #[cfg(feature = "parallel")]
 fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
-    if on_pool_thread() {
-        use rayon::prelude::*;
-        out.par_chunks_mut(band_len)
-            .enumerate()
-            .for_each(|(band, rows)| work(band, rows));
-        return;
-    }
     let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
     let drain = || {
         // The lock is held only to take a band, never while `work` runs.
@@ -380,6 +374,19 @@ mod tests {
     #[case(0, 0)]
     fn shared_bands_visit_every_row_once(#[case] min: usize, #[case] rows: usize) {
         shared_band_starts(min, rows);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn shared_bands_visit_every_row_once_from_a_pool_thread() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .expect("a pool of three threads");
+        pool.install(|| {
+            assert!(on_pool_thread());
+            shared_bands_visit_every_row_once(0, 37);
+        });
     }
 
     /// Eight bands per thread, so that the threads that are late or slow leave little to the others.
