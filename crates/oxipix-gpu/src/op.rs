@@ -26,6 +26,8 @@ pub(crate) mod sealed {
         #[cfg(feature = "imgproc")]
         Filter2d,
         #[cfg(feature = "imgproc")]
+        PyrDown,
+        #[cfg(feature = "imgproc")]
         Canny,
         #[cfg(feature = "imgproc")]
         Threshold,

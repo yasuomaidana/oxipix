@@ -64,6 +64,8 @@ pub struct GpuContext {
     #[cfg(feature = "imgproc")]
     filter2d: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
+    pyr_down: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
     laplacian: crate::ops::laplacian::Pipelines,
     convert_scale: wgpu::ComputePipeline,
     add_weighted: wgpu::ComputePipeline,
@@ -169,12 +171,16 @@ impl GpuContext {
             pipeline("oxipix distance rows", DISTANCE_ROWS_WGSL),
         ];
         let bilateral = pipeline("oxipix bilateral", BILATERAL_WGSL);
+        #[cfg(feature = "imgproc")]
+        let pyr_down = pipeline("oxipix pyr down", crate::ops::pyr_down::WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
             gaussian,
             #[cfg(feature = "imgproc")]
             filter2d,
+            #[cfg(feature = "imgproc")]
+            pyr_down,
             #[cfg(feature = "imgproc")]
             laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -361,6 +367,8 @@ impl GpuContext {
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
             KernelId::Filter2d => &self.filter2d,
+            #[cfg(feature = "imgproc")]
+            KernelId::PyrDown => &self.pyr_down,
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
             KernelId::ConvertScale
