@@ -154,9 +154,11 @@ impl Columns {
             )
         };
         let all: Vec<_> = (0..STEP).map(element).collect();
-        let base = all.iter().map(|e| e.0.min(e.1)).min()?;
+        let low = all.iter().map(|e| e.0.min(e.1)).min()?;
         let top = all.iter().map(|e| e.0.max(e.1)).max()?;
-        if top - base >= REACH || base + REACH > line_len {
+        // The window may start before its first source, so that the last ones of a row still have 64 bytes.
+        let base = low.min(line_len.checked_sub(REACH)?);
+        if top - base >= REACH {
             return None;
         }
         let mut window = Window {
@@ -179,14 +181,27 @@ impl Columns {
     }
 }
 
+/// What a generic resize of one size needs besides the pixels: the columns and the taps of the rows.
+pub(crate) struct Setup {
+    columns: Columns,
+    rows: Vec<Tap>,
+}
+
+impl Setup {
+    /// The setup of a resize of `channels`-channel pictures from `s` to `d`.
+    pub(crate) fn new(channels: usize, s: Size, d: Size) -> Self {
+        Self {
+            columns: Columns::new(&taps(s.width, d.width, true), s.width)
+                .windowed(channels, s.width * channels),
+            rows: taps(s.height, d.height, false),
+        }
+    }
+}
+
 /// Resizes `source` into `out` with OpenCV's generic code.
 pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
-    let columns = Columns::new(
-        &taps(source.size.width, target.width, true),
-        source.size.width,
-    )
-    .windowed(source.channels, source.size.width * source.channels);
-    let rows = taps(source.size.height, target.height, false);
+    let setup = super::cache::generic(source.channels, source.size, target);
+    let (columns, rows) = (&setup.columns, &setup.rows);
     let (channels, row_len) = (source.channels, target.width * source.channels);
     let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
@@ -203,7 +218,7 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
                 if doubling {
                     simd::horizontal_double(line, channels, buffer);
                 } else {
-                    simd::horizontal(line, &columns, channels, buffer);
+                    simd::horizontal(line, columns, channels, buffer);
                 }
             };
             let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
