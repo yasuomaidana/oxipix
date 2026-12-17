@@ -292,13 +292,21 @@ impl GpuContext {
             KernelId::Undistort => &self.undistort,
             KernelId::ResizeExact => &self.resize_exact,
             #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur => &self.gaussian,
-            #[cfg(feature = "imgproc")]
-            KernelId::PyrDown => &self.pyr_down,
+            KernelId::GaussianBlur | KernelId::PyrDown => self.filter_pipeline(kernel),
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
             KernelId::ConvertScale => &self.convert_scale,
             KernelId::AddWeighted => &self.add_weighted,
+        }
+    }
+
+    /// The pipeline of a filter of the `imgproc` feature that is not the Laplacian.
+    #[cfg(feature = "imgproc")]
+    fn filter_pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        if matches!(kernel, KernelId::PyrDown) {
+            &self.pyr_down
+        } else {
+            &self.gaussian
         }
     }
 
