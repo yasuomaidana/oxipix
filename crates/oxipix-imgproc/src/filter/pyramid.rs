@@ -49,7 +49,7 @@ const PARALLEL_MIN: usize = if cfg!(all(
 )) {
     1 << 14
 } else {
-    1 << 17
+    1 << 16
 };
 
 /// Pixels of room after the right border of the row of vertical sums.
