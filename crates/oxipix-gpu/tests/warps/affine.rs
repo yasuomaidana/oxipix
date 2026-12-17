@@ -1,10 +1,7 @@
 //! The affine warp of a chain equals the CPU `warp_affine` byte for byte.
 //! Every test that needs a device is skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
-mod common;
-
-use common::picture;
+use crate::common::picture;
 use image::Rgba;
 use oxipix_gpu::{GpuChannels, GpuContext, GpuOp, WarpAffine};
 use oxipix_imgproc::geometry::warp::warp_affine;

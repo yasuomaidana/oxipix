@@ -1,10 +1,7 @@
 //! The remap of a chain equals the CPU `remap` byte for byte.
 //! Every test that needs a device is skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
-mod common;
-
-use common::picture;
+use crate::common::picture;
 use image::Rgba;
 use oxipix_gpu::{GpuChannels, GpuContext, GpuError, GpuOp, Remap};
 use oxipix_imgproc::geometry::warp::remap;
