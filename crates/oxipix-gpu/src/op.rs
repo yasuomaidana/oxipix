@@ -16,6 +16,8 @@ pub(crate) mod sealed {
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ResizeExact,
         #[cfg(feature = "imgproc")]
+        ResizeLinear,
+        #[cfg(feature = "imgproc")]
         GaussianBlur,
         #[cfg(feature = "imgproc")]
         PyrDown,
