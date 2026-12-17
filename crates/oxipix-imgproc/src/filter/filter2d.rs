@@ -180,6 +180,8 @@ mod tests {
         let mut heavy = vec![100.0f32; 9];
         heavy[0] = 1.0;
         assert!(IntegerKernel::new(&heavy, 3).is_none());
+        // Weights too small for a 32-bit fixed-point multiplier.
+        assert!(IntegerKernel::new(&[1e-12; 9], 3).is_none());
     }
 
     #[test]
