@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::op::check_second;
 use super::op::sealed::Step;
 use super::{GpuChannels, GpuContext, GpuError, GpuImage, GpuOp};
 
@@ -15,9 +16,10 @@ pub struct GpuChain<'a> {
     ops: Vec<Box<dyn GpuOp>>,
 }
 
-/// A checked pass and the shape of its result.
-struct Planned {
+/// A checked pass, the second picture it reads and the shape of its result.
+struct Planned<'a> {
     step: Step,
+    second: Option<&'a GpuImage>,
     shape: (u32, u32, GpuChannels),
 }
 
@@ -63,7 +65,7 @@ impl GpuChain<'_> {
     /// # Errors
     ///
     /// Checked before anything is submitted:
-    /// - [`GpuError::ForeignImage`] when `input` belongs to another context;
+    /// - [`GpuError::ForeignImage`] when `input`, or the second picture of an operation, belongs to another context;
     /// - [`GpuError::UnsupportedChannels`] when an operation does not accept the layout it is given;
     /// - [`GpuError::InvalidInput`] when an operation would read or write an empty picture;
     /// - [`GpuError::TooLarge`] when a result exceeds the device limits.
@@ -87,7 +89,7 @@ impl GpuChain<'_> {
     }
 
     /// The shapes and passes of every operation, or the first reason the chain cannot run.
-    fn plan(&self, input: &GpuImage) -> Result<Vec<Planned>, GpuError> {
+    fn plan(&self, input: &GpuImage) -> Result<Vec<Planned<'_>>, GpuError> {
         let gpu = &self.context.gpu;
         if !Arc::ptr_eq(gpu, input.gpu()) {
             return Err(GpuError::ForeignImage);
@@ -109,14 +111,33 @@ impl GpuChain<'_> {
                     });
                 }
             }
+            let second = self.second_of(op.as_ref(), shape)?;
             let step = op.step_for(width, height, channels);
             let len = out_channels.buffer_len(out_w, out_h);
             gpu.check_size(len.max(op.scratch_len(width, height)))?;
             gpu.check_grid(step.grid, len)?;
             shape = (out_w, out_h, out_channels);
-            plan.push(Planned { step, shape });
+            plan.push(Planned {
+                step,
+                second,
+                shape,
+            });
         }
         Ok(plan)
+    }
+
+    /// The second picture of `op`, checked against this context and the shape of the picture it reads.
+    fn second_of<'op>(
+        &self,
+        op: &'op dyn GpuOp,
+        shape: (u32, u32, GpuChannels),
+    ) -> Result<Option<&'op GpuImage>, GpuError> {
+        let second = op.second();
+        if second.is_some_and(|image| !Arc::ptr_eq(&self.context.gpu, image.gpu())) {
+            return Err(GpuError::ForeignImage);
+        }
+        check_second(second, shape)?;
+        Ok(second)
     }
 
     /// Records and submits the chain. Returns every result when `keep_all`, else only the last one.
@@ -130,17 +151,23 @@ impl GpuChain<'_> {
         let mut spare: Vec<GpuImage> = Vec::new();
         // Uniform buffers stay out of the pool until the whole chain has been submitted.
         let mut uniforms = Vec::new();
-        for Planned { step, shape } in &plan {
+        for Planned {
+            step,
+            second,
+            shape,
+        } in &plan
+        {
             let (width, height, channels) = *shape;
             let output = match spare.iter().position(|image| image.shape() == *shape) {
                 Some(at) => spare.swap_remove(at),
                 None => context.create_image(width, height, channels)?,
             };
             let source = images.last().unwrap_or(input);
-            uniforms.extend(context.dispatch(
+            uniforms.extend(context.dispatch_with(
                 &mut encoder,
                 step,
                 (source.buffer(), output.buffer()),
+                second.map(GpuImage::buffer),
             ));
             if !keep_all {
                 spare.extend(images.pop());

@@ -8,8 +8,8 @@ use super::op::{Convolve3x3, WarpPerspective, undistort_step};
 use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
-    CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL, RESIZE_EXACT_WGSL,
-    UNDISTORT_WGSL,
+    ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
+    RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -59,6 +59,7 @@ pub struct GpuContext {
     #[cfg(feature = "imgproc")]
     laplacian: crate::ops::laplacian::Pipelines,
     convert_scale: wgpu::ComputePipeline,
+    add_weighted: wgpu::ComputePipeline,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -122,6 +123,7 @@ impl GpuContext {
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
         let convert_scale = pipeline("oxipix convert scale", CONVERT_SCALE_WGSL);
+        let add_weighted = pipeline("oxipix add weighted", ADD_WEIGHTED_WGSL);
 
         #[cfg(feature = "imgproc")]
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
@@ -138,6 +140,7 @@ impl GpuContext {
             undistort,
             resize_exact,
             convert_scale,
+            add_weighted,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -233,21 +236,24 @@ impl GpuContext {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         step: &Step,
-        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
+        buffers: (&wgpu::Buffer, &wgpu::Buffer),
     ) -> Vec<PooledBuffer> {
-        let pipeline = match step.kernel {
-            #[cfg(feature = "imgproc")]
-            KernelId::Canny => return crate::ops::canny::record(self, encoder, step, (src, dst)),
-            KernelId::Convolve3x3 => &self.convolve,
-            KernelId::WarpPerspective => &self.warp,
-            KernelId::Undistort => &self.undistort,
-            KernelId::ResizeExact => &self.resize_exact,
-            #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur => &self.gaussian,
-            #[cfg(feature = "imgproc")]
-            KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
-            KernelId::ConvertScale => &self.convert_scale,
-        };
+        self.dispatch_with(encoder, step, buffers, None)
+    }
+
+    /// [`GpuContext::dispatch`] with the buffer of a second picture, bound just before `dst`.
+    pub(crate) fn dispatch_with(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        step: &Step,
+        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
+        second: Option<&wgpu::Buffer>,
+    ) -> Vec<PooledBuffer> {
+        #[cfg(feature = "imgproc")]
+        if matches!(step.kernel, KernelId::Canny) {
+            return crate::ops::canny::record(self, encoder, step, (src, dst));
+        }
+        let pipeline = self.pipeline_of(step.kernel);
         let bindings = [
             (&step.uniforms, wgpu::BufferUsages::UNIFORM),
             (&step.tables, wgpu::BufferUsages::STORAGE),
@@ -259,6 +265,7 @@ impl GpuContext {
             .collect();
         let resources = std::iter::once(src)
             .chain(buffers.iter().map(|b| &**b))
+            .chain(second)
             .chain(std::iter::once(dst));
         let resources: Vec<&wgpu::Buffer> = resources.collect();
         #[cfg(feature = "imgproc")]
@@ -267,6 +274,24 @@ impl GpuContext {
         }
         self.record(encoder, pipeline, &resources, step.grid);
         buffers
+    }
+
+    /// The pipeline of a kernel that records one pass of its own.
+    fn pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            #[cfg(feature = "imgproc")]
+            KernelId::Canny => unreachable!("Canny records its own passes"),
+            KernelId::Convolve3x3 => &self.convolve,
+            KernelId::WarpPerspective => &self.warp,
+            KernelId::Undistort => &self.undistort,
+            KernelId::ResizeExact => &self.resize_exact,
+            #[cfg(feature = "imgproc")]
+            KernelId::GaussianBlur => &self.gaussian,
+            #[cfg(feature = "imgproc")]
+            KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
+            KernelId::ConvertScale => &self.convert_scale,
+            KernelId::AddWeighted => &self.add_weighted,
+        }
     }
 
     /// Records one compute pass of `pipeline` with `buffers` bound from 0 on, `grid` invocations wide and high.

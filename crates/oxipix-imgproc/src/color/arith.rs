@@ -1,23 +1,29 @@
 //! Saturating per-element arithmetic on 8-bit buffers: `addWeighted` and `convertTo` with scale and shift.
 //!
-//! Both are single passes over the raw buffers that the compiler vectorises. [`convert_scale`] works in 16-bit
-//! integers whenever that gives the rounded `f32` result for every 8-bit input, and in `f32` otherwise. With the
-//! `parallel` feature it splits large pictures into bands of rows on the worker pool.
+//! Both are single passes over the raw buffers that the compiler vectorises. Each works in 16-bit integers whenever
+//! that gives the rounded `f32` result for every 8-bit input, and in `f32` otherwise: [`add_weighted`] for weights
+//! that are multiples of a power of two, such as 0.5 or 1.5. With the `parallel` feature both split large pictures
+//! into bands of rows on the worker pool.
 
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, filled, for_each_band, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
 /// Output elements from which [`map_slices`] splits its work among threads.
 const THREADS_FROM: usize = 1 << 18;
 
+/// Output elements from which the `f32` loop of [`add_weighted`] is split among threads. It costs several times
+/// what an integer kernel does, so threads pay off sooner.
+const FLOAT_THREADS_FROM: usize = 1 << 17;
+
 /// Fraction bits of the integer scale. The kernel drops the lowest 8 first, so it needs at least those, and slopes
 /// of 256 and more have no integer form.
 const SHIFTS: std::ops::RangeInclusive<u32> = 8..=15;
 
-/// `round(x)` saturated to 0..=255.
+/// `round(x)` saturated to 0..=255, and 0 for a `NaN`. The cast saturates and turns a `NaN` into 0, so nothing is
+/// clamped as `f32`; going through `i16` takes fewer vector instructions than clamping the floats.
 #[inline]
 fn narrow(x: f32) -> u8 {
-    x.clamp(0.0, 255.0).round() as u8
+    (x.round() as i16).clamp(0, 255) as u8
 }
 
 /// `alpha * x + beta`, rounded and saturated: the definition of [`convert_scale`].
@@ -131,12 +137,56 @@ impl Fixed {
     }
 }
 
-/// `alpha * a + beta * b + gamma` per element, saturated (`cv::addWeighted`); `None` when the sizes differ.
+/// `a * x + b * y + offset` shifted right by `shift`, saturated to 0..=255, with every sum within an `i16`.
+#[derive(Clone, Copy, Debug)]
+struct Dyadic {
+    a: i16,
+    b: i16,
+    /// `gamma`, plus half of the last bit kept, so that the shift rounds to nearest.
+    offset: i16,
+    shift: u32,
+}
+
+impl Dyadic {
+    /// The integer form of `alpha * x + beta * y + gamma`: `None` unless all three are integers over one power
+    /// of two and no sum of 8-bit inputs leaves an `i16`. Such sums are exact in `f32` too, so the results are
+    /// equal by construction.
+    fn exact(alpha: f32, beta: f32, gamma: f32) -> Option<Self> {
+        (0..i16::BITS - 1).find_map(|shift| {
+            let scaled = [alpha, beta, gamma].map(|w| w * f32::from(1i16 << shift));
+            let [a, b, gamma] = scaled;
+            let half = (1i16 << shift) >> 1;
+            let largest = 255.0 * (a.abs() + b.abs()) + gamma.abs() + f32::from(half);
+            (scaled.iter().all(|w| w.fract() == 0.0) && largest <= f32::from(i16::MAX)).then(|| {
+                Self {
+                    a: a as i16,
+                    b: b as i16,
+                    offset: gamma as i16 + half,
+                    shift,
+                }
+            })
+        })
+    }
+
+    /// The result for one pair of values.
+    #[inline(always)]
+    fn apply(self, x: u8, y: u8) -> u8 {
+        // Nothing wraps, by construction; the wrapping operations only drop the overflow checks.
+        let sum = i16::from(x)
+            .wrapping_mul(self.a)
+            .wrapping_add(i16::from(y).wrapping_mul(self.b))
+            .wrapping_add(self.offset);
+        (sum >> self.shift).clamp(0, 255) as u8
+    }
+}
+
+/// `alpha * a + beta * b + gamma` per element, saturated (`cv::addWeighted`), rounding halves away from zero;
+/// `None` when the sizes differ.
 #[must_use]
 pub fn add_weighted<P>(
     a: &ImageBuffer<P, Vec<u8>>,
     b: &ImageBuffer<P, Vec<u8>>,
-    (alpha, beta, gamma): (f32, f32, f32),
+    weights: (f32, f32, f32),
 ) -> Option<ImageBuffer<P, Vec<u8>>>
 where
     P: Pixel<Subpixel = u8>,
@@ -144,13 +194,43 @@ where
     if a.dimensions() != b.dimensions() {
         return None;
     }
-    let data = a
-        .as_raw()
-        .iter()
-        .zip(b.as_raw())
-        .map(|(x, y)| narrow(f32::from(*x) * alpha + f32::from(*y) * beta + gamma))
-        .collect();
+    let row_len = a.width() as usize * usize::from(P::CHANNEL_COUNT);
+    // A buffer may be longer than its picture.
+    let len = row_len * a.height() as usize;
+    let data = add_bytes(row_len, [&a.as_raw()[..len], &b.as_raw()[..len]], weights);
     ImageBuffer::from_raw(a.width(), a.height(), data)
+}
+
+/// The bytes of [`add_weighted`], in 16-bit integers when the weights have that form.
+fn add_bytes(row_len: usize, inputs: [&[u8]; 2], (alpha, beta, gamma): (f32, f32, f32)) -> Vec<u8> {
+    match Dyadic::exact(alpha, beta, gamma) {
+        Some(fixed) => map_slices(row_len, inputs, |[a, b], out| {
+            out.zip_from(a, b, |x, y| fixed.apply(x, y))
+        }),
+        // Without the addition, which changes no result when `gamma` is zero.
+        None if gamma == 0.0 => map_floats(row_len, inputs, move |x, y| {
+            narrow(f32::from(x) * alpha + f32::from(y) * beta)
+        }),
+        None => map_floats(row_len, inputs, move |x, y| {
+            narrow(f32::from(x) * alpha + f32::from(y) * beta + gamma)
+        }),
+    }
+}
+
+/// [`map_slices`] of two inputs, element by element, for the `f32` loop: threaded from [`FLOAT_THREADS_FROM`]
+/// elements, in more bands.
+fn map_floats(
+    row_len: usize,
+    [a, b]: [&[u8]; 2],
+    op: impl Fn(u8, u8) -> u8 + Copy + Sync,
+) -> Vec<u8> {
+    let row_len = row_len.max(1);
+    filled(a.len(), |out| {
+        for_each_short_band(FLOAT_THREADS_FROM, out, row_len, |first, band| {
+            let range = first * row_len..first * row_len + band.len();
+            band.zip_from(&a[range.clone()], &b[range], op)
+        })
+    })
 }
 
 /// `alpha * x + beta` per element, saturated (`Mat::convertTo(dst, -1, alpha, beta)`), rounding halves away from
@@ -236,6 +316,112 @@ mod tests {
     #[test]
     fn different_sizes_have_no_sum() {
         assert!(add_weighted(&noise(4, 4, 1), &noise(4, 5, 1), (1.0, 1.0, 0.0)).is_none());
+    }
+
+    /// The definition of [`add_weighted`], independent of the kernel that computes it.
+    fn weighted(x: u8, y: u8, (alpha, beta, gamma): (f32, f32, f32)) -> u8 {
+        (f32::from(x) * alpha + f32::from(y) * beta + gamma)
+            .clamp(0.0, 255.0)
+            .round() as u8
+    }
+
+    /// Two pictures that together hold every pair of 8-bit values once.
+    fn every_pair() -> (GrayImage, GrayImage) {
+        (
+            GrayImage::from_fn(256, 256, |_, y| Luma([y as u8])),
+            GrayImage::from_fn(256, 256, |x, _| Luma([x as u8])),
+        )
+    }
+
+    #[rstest]
+    #[case::tutorial(0.5, 0.5, 0.0)]
+    #[case::ties_with_offset(0.25, 0.75, 0.5)]
+    #[case::sum(1.0, 1.0, 0.0)]
+    #[case::unsharp(1.5, -0.5, 0.0)]
+    #[case::difference(1.0, -1.0, 128.0)]
+    #[case::constant(0.0, 0.0, 12.5)]
+    #[case::finest_integer(1.0 / 128.0, 0.0, 0.0)]
+    #[case::widest_integer(64.0, 64.0, 127.0)]
+    #[case::too_wide(64.0, 64.0, 128.0)]
+    #[case::not_dyadic(0.3, 0.7, 0.0)]
+    #[case::not_dyadic_negative_zero(-0.3, -0.7, -0.0)]
+    #[case::not_dyadic_saturating(900.0, 900.0, 0.0)]
+    #[case::not_dyadic_offset(0.6, 0.4, -3.3)]
+    #[case::huge(1.0e9, -1.0, 0.0)]
+    #[case::not_a_number(f32::NAN, 1.0, 0.0)]
+    #[case::infinite(1.0, 1.0, f32::INFINITY)]
+    #[case::minus_infinity(1.0, f32::NEG_INFINITY, 0.0)]
+    fn every_pair_of_values_follows_the_definition(
+        #[case] alpha: f32,
+        #[case] beta: f32,
+        #[case] gamma: f32,
+    ) {
+        let (a, b) = every_pair();
+        let weights = (alpha, beta, gamma);
+        let want: Vec<u8> = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| weighted(*x, *y, weights))
+            .collect();
+        assert_eq!(add_weighted(&a, &b, weights).unwrap().into_raw(), want);
+    }
+
+    #[rstest]
+    #[case::tutorial((0.5, 0.5, 0.0), true)]
+    #[case::unsharp((1.5, -0.5, 0.0), true)]
+    #[case::widest((64.0, 64.0, 127.0), true)]
+    #[case::too_wide((64.0, 64.0, 128.0), false)]
+    #[case::not_dyadic((0.3, 0.7, 0.0), false)]
+    #[case::not_a_number((f32::NAN, 0.0, 0.0), false)]
+    #[case::infinite((0.0, f32::INFINITY, 0.0), false)]
+    fn dyadic_weights_have_a_sixteen_bit_form(
+        #[case] (alpha, beta, gamma): (f32, f32, f32),
+        #[case] has: bool,
+    ) {
+        assert_eq!(Dyadic::exact(alpha, beta, gamma).is_some(), has);
+    }
+
+    #[test]
+    fn sixteen_bit_weights_are_exact_wherever_they_exist() {
+        let (a, b) = every_pair();
+        for weights in (-6..=6).flat_map(|a| {
+            (-6..=6).map(move |b| (a as f32 * 0.375, b as f32 * 0.625, (a - b) as f32 * 20.25))
+        }) {
+            let fixed = Dyadic::exact(weights.0, weights.1, weights.2).unwrap();
+            for (x, y) in a.iter().zip(b.iter()) {
+                assert_eq!(
+                    fixed.apply(*x, *y),
+                    weighted(*x, *y, weights),
+                    "{weights:?} {x} {y}"
+                );
+            }
+        }
+    }
+
+    #[rstest]
+    #[case(0.5, 0.5)]
+    #[case(0.3, 0.7)]
+    fn adding_in_bands_equals_one_thread(#[case] alpha: f32, #[case] beta: f32) {
+        let (a, b) = (noise(301, 47, 5), noise(301, 47, 6));
+        for gamma in [0.0, 1.0] {
+            let want: Vec<u8> = a
+                .iter()
+                .zip(b.iter())
+                .map(|(x, y)| weighted(*x, *y, (alpha, beta, gamma)))
+                .collect();
+            let banded = with_min_elements(0, || add_weighted(&a, &b, (alpha, beta, gamma)));
+            assert_eq!(banded.unwrap().into_raw(), want);
+        }
+    }
+
+    #[test]
+    fn bytes_past_the_last_pixel_are_left_out() {
+        let long = GrayImage::from_raw(2, 1, vec![10, 20, 99]).unwrap();
+        let short = GrayImage::from_raw(2, 1, vec![30, 40]).unwrap();
+        for (a, b) in [(&long, &short), (&short, &long)] {
+            let sum = add_weighted(a, b, (1.0, 1.0, 0.0)).unwrap();
+            assert_eq!(sum.into_raw(), [40, 60]);
+        }
     }
 
     /// Every 8-bit value once.

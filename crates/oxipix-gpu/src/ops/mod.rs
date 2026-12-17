@@ -1,5 +1,7 @@
 //! Operations of a [`GpuChain`](super::GpuChain) that live in modules of their own.
 
+#[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+pub(crate) mod add_weighted;
 #[cfg(feature = "imgproc")]
 pub(crate) mod canny;
 #[cfg(feature = "imgproc")]
