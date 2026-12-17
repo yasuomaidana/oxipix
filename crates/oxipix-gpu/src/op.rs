@@ -17,6 +17,8 @@ pub(crate) mod sealed {
         ResizeExact,
         #[cfg(feature = "imgproc")]
         GaussianBlur,
+        #[cfg(feature = "imgproc")]
+        Canny,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the
@@ -38,6 +40,11 @@ pub(crate) mod sealed {
         /// [`Kernel::step`] for an operation whose pass depends on the layout of its input.
         fn step_for(&self, width: u32, height: u32, _: GpuChannels) -> Step {
             self.step(width, height)
+        }
+
+        /// Bytes of the scratch buffer the passes need besides the source and the result.
+        fn scratch_len(&self, _: u32, _: u32) -> u64 {
+            0
         }
 
         /// The CPU twin on a tightly packed, non-empty picture of a supported layout.

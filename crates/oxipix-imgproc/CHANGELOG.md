@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
   are summed in one pass in 16-bit fixed point and only the rows the vertical pass needs are kept. Every output byte
   is unchanged (OXI-172).
+- `canny::canny` and `canny::canny_from_gradients` are faster on one thread, and with `parallel` the gradient,
+  non-maximum suppression and hysteresis run on the worker threads. The edge maps are unchanged (OXI-169).
 
 ## [0.2.1] - 2026-12-15
 

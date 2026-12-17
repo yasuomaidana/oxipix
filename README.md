@@ -154,7 +154,7 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | `GpuImageExt::gpu_undistort` (with `imgproc`) | lens undistortion |
 | `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` on a resident `GpuImage` | several operations in one submission |
-| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort` and `GaussianBlur` (with `imgproc`) | the chainable operations and their CPU twins |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `GaussianBlur` and `Canny` (with `imgproc`) | the chainable operations and their CPU twins |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
 

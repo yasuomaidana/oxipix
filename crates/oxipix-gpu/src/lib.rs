@@ -43,6 +43,8 @@ pub use op::ResizeExact;
 pub use op::Undistort;
 pub use op::{Convolve3x3, GpuOp, WarpPerspective};
 #[cfg(feature = "imgproc")]
+pub use ops::canny::Canny;
+#[cfg(feature = "imgproc")]
 pub use ops::gaussian::GaussianBlur;
 pub use pool::PoolStats;
 pub use resident::{GpuChannels, GpuImage, GpuPixel};
