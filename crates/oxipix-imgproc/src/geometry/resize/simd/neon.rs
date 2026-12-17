@@ -7,7 +7,7 @@ use crate::geometry::resize::kleidi::upscale_column;
 use core::arch::aarch64::*;
 
 pub(crate) use super::neon_gather::{
-    blend_rows, gather_and_blend, gather_pair_and_blend, gather_row,
+    blend_rows, gather_and_blend, gather_pair_and_blend, gather_quad_and_blend, gather_row,
 };
 
 /// NEON [`super::average_rows`].

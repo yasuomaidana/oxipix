@@ -420,6 +420,64 @@ unsafe fn tables_pair_blend<W: Window, S: Store>(
     }
 }
 
+/// Two output rows at once, each the blend of a pair of gathered rows (see [`gather_pair_and_blend`]): the table
+/// of a block is loaded once for four gathers. `rows` are `[top0, bottom0, top1, bottom1]`, and the second
+/// bottom row is left in `cache`.
+///
+pub(crate) fn gather_quad_and_blend<'a>(
+    rows: [&[u8]; 4],
+    plan: &Plan,
+    cache: &mut [u8],
+    (wa, wb): (u16, u16),
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let op = out.as_mut_ptr();
+    // SAFETY: `simd::gather_quad_and_blend` verified the lengths against `plan`, and `plan.segments` (all table
+    // segments) cover `0..dst_len` of each of the two output rows.
+    unsafe {
+        let (first, second) = (op, op.add(plan.dst_len));
+        let rows_in = rows;
+        let rows = rows.map(<[u8]>::as_ptr);
+        let weight = |w: u16| vdupq_n_s16(i16::try_from(w).unwrap_or(i16::MAX));
+        let vw = (weight(wa), weight(wb));
+        visit_segments!(
+            plan,
+            |b| {
+                // The two rows one after the other, the second leaving its bottom row in `cache`.
+                loose_blend(Some(rows_in[0]), rows_in[1], &[], b, cache, wa, first);
+                loose_blend(Some(rows_in[2]), rows_in[3], &[], b, cache, wb, second);
+            },
+            tables_quad(rows, cache.as_mut_ptr(), (first, second), vw)
+        );
+        out.assume_init()
+    }
+}
+
+/// # Safety
+/// The rows, `cache` and the outputs must be valid for all offsets referenced by `tables` and window `W`.
+unsafe fn tables_quad<W: Window, S: Store>(
+    rows: [*const u8; 4],
+    cache: *mut u8,
+    (first, second): (*mut u8, *mut u8),
+    (va, vb): (int16x8_t, int16x8_t),
+    tables: &[Table],
+) {
+    for table in tables {
+        // SAFETY: the caller verified every slice against `plan`'s lengths.
+        unsafe {
+            let (left, right, w_lo, w_hi) = load_meta(table);
+            let gather =
+                |row: *const u8| gather_table::<W>(row, table.base, left, right, w_lo, w_hi);
+            let (top_a, bottom_a) = (gather(rows[0]), gather(rows[1]));
+            let (top_b, bottom_b) = (gather(rows[2]), gather(rows[3]));
+            let offset = table.out as usize;
+            S::store(cache.add(offset), bottom_b);
+            S::store(first.add(offset), lerp16(top_a, bottom_a, va, va));
+            S::store(second.add(offset), lerp16(top_b, bottom_b, vb, vb));
+        }
+    }
+}
+
 /// NEON [`super::blend_rows`].
 pub(crate) fn blend_rows<'a>(a: &[u8], b: &[u8], w: u16, mut out: OutBuf<'a>) -> &'a mut [u8] {
     let len = out.len();
