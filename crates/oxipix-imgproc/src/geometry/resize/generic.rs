@@ -46,7 +46,7 @@ pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
 }
 
 /// The taps of an axis as `[index, first weight, second weight]` words (the index may be -1 for rows), for the
-/// GPU kernel. `columns` clamps the positions to the picture as the columns of [`resize_into`] do.
+/// GPU kernel. `columns` clamps the positions to the picture as the generic resize does for columns.
 #[must_use]
 pub fn portable_axis(source: usize, target: usize, columns: bool) -> Vec<u32> {
     taps(source, target, columns)
