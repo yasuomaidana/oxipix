@@ -91,6 +91,15 @@ where
     })
 }
 
+/// Output elements below which [`for_each_stripe`] splits a picture on the portable path in a few large bands.
+#[cfg(not(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple",
+    not(test)
+)))]
+const SMALL_FROM: usize = 1 << 18;
+
 /// [`for_each_short_band`] for a kernel of tens of microseconds per call (`pyr_down`): the work is cut into
 /// stripes of about 32 KB (at most 128), one task each, on the Apple pool and on the portable path alike, so a
 /// small picture makes two or three tasks and not four per thread.
@@ -119,7 +128,17 @@ where
         target_vendor = "apple",
         not(test)
     )))]
-    simd::run_helped(out, threshold, row_len, per_band, &work)
+    {
+        // Waking a rayon worker costs about a third of the time a small picture takes, so a small picture is split in
+        // as few bands as keep the helpers busy (one helper, then one more per 64 KB), and a large one in stripes.
+        let rows = out.len() / row_len.max(1);
+        let per_band = if out.len() < SMALL_FROM {
+            rows.div_ceil((out.len() >> 16).clamp(2, 8)).max(1)
+        } else {
+            per_band
+        };
+        simd::run_helped(out, threshold, row_len, per_band, &work)
+    }
 }
 
 /// Threads of the machine, read once.
