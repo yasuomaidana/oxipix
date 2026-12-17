@@ -26,6 +26,8 @@ mod simd;
 
 #[doc(hidden)]
 pub use exact::exact_axis;
+#[doc(hidden)]
+pub use generic::portable_axis;
 
 use image::{ImageBuffer, Pixel};
 use simd::OutBuf;

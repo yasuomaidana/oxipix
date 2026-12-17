@@ -152,6 +152,7 @@ fn window(first: &[u32], second: &[u32]) -> Option<Block> {
 /// `out[i] = top[i] * (256 - weight) + bottom[i] * weight`, at most `255 * 256`: the vertical blend of two
 /// source rows, kept in 16 bits. (Blending the rows before the columns gives the bytes of blending the columns
 /// first, which OpenCV does: both are the same integer, rounded once at the end.)
+#[cfg(any(test, not(target_arch = "aarch64")))]
 pub(crate) fn vertical_scalar(top: &[u8], bottom: &[u8], weight: u16, out: &mut [u16]) {
     for ((o, &a), &b) in out.iter_mut().zip(top).zip(bottom) {
         *o = u16::from(a) * (256 - weight) + u16::from(b) * weight;
