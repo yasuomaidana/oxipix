@@ -1,6 +1,7 @@
 # Gap record: `median::median_blur` 3x3
 
 Status: open, not proposed for acceptance (OXI-173). What is left is the portable rayon path (`apple-pool` turned off).
+See "Follow-up (OXI-188)" at the end for what changed after OXI-177 and what could not be settled.
 
 ## Failing cells
 
@@ -54,3 +55,18 @@ workers behind OpenCV stay awake. This path is shared by every kernel of the cra
 
 The cause of the higher one-thread 4K readings is not established: a profile shows every sample in the kernel loop, a
 fresh output buffer costs the same as a reused one, and 16-byte lanes read the same.
+
+## Follow-up (OXI-188)
+
+On the stack of OXI-173, OXI-176 and OXI-177 (the caller takes bands, eight bands per thread):
+
+- Called from inside a rayon pool the bands were still split by `par_chunks_mut`. They now go the way they do from
+  outside a pool (the caller starts at once, one task per other thread). Back to back, in a pool, RGB, r against
+  OpenCV all threads, seven rounds: median 3x3 451x300 0.96 -> 0.68, 640x480 0.88 -> 0.74, 1080p 0.90 -> 0.81,
+  4K 0.96 -> 0.92; remap 451x300 1.21 -> 1.06, then 0.93 in a longer run (load 17 to 26, eleven rounds).
+- One thread: 1080p 0.66 to 0.67, 4K 0.97 to 1.01 (eleven rounds, load 7). The earlier 1.15 at 4K was load.
+- Spaced calls (2 ms between calls) at 451x300 and 640x480 read from 0.7 to 1.7 across sessions with the same binary.
+  OpenCV's own time doubles with the machine load, so the ratio moves with it. Fewer helpers woken (1 or 2 instead of
+  7) read better in one quiet session (451x300 0.70 / 0.78 against 1.67), but a staged policy (one or two helpers
+  first, the rest after 10 to 25 us) did not read better than the plain one in the later, busier sessions. Not
+  adopted. Settling this needs an idle machine.
