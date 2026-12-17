@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::op::check_second;
 use super::op::sealed::Pass;
+use super::pool::Gpu;
 use super::{GpuChannels, GpuContext, GpuError, GpuImage, GpuOp};
 
 /// Operations run one after the other on a [`GpuImage`], created by [`GpuContext::chain`].
@@ -112,18 +113,8 @@ impl GpuChain<'_> {
                 }
             }
             let second = self.second_of(op.as_ref(), shape)?;
-            let first = Pass {
-                step: op.step_for(width, height, channels),
-                source: 0,
-                other: None,
-            };
-            let mut passes = vec![first];
-            passes.extend(op.then(width, height));
             let len = out_channels.buffer_len(out_w, out_h);
-            gpu.check_size(len.max(op.scratch_len(width, height)))?;
-            for pass in &passes {
-                gpu.check_grid(pass.step.grid, len)?;
-            }
+            let passes = Self::passes_of(gpu, op.as_ref(), shape, len)?;
             shape = (out_w, out_h, out_channels);
             plan.push(Planned {
                 passes,
@@ -132,6 +123,27 @@ impl GpuChain<'_> {
             });
         }
         Ok(plan)
+    }
+
+    /// The passes of `op` on a picture of `shape`, each checked against the device limits for a result of `len` bytes.
+    fn passes_of(
+        gpu: &Gpu,
+        op: &dyn GpuOp,
+        (width, height, channels): (u32, u32, GpuChannels),
+        len: u64,
+    ) -> Result<Vec<Pass>, GpuError> {
+        let first = Pass {
+            step: op.step_for(width, height, channels),
+            source: 0,
+            other: None,
+        };
+        let mut passes = vec![first];
+        passes.extend(op.then(width, height));
+        gpu.check_size(len.max(op.scratch_len(width, height)))?;
+        for pass in &passes {
+            gpu.check_grid(pass.step.grid, len)?;
+        }
+        Ok(passes)
     }
 
     /// The second picture of `op`, checked against this context and the shape of the picture it reads.
