@@ -169,6 +169,20 @@ mod tests {
     }
 
     #[test]
+    fn the_integer_form_reports_its_pattern_and_conversion() {
+        let kernel = IntegerKernel::new(&[1.0 / 9.0; 9], 3).expect("a box kernel");
+        assert_eq!((kernel.side(), kernel.weights()), (3, &[1u16; 9][..]));
+        // The byte of the largest sum, 9 * 255, is 255 and of a sum of 9 is 1.
+        let convert =
+            |sum: u32| (sum * kernel.multiplier() + (1 << (kernel.shift() - 1))) >> kernel.shift();
+        assert_eq!((convert(9 * 255), convert(9)), (255, 1));
+        // Sums that would overflow 16 bits have no integer form.
+        let mut heavy = vec![100.0f32; 9];
+        heavy[0] = 1.0;
+        assert!(IntegerKernel::new(&heavy, 3).is_none());
+    }
+
+    #[test]
     fn kernels_without_a_proof_take_the_general_path() {
         let image = noise(9, 9, 2);
         // Negative weights, a half-way tie (0.5 of an odd sum) and an irrational pattern.
