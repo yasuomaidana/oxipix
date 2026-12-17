@@ -364,11 +364,9 @@ impl GpuContext {
             | KernelId::DistanceColumns
             | KernelId::DistanceRows => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur => &self.gaussian,
-            #[cfg(feature = "imgproc")]
-            KernelId::Filter2d => &self.filter2d,
-            #[cfg(feature = "imgproc")]
-            KernelId::PyrDown => &self.pyr_down,
+            KernelId::GaussianBlur | KernelId::Filter2d | KernelId::PyrDown => {
+                self.filter_pipeline(kernel)
+            }
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
             KernelId::ConvertScale
@@ -401,6 +399,16 @@ impl GpuContext {
             KernelId::Subtract => &self.subtract,
             KernelId::InRangeHsv => &self.in_range_hsv,
             _ => &self.morph,
+        }
+    }
+
+    /// The pipeline of a filter of the `imgproc` feature that is not the Laplacian.
+    #[cfg(feature = "imgproc")]
+    fn filter_pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            KernelId::Filter2d => &self.filter2d,
+            KernelId::PyrDown => &self.pyr_down,
+            _ => &self.gaussian,
         }
     }
 

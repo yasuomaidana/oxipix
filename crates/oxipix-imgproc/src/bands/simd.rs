@@ -263,6 +263,15 @@ pub(super) fn run_rows<'a>(
     unsafe { out.assume_init() }
 }
 
+#[cfg_attr(
+    all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ),
+    allow(dead_code)
+)]
 /// [`run_rows`] with the calling thread taking bands (`per_band` rows each) with the pool's.
 pub(super) fn run_helped<'a>(
     out: OutBuf<'a>,
