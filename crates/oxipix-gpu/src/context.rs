@@ -65,6 +65,9 @@ pub struct GpuContext {
     pub(crate) canny: std::sync::OnceLock<crate::ops::canny::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
+    pub(crate) equalize: std::sync::OnceLock<crate::ops::equalize::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
     pub(crate) hough: std::sync::OnceLock<crate::ops::hough::Pipelines>,
 }
 
@@ -138,6 +141,8 @@ impl GpuContext {
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             canny: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            equalize: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             hough: std::sync::OnceLock::new(),
         })
@@ -234,6 +239,10 @@ impl GpuContext {
         let pipeline = match step.kernel {
             #[cfg(feature = "imgproc")]
             KernelId::Canny => return crate::ops::canny::record(self, encoder, step, (src, dst)),
+            #[cfg(feature = "imgproc")]
+            KernelId::Equalize => {
+                return crate::ops::equalize::record(self, encoder, step, (src, dst));
+            }
             KernelId::Convolve3x3 => &self.convolve,
             KernelId::WarpPerspective => &self.warp,
             KernelId::Undistort => &self.undistort,

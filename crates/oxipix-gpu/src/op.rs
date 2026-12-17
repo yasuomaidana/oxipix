@@ -21,6 +21,8 @@ pub(crate) mod sealed {
         Canny,
         #[cfg(feature = "imgproc")]
         LaplacianAbsolute,
+        #[cfg(feature = "imgproc")]
+        Equalize,
         /// Runs a measuring pass before the writing one.
         #[cfg(feature = "imgproc")]
         LaplacianNormalized,

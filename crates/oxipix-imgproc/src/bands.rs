@@ -24,6 +24,15 @@ fn effective(threshold: usize) -> usize {
     threshold
 }
 
+/// Whether [`for_each_band`] with this `threshold` runs `len` output elements on more than one band.
+pub(crate) fn splits(threshold: usize, len: usize) -> bool {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads =
+        *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let large = len >= effective(threshold);
+    cfg!(feature = "parallel") && large && threads > 1
+}
+
 /// Calls `work(first_row, band)` on bands of whole rows of `out`, one band per thread below [`FINE_FROM`]
 /// elements and four per thread above.
 ///
@@ -97,6 +106,14 @@ mod tests {
 
     #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn nothing_splits_below_the_threshold_or_without_the_feature() {
+        assert!(!splits(usize::MAX, 1 << 20));
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let expected = cfg!(feature = "parallel") && threads > 1;
+        assert_eq!(splits(0, 1 << 30), expected);
+    }
 
     #[test]
     fn small_outputs_get_one_band_per_thread_and_large_ones_the_default() {
