@@ -2,9 +2,12 @@
 //!
 //! Both are single passes over the raw buffers that the compiler vectorises. Each works in 16-bit integers whenever
 //! that gives the rounded `f32` result for every 8-bit input, and in `f32` otherwise: [`add_weighted`] for weights
-//! that are multiples of a power of two, such as 0.5 or 1.5. With the `parallel` feature both split large pictures
+//! that are multiples of a power of two, such as 0.5 or 1.5. On `aarch64` the `f32` loop of [`add_weighted`] is
+//! written in NEON with the same rounding, byte for byte. With the `parallel` feature both split large pictures
 //! into bands of rows on the worker pool.
 
+#[cfg(target_arch = "aarch64")]
+use super::arith_neon;
 use crate::bands::{OutBuf, filled, for_each_band, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
@@ -207,30 +210,47 @@ fn add_bytes(row_len: usize, inputs: [&[u8]; 2], (alpha, beta, gamma): (f32, f32
         Some(fixed) => map_slices(row_len, inputs, |[a, b], out| {
             out.zip_from(a, b, |x, y| fixed.apply(x, y))
         }),
-        // Without the addition, which changes no result when `gamma` is zero.
-        None if gamma == 0.0 => map_floats(row_len, inputs, move |x, y| {
-            narrow(f32::from(x) * alpha + f32::from(y) * beta)
-        }),
-        None => map_floats(row_len, inputs, move |x, y| {
-            narrow(f32::from(x) * alpha + f32::from(y) * beta + gamma)
-        }),
+        None => map_floats(row_len, inputs, (alpha, beta, gamma)),
     }
 }
 
-/// [`map_slices`] of two inputs, element by element, for the `f32` loop: threaded from [`FLOAT_THREADS_FROM`]
-/// elements, in more bands.
-fn map_floats(
-    row_len: usize,
-    [a, b]: [&[u8]; 2],
-    op: impl Fn(u8, u8) -> u8 + Copy + Sync,
-) -> Vec<u8> {
+/// [`map_slices`] of two inputs for the `f32` loop: threaded from [`FLOAT_THREADS_FROM`] elements, in more bands.
+fn map_floats(row_len: usize, [a, b]: [&[u8]; 2], weights: (f32, f32, f32)) -> Vec<u8> {
     let row_len = row_len.max(1);
     filled(a.len(), |out| {
         for_each_short_band(FLOAT_THREADS_FROM, out, row_len, |first, band| {
             let range = first * row_len..first * row_len + band.len();
-            band.zip_from(&a[range.clone()], &b[range], op)
+            blend_floats(&a[range.clone()], &b[range], weights, band)
         })
     })
+}
+
+/// `x * alpha + y * beta + gamma` of every pair, rounded and saturated, written to `out`: in NEON where the
+/// weights allow, which gives the same bytes. Without the addition when `gamma` is zero, which changes no result.
+fn blend_floats<'a>(
+    x: &[u8],
+    y: &[u8],
+    (alpha, beta, gamma): (f32, f32, f32),
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let (plain, with_gamma) = (
+        move |x: u8, y: u8| narrow(f32::from(x) * alpha + f32::from(y) * beta),
+        move |x: u8, y: u8| narrow(f32::from(x) * alpha + f32::from(y) * beta + gamma),
+    );
+    #[cfg(target_arch = "aarch64")]
+    if arith_neon::usable(alpha, beta, gamma) {
+        let weights = (alpha, beta, gamma);
+        return if gamma == 0.0 {
+            arith_neon::blend::<false>(x, y, weights, out, plain)
+        } else {
+            arith_neon::blend::<true>(x, y, weights, out, with_gamma)
+        };
+    }
+    if gamma == 0.0 {
+        out.zip_from(x, y, plain)
+    } else {
+        out.zip_from(x, y, with_gamma)
+    }
 }
 
 /// `alpha * x + beta` per element, saturated (`Mat::convertTo(dst, -1, alpha, beta)`), rounding halves away from
@@ -294,7 +314,7 @@ mod tests {
     use crate::rows::with_min_elements;
     use crate::testing::noise;
     use image::{GrayImage, Luma, Rgb, RgbImage};
-    use rstest::rstest;
+    use rstest::{fixture, rstest};
 
     #[rstest]
     #[case(0.5, 0.5, 0.0)]
@@ -326,11 +346,26 @@ mod tests {
     }
 
     /// Two pictures that together hold every pair of 8-bit values once.
+    #[fixture]
     fn every_pair() -> (GrayImage, GrayImage) {
         (
             GrayImage::from_fn(256, 256, |_, y| Luma([y as u8])),
             GrayImage::from_fn(256, 256, |x, _| Luma([x as u8])),
         )
+    }
+
+    /// [`add_weighted`] of the two pictures equals the definition at every pixel.
+    fn assert_follows_definition((a, b): &(GrayImage, GrayImage), weights: (f32, f32, f32)) {
+        let want: Vec<u8> = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| weighted(*x, *y, weights))
+            .collect();
+        assert_eq!(
+            add_weighted(a, b, weights).unwrap().into_raw(),
+            want,
+            "{weights:?}"
+        );
     }
 
     #[rstest]
@@ -348,22 +383,19 @@ mod tests {
     #[case::not_dyadic_saturating(900.0, 900.0, 0.0)]
     #[case::not_dyadic_offset(0.6, 0.4, -3.3)]
     #[case::huge(1.0e9, -1.0, 0.0)]
+    #[case::too_large_for_fused_products(1.0e35, -1.0e35, 3.0)]
+    #[case::tiny(1.0e-40, 3.0e-39, 0.4)]
+    #[case::negative_gamma_ties(0.3, 0.7, -0.5)]
     #[case::not_a_number(f32::NAN, 1.0, 0.0)]
     #[case::infinite(1.0, 1.0, f32::INFINITY)]
     #[case::minus_infinity(1.0, f32::NEG_INFINITY, 0.0)]
     fn every_pair_of_values_follows_the_definition(
+        every_pair: (GrayImage, GrayImage),
         #[case] alpha: f32,
         #[case] beta: f32,
         #[case] gamma: f32,
     ) {
-        let (a, b) = every_pair();
-        let weights = (alpha, beta, gamma);
-        let want: Vec<u8> = a
-            .iter()
-            .zip(b.iter())
-            .map(|(x, y)| weighted(*x, *y, weights))
-            .collect();
-        assert_eq!(add_weighted(&a, &b, weights).unwrap().into_raw(), want);
+        assert_follows_definition(&every_pair, (alpha, beta, gamma));
     }
 
     #[rstest]
@@ -395,6 +427,27 @@ mod tests {
                     "{weights:?} {x} {y}"
                 );
             }
+        }
+    }
+
+    /// Every pair of values, for weights from a small generator: signs, magnitudes from 1e-3 to 1e3, and gammas
+    /// with and without a fraction. A different rounding anywhere in the `f32` sum would show on some pair.
+    #[rstest]
+    fn many_weights_follow_the_definition_on_every_pair(every_pair: (GrayImage, GrayImage)) {
+        let mut state = 0x9E37_79B9_u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f32::from_bits(0x3F80_0000 | (state >> 9)) - 1.0
+        };
+        for _ in 0..60 {
+            let mut weight =
+                |scale: f32| (next() - 0.5) * scale * 10f32.powi((next() * 6.0) as i32 - 3);
+            let weights = (
+                weight(2.0),
+                weight(2.0),
+                weight(300.0) * (next() * 2.0).floor(),
+            );
+            assert_follows_definition(&every_pair, weights);
         }
     }
 
