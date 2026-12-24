@@ -39,6 +39,9 @@ All notable changes to this project are documented here. The format follows
 - With `apple-pool`, a warp called from outside a rayon pool runs on the spinning worker pool (OXI-170).
 - Faster `imgproc::warp::remap` (outside pixels are skipped, outputs cleared by the filling threads), and faster
   warps without `apple-pool` from outside a rayon pool (OXI-176).
+- `imgproc::contours`: `find_contours` and `approx_poly_dp` are faster, with the same borders, point order and
+  hierarchy. The label image is 16-bit (32-bit once a picture has more than about 32000 borders), border following
+  reads without bounds checks and Douglas-Peucker works on integer distances (OXI-166).
 
 ## [0.2.1] - 2026-12-15
 
