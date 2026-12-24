@@ -3,12 +3,17 @@
 # REFS (ab only): space-separated name=git-ref pairs of the trees compared with this one.
 set -euo pipefail
 cd "$(dirname "$0")"
+only=()
 H=$PWD
 export GATE_MAX_LOAD=100000
 if [ "$(uname)" = Darwin ]; then
   export PKG_CONFIG_PATH="$(brew --prefix opencv)/lib/pkgconfig"
   export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix opencv)/lib"
   variants="pool nopool"
+  # A freshly booted runner indexes and updates for minutes (1-minute load 40 to 80): wait for it to settle.
+  sudo mdutil -a -i off >/dev/null 2>&1 || true
+  # OpenCV needs over 20 s per call for the 4K dense-noise tree on this runner.
+  only=(--only '^(?!contours_dense 3840x2160)')
 else
   variants="parallel"
 fi
@@ -28,10 +33,21 @@ build() {
   cp "$H/target-$2/release/cvg-bench" "$H/bin/ox_$3"
 }
 
+# Waits up to 10 minutes for the machine to be idle, after the builds.
+settle() {
+  for _ in $(seq 60); do
+    load=$(uptime | sed 's/.*average[s]*: *//' | awk '{print $1}' | tr -d ,)
+    if awk -v l="$load" 'BEGIN { exit !(l < 4) }'; then break; fi
+    sleep 10
+  done
+  echo "load before measuring: $load" | tee -a results/env.txt
+}
+
 if [ "$1" = gate ]; then
   for v in $variants; do build "$H" "$v" "$v"; done
   first=${variants%% *}
   "bin/ox_$first" prep data assets $(python3 -I gate.py --sizes)
+  settle
   python3 -I gate.py --builds "$(echo $variants | tr ' ' ,)" --shard "$2" --out results/gate
 else
   builds=""
@@ -53,5 +69,6 @@ else
       builds="$builds,$name-$v"
     done
   done
-  python3 -I gate.py --ab --builds "${builds#,}" --out results/ab
+  settle
+  python3 -I gate.py --ab ${only[@]+"${only[@]}"} --builds "${builds#,}" --out results/ab
 fi
