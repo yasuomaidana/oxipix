@@ -6,11 +6,16 @@
 //! combination of two entries covers any window length, `O(log window)` passes. Each fold works on one vector of
 //! 16 pixels at a time. Pixels outside the picture do not take part (OpenCV's default border for `erode` and
 //! `dilate`). With the `parallel` feature large pictures are filtered in bands of rows.
+//!
+//! For radii up to 3 on one thread, opening, closing, the hats and the gradient keep no whole intermediate
+//! picture: stripe by stripe, one filter writes its rows into a small buffer. A larger radius would make the
+//! stripes filter too many rows twice, and so would the bands of several threads: then the first filter writes the
+//! whole picture. The difference with the source is always taken in place.
 
 use image::GrayImage;
 
 use super::simd::morph::{fold, fold_into};
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, extend_filled, filled, for_each_band, splits};
 
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
 /// (dilation, `MAX`) from 0.
@@ -138,7 +143,17 @@ fn filter_band<'a, const MAX: bool>(plane: &Plane, first: usize, band: OutBuf<'a
 /// Output pixels from which the bands run in parallel (macOS raises it to the floor of [`for_each_band`]).
 const PARALLEL_MIN: usize = 1 << 17;
 
-fn filter<const MAX: bool>(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
+/// Builds an image of the size of `image`, band by band of `block` rows or a multiple of it: `work(plane,
+/// first_row, band)` writes the rows of one band.
+fn banded<F>(
+    image: &GrayImage,
+    (rx, ry): (u32, u32),
+    block: impl Fn(&Plane) -> usize,
+    work: F,
+) -> GrayImage
+where
+    F: for<'b> Fn(&Plane, usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 {
         return image.clone();
@@ -152,18 +167,109 @@ fn filter<const MAX: bool>(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
         rx: (rx as usize).min(width - 1),
         ry: (ry as usize).min(height - 1),
     };
-    // A band with a column table reads `2 * ry` rows beyond its own, so it gets rows to match.
-    let block = if plane.ry > FOLD_RADIUS {
-        4 * plane.ry
-    } else {
-        1
-    };
+    let block = block(&plane);
     let out = filled(width * height, |out| {
         for_each_band(PARALLEL_MIN, out, width * block, |first, band| {
-            filter_band::<MAX>(&plane, first * block, band)
+            work(&plane, first * block, band)
         })
     });
     GrayImage::from_raw(w, h, out).expect("the buffer has width * height bytes")
+}
+
+/// Rows of one band of a single filter. A band with a column table reads `2 * ry` rows beyond its own, so it
+/// gets rows to match.
+fn block(plane: &Plane) -> usize {
+    if plane.ry > FOLD_RADIUS {
+        4 * plane.ry
+    } else {
+        1
+    }
+}
+
+/// The `MAX` filter of `image`, with `finish(offset, pixels)` applied to every band of the result, `offset` being
+/// the position of its first pixel in the picture.
+fn filter_then<const MAX: bool>(
+    image: &GrayImage,
+    rx: u32,
+    ry: u32,
+    finish: impl Fn(usize, &mut [u8]) + Sync,
+) -> GrayImage {
+    banded(image, (rx, ry), block, |plane, first, band| {
+        let done = filter_band::<MAX>(plane, first, band);
+        finish(first * plane.width, done);
+        done
+    })
+}
+
+fn filter<const MAX: bool>(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
+    filter_then::<MAX>(image, rx, ry, |_, _| {})
+}
+
+/// Bytes of one stripe of a composite, small enough for the first-level cache together with its source.
+const STRIPE: usize = 1 << 15;
+
+/// Rows of one stripe: [`STRIPE`] bytes, and enough rows that the `2 * ry` which a band filters twice stay a
+/// small part of it.
+fn stripe(plane: &Plane) -> usize {
+    (STRIPE / plane.width).max(16 * plane.ry).max(1)
+}
+
+/// The rows of the first filter that the current stripe of the second one reads.
+struct Rolling {
+    data: Vec<u8>,
+    rows: std::ops::Range<usize>,
+}
+
+impl Rolling {
+    /// Moves on to the rows `need` of the `MAX` filter of `plane`; rows that are held already are kept.
+    fn advance<const MAX: bool>(&mut self, plane: &Plane, need: std::ops::Range<usize>) {
+        let width = plane.width;
+        let kept = need.start..self.rows.end.max(need.start);
+        let dropped = (kept.start - self.rows.start) * width;
+        self.data.drain(..dropped.min(self.data.len()));
+        extend_filled(&mut self.data, (need.end - kept.end) * width, |out| {
+            filter_band::<MAX>(plane, kept.end, out)
+        });
+        self.rows = need;
+    }
+}
+
+/// The `SECOND` filter of the `FIRST` one (`true` is dilation), with `finish(source, pixels)` applied to every
+/// part of the result, `source` being the same pixels of `image`.
+fn compose<const FIRST: bool, const SECOND: bool>(
+    image: &GrayImage,
+    rx: u32,
+    ry: u32,
+    finish: impl Fn(&[u8], &mut [u8]) + Sync,
+) -> GrayImage {
+    let source = &image.as_raw()[..];
+    let against = |offset: usize, done: &mut [u8]| finish(&source[offset..][..done.len()], done);
+    let pixels = image.width() as usize * image.height() as usize;
+    if ry as usize > FOLD_RADIUS || splits(PARALLEL_MIN, pixels) {
+        let whole = filter::<FIRST>(image, rx, ry);
+        return filter_then::<SECOND>(&whole, rx, ry, against);
+    }
+    banded(image, (rx, ry), stripe, |plane, first, band| {
+        let (width, ry, rows) = (plane.width, plane.ry, stripe(plane));
+        let mut rolling = Rolling {
+            data: Vec::new(),
+            rows: 0..0,
+        };
+        band.write_rows(width * rows, |k, out| {
+            let start = first + k * rows;
+            let end = start + out.len() / width;
+            let need = start.saturating_sub(ry)..(end + ry).min(plane.height);
+            rolling.advance::<FIRST>(plane, need.clone());
+            let middle = Plane {
+                data: &rolling.data,
+                height: need.len(),
+                ..*plane
+            };
+            let done = filter_band::<SECOND>(&middle, start - need.start, out);
+            against(start * width, done);
+            done
+        })
+    })
 }
 
 /// Erosion: the minimum over the `(2 * rx + 1) x (2 * ry + 1)` window around every pixel.
@@ -181,41 +287,63 @@ pub fn dilate(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
 /// Opening: erosion then dilation; removes bright specks smaller than the window.
 #[must_use]
 pub fn open(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    dilate(&erode(image, rx, ry), rx, ry)
+    compose::<false, true>(image, rx, ry, |_, _| {})
 }
 
 /// Closing: dilation then erosion; fills dark holes smaller than the window.
 #[must_use]
 pub fn close(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    erode(&dilate(image, rx, ry), rx, ry)
-}
-
-/// `a - b` per pixel, stopping at 0, written into a new image.
-fn subtract(a: &GrayImage, b: &GrayImage) -> GrayImage {
-    let data = a
-        .iter()
-        .zip(b.iter())
-        .map(|(x, y)| x.saturating_sub(*y))
-        .collect();
-    GrayImage::from_raw(a.width(), a.height(), data).expect("same size as the inputs")
+    compose::<true, false>(image, rx, ry, |_, _| {})
 }
 
 /// White top-hat: the picture minus its opening, the bright specks the opening removed.
 #[must_use]
 pub fn top_hat(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    subtract(image, &open(image, rx, ry))
+    compose::<false, true>(image, rx, ry, |source, opened| {
+        for (o, &s) in opened.iter_mut().zip(source) {
+            *o = s.saturating_sub(*o);
+        }
+    })
 }
 
 /// Black top-hat: the closing minus the picture, the dark holes the closing filled.
 #[must_use]
 pub fn black_hat(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    subtract(&close(image, rx, ry), image)
+    compose::<true, false>(image, rx, ry, |source, closed| {
+        subtract_from(closed, source)
+    })
+}
+
+/// `a - b` in place, stopping at 0.
+fn subtract_from(a: &mut [u8], b: &[u8]) {
+    for (a, &b) in a.iter_mut().zip(b) {
+        *a = a.saturating_sub(b);
+    }
 }
 
 /// Morphological gradient: dilation minus erosion, the outline of bright regions.
 #[must_use]
 pub fn gradient(image: &GrayImage, rx: u32, ry: u32) -> GrayImage {
-    subtract(&dilate(image, rx, ry), &erode(image, rx, ry))
+    if ry as usize > FOLD_RADIUS {
+        let low = erode(image, rx, ry);
+        return filter_then::<true>(image, rx, ry, |offset, high| {
+            subtract_from(high, &low.as_raw()[offset..]);
+        });
+    }
+    banded(image, (rx, ry), stripe, |plane, first, band| {
+        let (width, rows) = (plane.width, stripe(plane));
+        let mut low = Vec::new();
+        band.write_rows(width * rows, |k, out| {
+            let start = first + k * rows;
+            low.clear();
+            extend_filled(&mut low, out.len(), |buf| {
+                filter_band::<false>(plane, start, buf)
+            });
+            let high = filter_band::<true>(plane, start, out);
+            subtract_from(high, &low);
+            high
+        })
+    })
 }
 
 #[cfg(test)]
@@ -227,6 +355,16 @@ mod tests {
 
     fn noise(w: u32, h: u32) -> GrayImage {
         seeded(w, h, 0x9E37_79B9)
+    }
+
+    /// `a - b` per pixel, stopping at 0, as a new image.
+    fn subtract(a: &GrayImage, b: &GrayImage) -> GrayImage {
+        let data = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| x.saturating_sub(*y))
+            .collect();
+        GrayImage::from_raw(a.width(), a.height(), data).expect("same size as the inputs")
     }
 
     /// Direct window extreme, ignoring the pixels outside the picture.
@@ -291,21 +429,36 @@ mod tests {
         assert_eq!(erode(&long, 2, 2), erode(&exact, 2, 2));
     }
 
-    #[test]
-    fn composites_are_built_from_erode_and_dilate() {
-        let image = noise(33, 21);
-        let opened = open(&image, 2, 2);
-        assert_eq!(opened, dilate(&erode(&image, 2, 2), 2, 2));
-        assert_eq!(close(&image, 2, 2), erode(&dilate(&image, 2, 2), 2, 2));
-        assert_eq!(top_hat(&image, 2, 2), subtract(&image, &opened));
-        assert_eq!(
-            gradient(&image, 1, 1),
-            subtract(&dilate(&image, 1, 1), &erode(&image, 1, 1))
-        );
-        assert_eq!(
-            black_hat(&image, 2, 2),
-            subtract(&close(&image, 2, 2), &image)
-        );
+    /// The composites written as whole passes of `erode` and `dilate`, the definition they must equal.
+    fn assert_composites(image: &GrayImage, rx: u32, ry: u32) {
+        let (low, high) = (erode(image, rx, ry), dilate(image, rx, ry));
+        let (opened, closed) = (dilate(&low, rx, ry), erode(&high, rx, ry));
+        assert_eq!(open(image, rx, ry), opened);
+        assert_eq!(close(image, rx, ry), closed);
+        assert_eq!(top_hat(image, rx, ry), subtract(image, &opened));
+        assert_eq!(black_hat(image, rx, ry), subtract(&closed, image));
+        assert_eq!(gradient(image, rx, ry), subtract(&high, &low));
+    }
+
+    /// Wide enough that a picture is filtered in several stripes; heights around one stripe and radii on both
+    /// sides of the direct fold.
+    #[rstest]
+    fn composites_equal_their_passes_across_stripes(
+        #[values((2000, 1), (2000, 47), (2000, 130), (9000, 40), (33, 21))] size: (u32, u32),
+        #[values((0, 0), (3, 3), (1, 0), (0, 2), (4, 4), (2, 9), (5, 100))] radii: (u32, u32),
+    ) {
+        assert_composites(&noise(size.0, size.1), radii.0, radii.1);
+    }
+
+    /// Forces the bands on (with the `parallel` feature they run on the pool), over the stripes of a small
+    /// picture and over one large enough to be filtered in two whole passes.
+    #[rstest]
+    fn banded_composites_equal_their_passes(
+        #[values(131, 301)] height: u32,
+        #[values(0, 2, 3, 11)] ry: u32,
+    ) {
+        let image = noise(900, height);
+        crate::testing::with_min_elements(0, || assert_composites(&image, 2, ry));
     }
 
     #[test]
@@ -323,5 +476,7 @@ mod tests {
     fn an_empty_picture_is_returned_unchanged() {
         let empty = GrayImage::new(0, 4);
         assert_eq!(erode(&empty, 2, 2), empty);
+        assert_eq!(top_hat(&empty, 2, 2), empty);
+        assert_eq!(gradient(&empty, 2, 2), empty);
     }
 }

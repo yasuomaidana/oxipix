@@ -9,6 +9,21 @@ pub const CONVOLUTION_2D_WGSL: &str = include_str!("shaders/convolution_2d.wgsl"
 /// WGSL compute shader for perspective rectification with bilinear sampling and a white background.
 pub const PERSPECTIVE_WARP_WGSL: &str = include_str!("shaders/perspective_warp.wgsl");
 
+/// WGSL compute shader for bilinear affine warps with a black background, equal to the CPU bit for bit.
+pub const WARP_AFFINE_WGSL: &str = concat!(
+    include_str!("shaders/geometry/warp_affine.wgsl"),
+    include_str!("shaders/geometry/bilinear.wgsl"),
+);
+
+/// Bilinear remap by a map of source positions.
+pub const REMAP_WGSL: &str = concat!(
+    include_str!("shaders/geometry/remap.wgsl"),
+    include_str!("shaders/geometry/bilinear.wgsl"),
+);
+
+/// WGSL compute shader for bilinear perspective warps with a black background, equal to the CPU bit for bit.
+pub const WARP_HOMOGRAPHY_WGSL: &str = include_str!("shaders/geometry/warp_perspective.wgsl");
+
 /// WGSL compute shader for lens distortion removal (OpenCV model: radial `k1 k2 k3`, tangential `p1 p2`).
 /// Bilinear samples; positions outside the source give transparent black, like the CPU `undistort`.
 pub const UNDISTORT_WGSL: &str = include_str!("shaders/undistort.wgsl");
@@ -33,3 +48,6 @@ pub const CONVERT_SCALE_WGSL: &str = include_str!("shaders/arith/convert_scale.w
 pub const ADD_WEIGHTED_WGSL: &str = include_str!("shaders/arith/add_weighted.wgsl");
 /// WGSL compute shader for rectangular erosion and dilation of packed grey pictures.
 pub const RECT_MORPH_WGSL: &str = include_str!("shaders/morph/rect.wgsl");
+
+/// WGSL compute shader for the saturating difference of two packed grey pictures, the last pass of the hats.
+pub const SUBTRACT_WGSL: &str = include_str!("shaders/morph/subtract.wgsl");

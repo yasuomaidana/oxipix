@@ -9,7 +9,8 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL, PERSPECTIVE_WARP_WGSL,
-    RECT_MORPH_WGSL, RESIZE_EXACT_WGSL, UNDISTORT_WGSL,
+    RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
+    WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -52,6 +53,9 @@ pub struct GpuContext {
     adapter_name: String,
     convolve: wgpu::ComputePipeline,
     warp: wgpu::ComputePipeline,
+    warp_affine: wgpu::ComputePipeline,
+    warp_homography: wgpu::ComputePipeline,
+    remap: wgpu::ComputePipeline,
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
@@ -61,6 +65,7 @@ pub struct GpuContext {
     convert_scale: wgpu::ComputePipeline,
     add_weighted: wgpu::ComputePipeline,
     morph: wgpu::ComputePipeline,
+    subtract: wgpu::ComputePipeline,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -121,6 +126,9 @@ impl GpuContext {
         let pipeline = |label: &str, src: &str| compile(&device, label, src);
         let convolve = pipeline("oxipix convolution 3x3", CONVOLUTION_2D_WGSL);
         let warp = pipeline("oxipix perspective warp", PERSPECTIVE_WARP_WGSL);
+        let warp_affine = pipeline("oxipix affine warp", WARP_AFFINE_WGSL);
+        let warp_homography = pipeline("oxipix homography warp", WARP_HOMOGRAPHY_WGSL);
+        let remap = pipeline("oxipix remap", REMAP_WGSL);
         let undistort = pipeline("oxipix undistort", UNDISTORT_WGSL);
         let resize_exact = pipeline("oxipix exact resize", RESIZE_EXACT_WGSL);
         let convert_scale = pipeline("oxipix convert scale", CONVERT_SCALE_WGSL);
@@ -129,6 +137,7 @@ impl GpuContext {
         #[cfg(feature = "imgproc")]
         let gaussian = pipeline("oxipix gaussian blur", crate::ops::gaussian::WGSL);
         let morph = pipeline("oxipix rectangular morphology", RECT_MORPH_WGSL);
+        let subtract = pipeline("oxipix saturating subtraction", SUBTRACT_WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -139,11 +148,15 @@ impl GpuContext {
             adapter_name,
             convolve,
             warp,
+            warp_affine,
+            warp_homography,
+            remap,
             undistort,
             resize_exact,
             convert_scale,
             add_weighted,
             morph,
+            subtract,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -233,28 +246,19 @@ impl GpuContext {
         buffer
     }
 
-    /// Binds `src` (0), each uniform and table (`1..`), and `dst` (last), then records one compute pass.
+    /// Binds the first of `read` (0), each uniform and table (`1..`), the rest of `read`, and `dst` (last), then
+    /// records one compute pass.
     /// The returned buffers must live until the encoder is submitted.
     pub(crate) fn dispatch(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         step: &Step,
-        buffers: (&wgpu::Buffer, &wgpu::Buffer),
-    ) -> Vec<PooledBuffer> {
-        self.dispatch_with(encoder, step, buffers, None)
-    }
-
-    /// [`GpuContext::dispatch`] with the buffer of a second picture, bound just before `dst`.
-    pub(crate) fn dispatch_with(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        step: &Step,
-        (src, dst): (&wgpu::Buffer, &wgpu::Buffer),
-        second: Option<&wgpu::Buffer>,
+        read: &[&wgpu::Buffer],
+        dst: &wgpu::Buffer,
     ) -> Vec<PooledBuffer> {
         #[cfg(feature = "imgproc")]
         if matches!(step.kernel, KernelId::Canny) {
-            return crate::ops::canny::record(self, encoder, step, (src, dst));
+            return crate::ops::canny::record(self, encoder, step, (read[0], dst));
         }
         let pipeline = self.pipeline_of(step.kernel);
         let bindings = [
@@ -266,9 +270,11 @@ impl GpuContext {
             .flat_map(|(contents, usage)| contents.iter().map(move |bytes| (bytes, usage)))
             .map(|(bytes, usage)| self.init_buffer(bytes, usage))
             .collect();
-        let resources = std::iter::once(src)
+        let resources = read[..1]
+            .iter()
+            .copied()
             .chain(buffers.iter().map(|b| &**b))
-            .chain(second)
+            .chain(read[1..].iter().copied())
             .chain(std::iter::once(dst));
         let resources: Vec<&wgpu::Buffer> = resources.collect();
         #[cfg(feature = "imgproc")]
@@ -285,16 +291,32 @@ impl GpuContext {
             #[cfg(feature = "imgproc")]
             KernelId::Canny => unreachable!("Canny records its own passes"),
             KernelId::Convolve3x3 => &self.convolve,
-            KernelId::WarpPerspective => &self.warp,
-            KernelId::Undistort => &self.undistort,
-            KernelId::ResizeExact => &self.resize_exact,
+            KernelId::WarpPerspective
+            | KernelId::WarpAffine
+            | KernelId::WarpHomography
+            | KernelId::Remap
+            | KernelId::Undistort
+            | KernelId::ResizeExact => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
             KernelId::GaussianBlur => &self.gaussian,
             #[cfg(feature = "imgproc")]
             KernelId::LaplacianAbsolute | KernelId::LaplacianNormalized => &self.laplacian.write,
-            KernelId::ConvertScale | KernelId::AddWeighted | KernelId::Morph => {
-                self.pointwise_pipeline_of(kernel)
-            }
+            KernelId::ConvertScale
+            | KernelId::AddWeighted
+            | KernelId::Morph
+            | KernelId::Subtract => self.pointwise_pipeline_of(kernel),
+        }
+    }
+
+    /// The pipeline of a kernel that warps or resamples a picture.
+    fn geometry_pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            KernelId::WarpPerspective => &self.warp,
+            KernelId::WarpAffine => &self.warp_affine,
+            KernelId::WarpHomography => &self.warp_homography,
+            KernelId::Remap => &self.remap,
+            KernelId::Undistort => &self.undistort,
+            _ => &self.resize_exact,
         }
     }
 
@@ -303,6 +325,7 @@ impl GpuContext {
         match kernel {
             KernelId::ConvertScale => &self.convert_scale,
             KernelId::AddWeighted => &self.add_weighted,
+            KernelId::Subtract => &self.subtract,
             _ => &self.morph,
         }
     }
@@ -355,7 +378,7 @@ impl GpuContext {
         self.gpu.write(&input_buf, input);
         let output_buf = self.gpu.storage(out_len);
         let mut encoder = self.gpu.encoder();
-        let _uniforms = self.dispatch(&mut encoder, step, (&input_buf, &output_buf));
+        let _uniforms = self.dispatch(&mut encoder, step, &[&input_buf], &output_buf);
         self.gpu.read_blocking(encoder, &output_buf, out_len)
     }
 }

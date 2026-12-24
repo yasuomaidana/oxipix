@@ -70,6 +70,22 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
+    /// Fills the buffer on bands of a few rows of `row_len` bytes ([`fine_bands`]): each
+    /// band is zeroed by the thread that takes it and then handed to `work` with the number of its first row.
+    pub(crate) fn zeroed_fine_bands(
+        self,
+        row_len: usize,
+        work: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) -> &'a mut [u8] {
+        fine_bands(&mut *self.0, row_len, &|first, band| {
+            band.fill(MaybeUninit::new(0));
+            // SAFETY: every byte of `band` has just been written.
+            work(first, unsafe { OutBuf(band).assume_init() });
+        });
+        // SAFETY: `fine_bands` hands every element to one band, and each band was zeroed above.
+        unsafe { self.assume_init() }
+    }
+
     /// Writes the buffer one `row_len`-byte chunk at a time, verifying every row's returned slice.
     pub(crate) fn write_rows(
         self,
@@ -119,14 +135,71 @@ impl<'a> OutBuf<'a> {
 
 /// Allocates `len` bytes without zeroing, fills them via `fill`, and returns the initialised `Vec`.
 pub(crate) fn filled(len: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
-    // SAFETY: `out.as_mut_ptr()` owns `len` spare bytes exclusively until the borrow ends.
-    let done = fill(unsafe { OutBuf::from_raw_parts_mut(out.as_mut_ptr(), len) });
-    assert_eq!(done.len(), len);
-    assert_eq!(done.as_ptr(), out.as_ptr());
-    // SAFETY: `done` proves all `len` bytes at `out.as_ptr()` were initialised.
-    unsafe { out.set_len(len) };
+    let mut out = Vec::new();
+    extend_filled(&mut out, len, fill);
     out
+}
+
+/// Appends `len` bytes to `out` without zeroing them first, filled via `fill`.
+pub(crate) fn extend_filled(
+    out: &mut Vec<u8>,
+    len: usize,
+    fill: impl FnOnce(OutBuf<'_>) -> &mut [u8],
+) {
+    let old = out.len();
+    out.reserve_exact(len);
+    let spare = out.spare_capacity_mut()[..len].as_mut_ptr().cast::<u8>();
+    // SAFETY: `spare` points at `len` bytes of capacity that `out` owns and nothing else borrows.
+    let done = fill(unsafe { OutBuf::from_raw_parts_mut(spare, len) });
+    assert_eq!(done.len(), len);
+    assert_eq!(done.as_ptr(), spare.cast_const());
+    // SAFETY: `done` proves the `len` bytes after `old` were initialised.
+    unsafe { out.set_len(old + len) };
+}
+
+/// Rows in each band of [`fine_bands`] on the Apple pool.
+#[cfg(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple",
+    not(test)
+))]
+const POOL_ROWS: usize = 8;
+
+/// [`crate::rows::for_each_fine_band`] for the warps, whose calls can be a tenth of a millisecond. On Apple
+/// targets with `parallel` and `apple-pool`, a caller outside a rayon pool uses the spinning-then-parking pool
+/// instead: its threads are still awake from the previous call, where rayon's have to be woken. A thread of a
+/// rayon pool stays on that pool, which bounds the threads it asked for. As for the other kernels, unit tests stay
+/// on rayon.
+pub(crate) fn fine_bands<T: Send>(
+    out: &mut [T],
+    row_len: usize,
+    work: &(dyn Fn(usize, &mut [T]) + Sync),
+) {
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    if row_len > 0
+        && out.len() >= crate::rows::PARALLEL_MIN_ELEMENTS
+        && !crate::rows::on_pool_thread()
+    {
+        const { assert!(size_of::<T>() == 1) };
+        let adapter = |first: usize, ptr: *mut u8, len: usize| {
+            // SAFETY: `Pool::run` passes disjoint parts of `out`, which stays mutably borrowed until it
+            // returns, and `T` is one byte wide.
+            work(first, unsafe {
+                std::slice::from_raw_parts_mut(ptr.cast::<T>(), len)
+            });
+        };
+        let (ptr, len) = (out.as_mut_ptr().cast::<u8>(), out.len());
+        // SAFETY: `ptr[..len]` is `out`, exclusively borrowed.
+        unsafe { Pool::run(ptr, len, POOL_ROWS * row_len, POOL_ROWS, &adapter) };
+        return;
+    }
+    crate::rows::for_each_fine_band(out, row_len, work);
 }
 
 pub(super) fn run_rows<'a>(

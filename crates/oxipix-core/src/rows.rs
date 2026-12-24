@@ -43,6 +43,91 @@ where
     for_each_band_from(PARALLEL_MIN_ELEMENTS, out, row_len, work);
 }
 
+/// Rows in each band of [`for_each_fine_band`].
+#[cfg(any(test, feature = "parallel"))]
+const FINE_ROWS: usize = 8;
+
+/// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
+/// or whose cores differ in speed: free threads take the bands that are left, so no thread is left alone with a
+/// long one at the end. The calling thread takes bands too.
+#[inline(always)]
+pub fn for_each_fine_band<T, F>(out: &mut [T], row_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    #[cfg(any(test, feature = "test-hooks"))]
+    let min = FORCED_MIN.get().unwrap_or(PARALLEL_MIN_ELEMENTS);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let min = PARALLEL_MIN_ELEMENTS;
+    #[cfg(feature = "parallel")]
+    {
+        if row_len > 0 && out.len() >= min {
+            share_bands(out, FINE_ROWS * row_len, &|band, rows| {
+                work(band * FINE_ROWS, rows)
+            });
+            return;
+        }
+    }
+    let _ = (min, row_len);
+    work(0, out);
+}
+
+/// Whether the calling thread belongs to a rayon pool, whose size then bounds how far its work spreads. Always
+/// false without the `parallel` feature.
+#[must_use]
+pub fn on_pool_thread() -> bool {
+    #[cfg(feature = "parallel")]
+    return rayon::current_thread_index().is_some();
+    #[cfg(not(feature = "parallel"))]
+    false
+}
+
+/// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
+/// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
+/// the pool woke and finished, so it takes bands itself, starting at once, alongside one task per other thread.
+#[cfg(feature = "parallel")]
+fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    if on_pool_thread() {
+        use rayon::prelude::*;
+        out.par_chunks_mut(band_len)
+            .enumerate()
+            .for_each(|(band, rows)| work(band, rows));
+        return;
+    }
+    let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
+    let drain = || {
+        // The lock is held only to take a band, never while `work` runs.
+        let next = || loop {
+            match bands.try_lock() {
+                Ok(mut bands) => break bands.next(),
+                Err(std::sync::TryLockError::Poisoned(bands)) => break bands.into_inner().next(),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+            }
+        };
+        while let Some((band, rows)) = next() {
+            work(band, rows);
+        }
+    };
+    let left = std::sync::atomic::AtomicUsize::new(rayon::current_num_threads() - 1);
+    rayon::in_place_scope(|scope| {
+        for _ in 1..rayon::current_num_threads() {
+            scope.spawn(|_| {
+                drain();
+                left.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            });
+        }
+        drain();
+        // Sleeping on the scope and being woken costs more than the last helpers usually still need.
+        let begin = std::time::Instant::now();
+        while left.load(std::sync::atomic::Ordering::Acquire) != 0
+            && begin.elapsed().as_micros() < 50
+        {
+            std::hint::spin_loop();
+        }
+    });
+}
+
 /// [`for_each_band`] with a threshold of `min_elements` instead of [`PARALLEL_MIN_ELEMENTS`], for kernels
 /// that are cheap enough per element that the shared threshold is too high. Tests still override it.
 #[inline(always)]
@@ -193,6 +278,47 @@ mod tests {
                 .all(|(y, row)| row.iter().all(|v| *v == y))
         );
         assert_eq!(out.len(), rows * row_len);
+    }
+
+    #[rstest]
+    #[case(usize::MAX, 37)]
+    #[case(0, 37)]
+    #[case(0, 8)]
+    #[case(0, 0)]
+    fn fine_bands_visit_every_row_once(#[case] min: usize, #[case] rows: usize) {
+        let mut out = vec![usize::MAX; rows * 3];
+        with_min_elements(min, || {
+            for_each_fine_band(&mut out, 3, |first, band| {
+                assert!(min != 0 || band.len() <= FINE_ROWS * 3 || !cfg!(feature = "parallel"));
+                for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    row.fill(first + k);
+                }
+            });
+        });
+        assert!(
+            out.chunks(3)
+                .enumerate()
+                .all(|(y, row)| row.iter().all(|v| *v == y))
+        );
+    }
+
+    /// A thread of a pool splits the bands itself; the test above calls from outside one.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn fine_bands_visit_every_row_once_from_a_pool_thread() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("a pool of two threads");
+        pool.install(|| {
+            assert!(on_pool_thread());
+            fine_bands_visit_every_row_once(0, 37);
+        });
+    }
+
+    #[test]
+    fn a_test_thread_is_on_no_pool() {
+        assert!(!on_pool_thread());
     }
 
     #[test]

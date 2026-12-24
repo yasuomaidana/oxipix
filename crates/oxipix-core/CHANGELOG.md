@@ -4,6 +4,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Performance
+
+- `rows::for_each_fine_band`: the calling thread takes bands too, so calls of a few hundred microseconds do not
+  wait for the rayon pool to wake (OXI-170).
+- `rows::for_each_fine_band`: a caller outside a rayon pool and its helpers spin for the next band, and the caller
+  spins briefly for the last helper instead of sleeping (OXI-176).
+
+### Added
+
+- `rows::on_pool_thread`: whether the calling thread belongs to a rayon pool (OXI-170).
+- `rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
+
 ## [0.2.1] - 2026-12-15
 
 ### Changed

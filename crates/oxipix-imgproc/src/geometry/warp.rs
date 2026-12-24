@@ -5,7 +5,7 @@
 //! them with `WARP_INVERSE_MAP`.
 
 use super::bilinear::{CHUNK, Source, Taps};
-use crate::rows::for_each_band;
+use crate::bands::{filled, fine_bands};
 use image::{ImageBuffer, Pixel};
 
 /// Source position of destination pixel `(x, y)` is `(u + du * x, v + dv * x)` divided by `w + dw * x` when
@@ -19,42 +19,89 @@ struct RowMap {
     dw: f32,
 }
 
+/// Whether every position of a projective row of `n` pixels is certain to be inside the source. Without a sign change
+/// of `w` each coordinate only rises or only falls along the row, so it stays between its values at the two ends;
+/// both ends are asked to be a whole pixel inside, far more than rounding can move a position when the terms are no
+/// larger than these bounds.
+fn row_is_inside<const C: usize>(
+    source: &Source<C>,
+    n: usize,
+    map: &RowMap,
+    position: impl Fn(f32) -> (f32, f32),
+) -> bool {
+    let last = n.saturating_sub(1) as f32;
+    let (first_w, last_w) = (map.w, map.w + map.dw * last);
+    let smallest = first_w.abs().min(last_w.abs());
+    let bounded =
+        |start: f32, step: f32, most: f32| start.abs() + step.abs() * last <= most * smallest;
+    first_w * last_w > 0.0
+        && bounded(map.w, map.dw, 16.0)
+        && bounded(map.u, map.du, 1e5)
+        && bounded(map.v, map.dv, 1e5)
+        && source.well_inside([position(0.0), position(last)])
+}
+
 /// Fills one destination row of `C`-channel pixels from its map. When `w` is constant along the row (affine maps
 /// have `w = 1`), the row takes one reciprocal rather than one per pixel; `w + 0 * x` is exactly `w`, so the
-/// positions are bit for bit those of the general case.
-fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap) {
+/// positions are bit for bit those of the general case. Such a row also reads the source in one run of columns:
+/// the pixels before and after it are never located or blended, and are cleared unless `row` is `black`
+/// already.
+fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap, black: bool) {
     let (u, v, du, dv) = (map.u, map.v, map.du, map.dv);
     if map.dw == 0.0 {
         let inverse = map.w.recip();
-        fill::<C>(source, row, |x| {
-            ((u + du * x) * inverse, (v + dv * x) * inverse)
-        });
+        let position = |x: f32| ((u + du * x) * inverse, (v + dv * x) * inverse);
+        let span = source.inside_span(row.len() / C, position);
+        let (before, rest) = row.split_at_mut(span.start * C);
+        let (inside, after) = rest.split_at_mut(span.len() * C);
+        if !black {
+            before.fill(0);
+            after.fill(0);
+        }
+        fill::<C, true>(source, inside, span.start, position);
     } else {
         let (w, dw) = (map.w, map.dw);
-        fill::<C>(source, row, |x| {
+        let position = |x: f32| {
             let inverse = (w + dw * x).recip();
             ((u + du * x) * inverse, (v + dv * x) * inverse)
-        });
+        };
+        if row_is_inside(source, row.len() / C, map, position) {
+            fill::<C, true>(source, row, 0, position);
+        } else {
+            fill::<C, false>(source, row, 0, position);
+        }
     }
 }
 
-/// Fills `row`, `CHUNK` pixels at a time, pixel `x` sampled at `position(x)`.
+/// Fills `pixels`, the destination columns from `start` on, `CHUNK` at a time, column `x` sampled at
+/// `position(x)`.
 #[inline(always)]
-fn fill<const C: usize>(source: &Source<C>, row: &mut [u8], position: impl Fn(f32) -> (f32, f32)) {
+fn fill<const C: usize, const INSIDE: bool>(
+    source: &Source<C>,
+    pixels: &mut [u8],
+    start: usize,
+    position: impl Fn(f32) -> (f32, f32),
+) {
     let mut taps = Taps::<C>::new();
-    for (k, chunk) in row.chunks_mut(CHUNK * C).enumerate() {
-        let first = (k * CHUNK) as f32;
-        taps.locate(source, chunk.len() / C, |_, lane| position(first + lane));
-        taps.blend(source, chunk);
+    for (k, chunk) in pixels.chunks_mut(CHUNK * C).enumerate() {
+        let first = (start + k * CHUNK) as f32;
+        let n = chunk.len() / C;
+        taps.locate::<INSIDE>(source, n, |_, lane| position(first + lane));
+        if INSIDE || taps.any_inside(n) {
+            taps.blend(source, chunk);
+        } else {
+            chunk.fill(0);
+        }
     }
 }
 
 /// Where the pixels of each destination row read.
 enum Positions<'a> {
-    /// `RowMap` of each row.
-    Rows(&'a (dyn Fn(f32) -> RowMap + Sync)),
-    /// One source position per destination pixel, row by row.
-    Map(&'a [(f32, f32)]),
+    /// `RowMap` of each row, and whether the destination is black before the call (a new picture).
+    Rows(&'a (dyn Fn(f32) -> RowMap + Sync), bool),
+    /// One source position per destination pixel, row by row, and whether the destination is black before the
+    /// call.
+    Map(&'a [(f32, f32)], bool),
 }
 
 /// Fills the rows of `band`, the first of which is destination row `first`, `width` pixels each.
@@ -67,47 +114,53 @@ fn fill_band<const C: usize>(
     for (k, row) in band.chunks_exact_mut((width * C).max(1)).enumerate() {
         let y = first + k;
         match positions {
-            Positions::Rows(row_map) => fill_row::<C>(source, row, &row_map(y as f32)),
-            Positions::Map(map) => remap_row::<C>(source, row, &map[y * width..][..width]),
+            Positions::Rows(row_map, black) => {
+                fill_row::<C>(source, row, &row_map(y as f32), *black);
+            }
+            Positions::Map(map, black) => {
+                remap_row::<C>(source, row, &map[y * width..][..width], *black);
+            }
         }
     }
 }
 
-/// Samples `C`-channel `raw` (of `size`) into `out`, `width` pixels per row, on bands of whole rows. Every byte
-/// of `out` is written.
+/// What fills a band of whole destination rows: the number of its first row, and its bytes.
+type BandWork<'a> = dyn Fn(usize, &mut [u8]) + Sync + 'a;
+
+/// Hands `run` the work that samples `C`-channel `raw` (of `size`) into a band of rows `width` pixels wide. The
+/// work writes every byte of its band.
 fn sample<const C: usize>(
     raw: &[u8],
     size: (usize, usize),
-    (out, width): (&mut [u8], usize),
+    width: usize,
     positions: &Positions,
+    run: &mut dyn FnMut(&BandWork),
 ) {
     if size.0 == 0 || size.1 == 0 {
-        out.fill(0);
-        return;
+        return run(&|_, band: &mut [u8]| band.fill(0));
     }
     let source = Source::<C>::new(raw, size);
-    for_each_band(out, (width * C).max(1), |first, band| {
-        fill_band(&source, positions, width, (first, band));
-    });
+    run(&|first, band: &mut [u8]| fill_band(&source, positions, width, (first, band)))
 }
 
-/// Samples `channels`-channel `raw` (of `size`) into `out`, `width` pixels per row. Not generic over the pixel
-/// type, so the channel dispatch is compiled once.
+/// [`sample`] for `channels`-channel pixels. Not generic over the pixel type, so the channel dispatch is
+/// compiled once per `run`.
 ///
 /// # Panics
 ///
 /// If `channels` is more than 4.
 fn sample_raw(
     (raw, size, channels): (&[u8], (usize, usize), usize),
-    out: (&mut [u8], usize),
+    width: usize,
     positions: &Positions,
+    run: &mut dyn FnMut(&BandWork),
 ) {
     assert!(channels <= 4, "the warps take pixels of 1 to 4 channels");
     match channels {
-        1 => sample::<1>(raw, size, out, positions),
-        2 => sample::<2>(raw, size, out, positions),
-        3 => sample::<3>(raw, size, out, positions),
-        _ => sample::<4>(raw, size, out, positions),
+        1 => sample::<1>(raw, size, width, positions, run),
+        2 => sample::<2>(raw, size, width, positions, run),
+        3 => sample::<3>(raw, size, width, positions, run),
+        _ => sample::<4>(raw, size, width, positions, run),
     }
 }
 
@@ -132,7 +185,31 @@ fn sample_into<P>(
 {
     let source = raw_source(image);
     let width = out.width() as usize;
-    sample_raw(source, (&mut **out, width), positions);
+    let row = (width * usize::from(P::CHANNEL_COUNT)).max(1);
+    sample_raw(source, width, positions, &mut |work| {
+        fine_bands(out, row, work);
+    });
+}
+
+/// [`sample_into`] a new `width` x `height` picture. Its memory is not cleared up front, as a new
+/// [`ImageBuffer`] would be, but band by band on the threads that fill it.
+fn sample_new<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    (width, height): (u32, u32),
+    positions: &Positions,
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let row = width as usize * usize::from(P::CHANNEL_COUNT);
+    let len = row
+        .checked_mul(height as usize)
+        .expect("the size of the picture overflows usize");
+    let mut data = Vec::new();
+    sample_raw(raw_source(image), width as usize, positions, &mut |work| {
+        data = filled(len, |out| out.zeroed_fine_bands(row.max(1), work));
+    });
+    ImageBuffer::from_raw(width, height, data).expect("the buffer has the size of the picture")
 }
 
 /// The row map of the projective matrix `m`.
@@ -161,6 +238,7 @@ pub fn warp_affine<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
+    // The affine map is the perspective one with a constant `w = 1`, and the bands arrive black.
     warp_perspective(image, &projective(m), (ow, oh))
 }
 
@@ -200,9 +278,8 @@ pub fn warp_perspective<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let mut out = ImageBuffer::new(ow, oh);
-    warp_perspective_into(image, m, &mut out);
-    out
+    // The bands arrive black.
+    sample_new(image, (ow, oh), &Positions::Rows(&projective_rows(m), true))
 }
 
 /// [`warp_perspective`] into every pixel of an existing picture, whose size is the destination size.
@@ -217,15 +294,25 @@ pub fn warp_perspective_into<P>(
 ) where
     P: Pixel<Subpixel = u8>,
 {
-    sample_into(image, out, &Positions::Rows(&projective_rows(m)));
+    sample_into(image, out, &Positions::Rows(&projective_rows(m), false));
 }
 
 /// Fills one destination row of `C`-channel pixels from `positions`, the source position of each of its pixels.
-fn remap_row<const C: usize>(source: &Source<C>, row: &mut [u8], positions: &[(f32, f32)]) {
+fn remap_row<const C: usize>(
+    source: &Source<C>,
+    row: &mut [u8],
+    positions: &[(f32, f32)],
+    black: bool,
+) {
     let mut taps = Taps::<C>::new();
     for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
-        taps.locate(source, positions.len(), |i, _| positions[i]);
-        taps.blend(source, chunk);
+        // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.
+        if source.reads_any(positions) {
+            taps.locate::<false>(source, positions.len(), |i, _| positions[i]);
+            taps.blend(source, chunk);
+        } else if !black {
+            chunk.fill(0);
+        }
     }
 }
 
@@ -248,9 +335,17 @@ pub fn remap<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let mut out = ImageBuffer::new(ow, oh);
-    remap_into(image, map, &mut out);
-    out
+    assert_one_position_per_pixel(map, (ow, oh));
+    sample_new(image, (ow, oh), &Positions::Map(map, true))
+}
+
+/// Panics unless `map` holds one source position for every pixel of a `width` x `height` picture.
+fn assert_one_position_per_pixel(map: &[(f32, f32)], (width, height): (u32, u32)) {
+    assert_eq!(
+        map.len(),
+        width as usize * height as usize,
+        "remap takes one source position per destination pixel"
+    );
 }
 
 /// [`remap`] into every pixel of an existing picture, whose size is the destination size.
@@ -265,12 +360,8 @@ pub fn remap_into<P>(
 ) where
     P: Pixel<Subpixel = u8>,
 {
-    assert_eq!(
-        map.len(),
-        out.width() as usize * out.height() as usize,
-        "remap takes one source position per destination pixel"
-    );
-    sample_into(image, out, &Positions::Map(map));
+    assert_one_position_per_pixel(map, out.dimensions());
+    sample_into(image, out, &Positions::Map(map, false));
 }
 
 /// Inverse of an affine map `[a, b, c, d, e, f]`, or `None` when it is singular.
@@ -385,6 +476,163 @@ mod tests {
                 "({x}, {y}): {} against {want}",
                 pixel.0[0]
             );
+        }
+    }
+
+    /// The warp of `image` by `m` computed with no knowledge of where the source lies: every destination pixel
+    /// gets its position and goes through the sampler.
+    fn warp_by_map<P>(
+        image: &ImageBuffer<P, Vec<u8>>,
+        m: &[f32; 6],
+        (ow, oh): (u32, u32),
+    ) -> ImageBuffer<P, Vec<u8>>
+    where
+        P: Pixel<Subpixel = u8>,
+    {
+        let map: Vec<(f32, f32)> = (0..oh)
+            .flat_map(|y| (0..ow).map(move |x| (x as f32, y as f32)))
+            .map(|(x, y)| (m[1] * y + m[2] + m[0] * x, m[4] * y + m[5] + m[3] * x))
+            .collect();
+        remap(image, &map, (ow, oh))
+    }
+
+    #[test]
+    fn affine_warps_equal_the_per_pixel_map_wherever_the_source_lies() {
+        let image = image::RgbImage::from_fn(97, 61, |x, y| {
+            Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let turn = |degrees: f32, scale: f32, dx: f32, dy: f32| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            [c * scale, -s * scale, dx, s * scale, c * scale, dy]
+        };
+        let mut maps = vec![
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 96.0, 0.0, -1.0, 60.0],
+            [0.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 5.5, 0.0, 0.0, 7.25],
+            [0.0, 0.0, -1.0, 0.0, 0.0, 7.0],
+            [1.0, 0.0, 500.0, 0.0, 1.0, 0.0],
+            [1e-9, 0.0, 96.0, 0.0, 1e9, 0.0],
+            [f32::INFINITY, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, f32::NAN, 0.0, 1.0, 0.0],
+        ];
+        for k in 0..72 {
+            let k = k as f32;
+            maps.push(turn(5.0 * k, 0.3 + 0.05 * k, 48.0 - k, 30.0 + 0.7 * k));
+            maps.push(turn(5.0 * k, 1.0 / 0.6, -20.3, 11.9));
+        }
+        for m in &maps {
+            for size in [(1, 1), (63, 5), (97, 61), (200, 130)] {
+                assert!(
+                    warp_affine(&image, m, size) == warp_by_map(&image, m, size),
+                    "map {m:?}, size {size:?}"
+                );
+            }
+        }
+    }
+
+    /// Perspective maps whose rows lie well inside the source, cross its border, graze it or cross the horizon,
+    /// each against the sampler given every position.
+    #[test]
+    fn perspective_warps_equal_the_per_pixel_map_wherever_the_source_lies() {
+        let image = image::RgbImage::from_fn(97, 61, |x, y| {
+            Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let mut maps = vec![
+            [0.5, 0.01, 10.0, 0.02, 0.5, 8.0, 0.0001, 0.0002, 1.0],
+            [
+                -0.5, -0.01, -10.0, -0.02, -0.5, -8.0, -0.0001, -0.0002, -1.0,
+            ],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1e-7, 0.0, 1.0],
+            [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1e-7, 0.0, 1.0],
+            [1.0, 0.0, 5.0, 0.0, 1.0, 5.0, -0.02, 0.0, 1.0],
+            [1e8, 0.0, 3e9, 0.0, 1e8, 2e9, 1e6, 0.0, 1e8],
+            [1.0, 0.0, f32::NAN, 0.0, 1.0, 0.0, 0.001, 0.0, 1.0],
+        ];
+        for k in 0..60 {
+            let k = k as f32;
+            let tilt = 0.00002 * k;
+            maps.push([
+                0.4 + 0.02 * k,
+                0.003 * k - 0.09,
+                30.0 - k,
+                0.002 * k,
+                0.3 + 0.015 * k,
+                20.0 - 0.5 * k,
+                tilt,
+                -tilt / 2.0,
+                1.0,
+            ]);
+        }
+        for m in &maps {
+            for (ow, oh) in [(1, 1), (63, 5), (97, 61), (200, 130)] {
+                let map: Vec<(f32, f32)> = (0..oh)
+                    .flat_map(|y| (0..ow).map(move |x| (x as f32, y as f32)))
+                    .map(|(x, y)| {
+                        let inverse = (m[7] * y + m[8] + m[6] * x).recip();
+                        (
+                            (m[1] * y + m[2] + m[0] * x) * inverse,
+                            (m[4] * y + m[5] + m[3] * x) * inverse,
+                        )
+                    })
+                    .collect();
+                assert!(
+                    warp_perspective(&image, m, (ow, oh)) == remap(&image, &map, (ow, oh)),
+                    "map {m:?}, size ({ow}, {oh})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_affine_warp_into_a_used_picture_clears_the_pixels_outside_the_source() {
+        let image = noise(20, 20, 4);
+        let m = [1.0, 0.0, -7.0, 0.0, 1.0, -3.0];
+        let mut out = GrayImage::from_pixel(40, 30, Luma([255]));
+        warp_affine_into(&image, &m, &mut out);
+        assert_eq!(out, warp_affine(&image, &m, (40, 30)));
+    }
+
+    #[test]
+    fn a_new_perspective_warp_equals_one_into_a_used_picture() {
+        let image = noise(64, 48, 11);
+        let m = [1.1f32, 0.1, -9.0, 0.05, 0.9, -4.0, 0.0007, 0.0003, 1.0];
+        for size in [(0, 0), (0, 5), (1, 1), (80, 70), (700, 500)] {
+            let mut used = GrayImage::from_pixel(size.0, size.1, Luma([255]));
+            warp_perspective_into(&image, &m, &mut used);
+            assert_eq!(warp_perspective(&image, &m, size), used, "size {size:?}");
+        }
+        assert!(
+            warp_perspective(&GrayImage::new(0, 0), &m, (3, 3))
+                .iter()
+                .all(|v| *v == 0)
+        );
+    }
+
+    /// Maps that leave whole chunks, whole groups of four and single pixels outside the source, written into a
+    /// used picture: every destination pixel must be what it is when it is remapped on its own.
+    #[test]
+    fn pixels_outside_the_source_are_black_wherever_they_fall_in_a_chunk() {
+        let image = RgbImage::from_fn(9, 7, |x, y| {
+            Rgb([(x * 20 + 9) as u8, (y * 30 + 7) as u8, 99])
+        });
+        let (width, height) = (200u32, 4u32);
+        let map: Vec<(f32, f32)> = (0..width * height)
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                let outside = match y {
+                    0 => true,
+                    1 => x < 64 || (x / 4) % 2 == 0,
+                    2 => x % 3 != 0,
+                    _ => x != 130,
+                };
+                (if outside { -5.0 } else { (x % 9) as f32 }, (x % 7) as f32)
+            })
+            .collect();
+        let mut used = RgbImage::from_pixel(width, height, Rgb([255, 255, 255]));
+        remap_into(&image, &map, &mut used);
+        for (pixel, position) in used.pixels().zip(&map) {
+            assert_eq!(*pixel, *remap(&image, &[*position], (1, 1)).get_pixel(0, 0));
         }
     }
 

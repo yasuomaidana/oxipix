@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Performance
+
+- `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
+  `remap`), and a new picture is cleared by the threads that fill it (OXI-170).
+- With `apple-pool`, a warp or `remap` called from outside a rayon pool runs on the spinning worker pool, whose
+  threads do not have to be woken (OXI-170).
+- `geometry::warp::remap`: runs of pixels outside the source are neither located nor blended, and the output of `remap` and
+  `warp_affine` is cleared by the threads that fill it (OXI-176).
+
 ### Changed
 
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 (3 to 9 taps) are faster: all taps
@@ -17,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   divides in vectorisable `f32`, and both run on row bands with `parallel`. Every output value is unchanged (OXI-174).
 - `morph::{erode, dilate}` (and so opening, closing, the hats and the gradient) are faster and, with `parallel`,
   run large pictures on several threads. Outputs are unchanged (OXI-162).
+- `morph::{open, close, top_hat, black_hat, gradient}` subtract on the same threads as the filters, and on one
+  thread radii up to 3 keep no whole intermediate picture. Outputs are unchanged (OXI-168).
+- `warp_affine` skips the destination pixels outside the source, and the bilinear blend of 3- and 4-channel pictures
+  (the warps and `remap`) uses NEON on aarch64. Outputs are unchanged (OXI-165).
 
 ## [0.2.1] - 2026-12-15
 

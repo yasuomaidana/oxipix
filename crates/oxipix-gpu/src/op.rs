@@ -12,6 +12,12 @@ pub(crate) mod sealed {
         Convolve3x3,
         WarpPerspective,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        WarpAffine,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        WarpHomography,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Remap,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         Undistort,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ResizeExact,
@@ -33,6 +39,9 @@ pub(crate) mod sealed {
         AddWeighted,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         Morph,
+        /// `a - b` of two packed grey pictures, stopping at 0.
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Subtract,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the second
@@ -47,6 +56,15 @@ pub(crate) mod sealed {
         pub grid: (u32, u32),
     }
 
+    /// A pass of an operation and the pictures it reads: 0 is the operation's input, `k` the result of its
+    /// `k`-th pass. `source` is bound at 0 and `other`, when there is one, right before the destination.
+    #[derive(Debug)]
+    pub struct Pass {
+        pub step: Step,
+        pub source: usize,
+        pub other: Option<usize>,
+    }
+
     pub trait Kernel {
         /// The pass reading a `width` x `height` picture.
         fn step(&self, width: u32, height: u32) -> Step;
@@ -59,6 +77,12 @@ pub(crate) mod sealed {
         /// Bytes of the scratch buffer the passes need besides the source and the result.
         fn scratch_len(&self, _: u32, _: u32) -> u64 {
             0
+        }
+
+        /// The passes that follow [`Kernel::step`], for operations of several passes; every picture has the
+        /// shape of the result.
+        fn then(&self, _width: u32, _height: u32) -> Vec<Pass> {
+            Vec::new()
         }
 
         /// The CPU twin on a tightly packed, non-empty picture of a supported layout.
