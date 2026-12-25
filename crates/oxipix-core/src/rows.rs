@@ -117,6 +117,20 @@ pub fn on_pool_thread() -> bool {
     false
 }
 
+/// Whether the calling thread belongs to a rayon pool of one thread: its caller asked for one thread, so a
+/// scheduler of its own has to stay off other threads. Always false without the `parallel` feature.
+#[must_use]
+pub fn on_single_thread_pool() -> bool {
+    #[cfg(feature = "parallel")]
+    {
+        on_pool_thread() && rayon::current_num_threads() == 1
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        false
+    }
+}
+
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
 /// part. The calling thread, whether or not it belongs to the pool, takes bands itself at once, alongside one task
 /// per other thread: a thread of the pool that split the bands as a parallel iterator does would hand them out
@@ -394,6 +408,19 @@ mod tests {
             .expect("a pool of two threads");
         let starts = pool.install(|| shared_band_starts(0, rows));
         assert_eq!(starts, (0..bands).map(|b| b * per_band).collect::<Vec<_>>());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, true)]
+    #[case(2, false)]
+    fn only_a_pool_of_one_thread_is_single(#[case] threads: usize, #[case] single: bool) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a rayon pool");
+        assert_eq!(pool.install(on_single_thread_pool), single);
+        assert!(!on_single_thread_pool());
     }
 
     #[test]

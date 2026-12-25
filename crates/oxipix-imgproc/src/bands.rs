@@ -122,7 +122,7 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0 && out.len() >= threshold {
+    if row_len > 0 && out.len() >= threshold && !crate::rows::on_single_thread_pool() {
         return dispatch_bands(out, row_len, work);
     }
     simd::run_rows(out, threshold, row_len, &work)
