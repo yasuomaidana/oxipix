@@ -131,7 +131,9 @@ jobs:
         include:
           - { name: Linux x86_64, os: ubuntu-latest }
           - { name: Linux arm64, os: ubuntu-24.04-arm }
-          - { name: macOS arm64, os: macos-latest }
+          # Metal's compiler on the hosted Mac fails at random ("Compilation failed") when the GPU doc examples
+          # build their pipelines side by side, so they run one at a time there.
+          - { name: macOS arm64, os: macos-latest, doctest_args: --test-threads=1 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -159,7 +161,9 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.scope.outputs.code == 'true'
-      - run: cargo test --workspace --all-features --locked
+      - run: cargo test --workspace --all-features --locked --lib --bins --tests --examples
+        if: steps.scope.outputs.code == 'true'
+      - run: cargo test --workspace --all-features --locked --doc -- ${{ matrix.doctest_args }}
         if: steps.scope.outputs.code == 'true'
 
   msrv:
