@@ -12,7 +12,8 @@ if [ "$(uname)" = Darwin ]; then
   export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix opencv)/lib"
   variants="pool nopool"
   # A freshly booted runner indexes and updates for minutes (1-minute load 40 to 80).
-  sudo mdutil -a -i off >/dev/null 2>&1 || true
+  # Only on a hosted runner: this turns Spotlight indexing off on every volume.
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then sudo mdutil -a -i off >/dev/null 2>&1 || true; fi
   # OpenCV needs over 20 s per call for the 4K dense-noise tree on this runner.
   skip=(--skip "contours_dense 3840x2160")
 else
@@ -27,8 +28,8 @@ c++ -O3 -std=c++17 cpp/*.cpp $(pkg-config --cflags --libs opencv5) -o bin/gate_c
 prepare() {
   local tree="$WORK/$1"
   rm -rf "$tree"
-  git worktree prune
-  git worktree add -q --detach "$tree" "$2"
+  # -f: takes over the entry of an earlier run whose directory is gone, without pruning other worktrees.
+  git worktree add -q -f --detach "$tree" "$2"
   rm -rf "$tree/comparisons/opencv-gate"
   mkdir -p "$tree/comparisons/opencv-gate"
   cp -R Cargo.toml Cargo.lock src "$tree/comparisons/opencv-gate/"
