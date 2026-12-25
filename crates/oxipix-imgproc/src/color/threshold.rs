@@ -2,21 +2,36 @@
 
 use image::{GrayImage, RgbImage};
 
-/// Count of every grey level, built from four interleaved sub-histograms so consecutive pixels do not wait
-/// on each other's increments.
+/// Counters between two sub-histograms of [`histogram`]: 256 grey levels and padding.
+const STRIDE: usize = 272;
+
+/// Count of every grey level.
+///
+/// Sixteen pixels are read as one `u128` and counted into sixteen interleaved sub-histograms, so neither the
+/// loads of the pixels nor a run of equal grey levels (which would chain increments of one counter through the
+/// store buffer) limit the loop. The sub-histograms are 272 counters apart, not 256, so that equal grey
+/// levels of neighbouring pixels do not land on addresses a power of two apart (which the load unit can mistake
+/// for the same address).
 #[must_use]
 pub fn histogram(data: &[u8]) -> [u32; 256] {
-    let mut parts = [[0u32; 256]; 4];
-    let (chunks, rest) = data.as_chunks::<4>();
+    let mut parts = [[0u32; STRIDE]; 16];
+    let (chunks, rest) = data.as_chunks::<16>();
     for chunk in chunks {
-        for (part, value) in parts.iter_mut().zip(chunk) {
-            part[usize::from(*value)] += 1;
+        let word = u128::from_le_bytes(*chunk);
+        for (lane, part) in parts.iter_mut().enumerate() {
+            part[usize::from((word >> (8 * lane)) as u8)] += 1;
         }
     }
     for value in rest {
         parts[0][usize::from(*value)] += 1;
     }
-    std::array::from_fn(|i| parts.iter().map(|p| p[i]).sum())
+    let mut counts = [0u32; 256];
+    for part in &parts {
+        for (total, count) in counts.iter_mut().zip(&part[..256]) {
+            *total += count;
+        }
+    }
+    counts
 }
 
 /// Otsu's level: the one that maximises the between-class variance of the grey levels.
@@ -144,6 +159,22 @@ mod tests {
                 data.iter().filter(|d| **d == v).count()
             );
         }
+    }
+
+    #[rstest]
+    #[case(15)]
+    #[case(16)]
+    #[case(17)]
+    #[case(4099)]
+    fn the_histogram_matches_a_plain_count_over_every_grey_level(#[case] len: usize) {
+        let data: Vec<u8> = (0..len).map(|i| (i * 131 + i / 7) as u8).collect();
+        let mut want = [0u32; 256];
+        for value in &data {
+            want[usize::from(*value)] += 1;
+        }
+        assert_eq!(histogram(&data), want);
+        let flat = vec![200u8; len];
+        assert_eq!(histogram(&flat)[200] as usize, len);
     }
 
     #[test]

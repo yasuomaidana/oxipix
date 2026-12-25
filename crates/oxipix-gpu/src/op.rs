@@ -26,6 +26,8 @@ pub(crate) mod sealed {
         #[cfg(feature = "imgproc")]
         Canny,
         #[cfg(feature = "imgproc")]
+        Threshold,
+        #[cfg(feature = "imgproc")]
         LaplacianAbsolute,
         #[cfg(feature = "imgproc")]
         Equalize,
