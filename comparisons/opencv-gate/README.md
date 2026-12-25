@@ -16,6 +16,8 @@ The harness of the `opencv-gate` workflow. How to start it: [../README.md](../RE
   the summary.
 - Hosted runners are shared and noisy: trust a mark that repeats, and re-run before drawing conclusions from
   differences of a few percent.
+- A repeated mark is not proof. On macOS, two builds of the same median code have read up to ×1.3 apart in both
+  runs (`all` and `spaced` modes): check a 🐢 with a second run.
 - A measured ref can run arbitrary code on the runner (build scripts). The jobs have a read-only token, but read a
   pull request from a fork before you measure it.
 - A full run with `before_after` takes hours of runner time; give `kernels` when you can.
