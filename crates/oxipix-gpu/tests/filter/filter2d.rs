@@ -39,6 +39,30 @@ fn plus() -> Vec<f32> {
     kernel
 }
 
+const SHARPEN: [f32; 9] = [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0];
+
+/// Negative weights: of rank two, of rank one, and with a unit that needs a multiply.
+#[rstest]
+fn signed_filters_equal_the_cpu_function(
+    context: Option<GpuContext>,
+    #[values(
+        SHARPEN,
+        [-1.0, 0.0, 1.0, -2.0, 0.0, 2.0, -1.0, 0.0, 1.0],
+        SHARPEN.map(|w| w / 3.0)
+    )]
+    kernel: [f32; 9],
+    #[values((1, 9), (67, 45))] size: (u32, u32),
+) {
+    let Some(ctx) = context else { return };
+    let (op, picture) = (Filter2d::new(&kernel, 3).unwrap(), rgba(size.0, size.1));
+    let out = ctx.chain().then(op).run(&ctx.upload(&picture).unwrap());
+    let cpu = oxipix_imgproc::filter2d::filter2d(&picture, &kernel, 3);
+    assert_eq!(
+        out.unwrap().download::<Rgba<u8>>().unwrap().into_raw(),
+        cpu.into_raw()
+    );
+}
+
 #[rstest]
 fn grey_filters_equal_the_twin(
     context: Option<GpuContext>,
@@ -115,7 +139,7 @@ fn filters_chain_without_a_readback(context: Option<GpuContext>) {
 
 #[test]
 fn kernels_without_an_integer_form_are_refused() {
-    assert!(Filter2d::new(&[0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0], 3).is_none());
+    assert!(Filter2d::new(&[0.0, -0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], 3).is_none());
     assert!(Filter2d::new(&[0.1; 9], 4).is_none());
     assert!(Filter2d::new(&[0.1; 8], 3).is_none());
     assert!(Filter2d::new(&[0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0], 3).is_none());

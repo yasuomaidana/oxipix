@@ -4,14 +4,20 @@
 //! The tap sum `S = sum(m[j] * pixel[j])` then fits 16 bits, so a row of sums vectorises eight or sixteen lanes
 //! at a time, and the byte is `round(q * S)`. [`IntegerKernel::new`] only accepts a kernel when that byte provably equals
 //! the byte of the `f32` reference (`sum(weight * pixel)` in tap order, rounded half away from zero): it checks
-//! every possible `S` and requires `q * S` to stay farther from a rounding tie than the worst error of the
+//! every possible non-negative `S` (every negative one is the byte 0) and requires `q * S` to stay farther from a rounding tie than the worst error of the
 //! `f32` sum and of the quantisation. A kernel that fails the check takes the general `f32` path.
+//!
+//! Weights may be negative (a sharpen or a derivative kernel). The sums are then two's complement in the same
+//! 16-bit cells, so they must fit `i16`, and a negative sum is the byte 0.
 
 use crate::bands::{OutBuf, filled, for_each_band};
 use crate::rows::{clamp_row, pad_row};
 
 /// Output bytes from which the bands run on several threads.
 const THREADS_FROM: usize = 1 << 18;
+
+/// Taps of the direct form that share one pass over the accumulators.
+const GROUP: usize = 5;
 
 /// Rows that are handed out together, so that the rows two bands compute twice stay a small share.
 const BAND_ROWS: usize = 16;
@@ -21,9 +27,11 @@ const BAND_ROWS: usize = 16;
 pub struct IntegerKernel {
     side: usize,
     /// Row-major integer weights.
-    weights: Vec<u16>,
+    weights: Vec<i16>,
     /// `(down, across)` when `weights[i * side + j] == down[i] * across[j]`.
-    separable: Option<(Vec<u16>, Vec<u16>)>,
+    separable: Option<(Vec<i16>, Vec<i16>)>,
+    /// Whether a weight is negative, so that the sums are read as `i16`.
+    signed: bool,
     multiplier: u32,
     shift: u32,
 }
@@ -34,44 +42,51 @@ fn gcd(a: u32, b: u32) -> u32 {
 
 impl IntegerKernel {
     /// The integer form of `kernel` (`side` odd, `side * side` weights), or `None` when the byte equality of
-    /// the integer sums with the `f32` reference is not proven: negative weights, a tie of the rounding, a
-    /// side other than 3, 5 or 7, or sums that do not fit 16 bits.
+    /// the integer sums with the `f32` reference is not proven: a tie of the rounding, a side other than 3, 5
+    /// or 7, or sums that do not fit 16 bits (`i16` when a weight is negative).
     #[must_use]
     pub fn new(kernel: &[f32], side: usize) -> Option<Self> {
-        if !(3..=7).contains(&side) || kernel.iter().any(|w| !w.is_finite() || *w < 0.0) {
+        if !(3..=7).contains(&side) || kernel.iter().any(|w| !w.is_finite()) {
             return None;
         }
         let (weights, unit, off) = Self::quantise(kernel)?;
-        let largest = weights.iter().map(|m| u32::from(*m)).sum::<u32>() * 255;
-        if largest > u32::from(u16::MAX) {
+        let (largest, smallest) = Self::range(&weights);
+        let signed = smallest > 0;
+        let limit = if signed {
+            i16::MAX as u32
+        } else {
+            u32::from(u16::MAX)
+        };
+        if largest.max(smallest) > limit {
             return None;
         }
         // Worst gap between the reference and `unit * S`: the weights' own rounding to the pattern, the
         // `taps + 1` roundings (each at most half an `f32` epsilon of the largest partial sum, doubled for the
         // products) of the `f32` sum, and this path's own arithmetic.
-        let spread: f64 = kernel.iter().map(|w| f64::from(*w)).sum::<f64>() * 255.0;
+        let spread: f64 = kernel.iter().map(|w| f64::from(w.abs())).sum::<f64>() * 255.0;
         let epsilon = f64::from(f32::EPSILON);
         let margin = off * 255.0
             + (kernel.len() + 1) as f64 * spread * epsilon
             + 1e-4
-            + unit * f64::from(largest) * 2.0 * epsilon;
+            + unit * f64::from(largest + smallest) * 2.0 * epsilon;
         let (multiplier, shift) = Self::scale(unit, largest)?;
         let plan = Self {
             side,
             separable: Self::split(&weights, side),
             weights,
+            signed,
             multiplier,
             shift,
         };
         plan.proves(unit, largest, margin).then_some(plan)
     }
 
-    /// The integer weights `m` with `weight ~ m * unit` (`unit` is the smallest weight), and the total distance
-    /// of the weights from that pattern; `None` when a weight is more than 255 units or all are zero.
-    fn quantise(kernel: &[f32]) -> Option<(Vec<u16>, f64, f64)> {
+    /// The integer weights `m` with `weight ~ m * unit` (`unit` is the smallest magnitude), and the total
+    /// distance of the weights from that pattern; `None` when a weight is more than 255 units or all are zero.
+    fn quantise(kernel: &[f32]) -> Option<(Vec<i16>, f64, f64)> {
         let unit = kernel
             .iter()
-            .copied()
+            .map(|w| w.abs())
             .filter(|w| *w > 0.0)
             .reduce(f32::min)?;
         let unit = f64::from(unit);
@@ -84,11 +99,23 @@ impl IntegerKernel {
             .zip(&multiples)
             .map(|(w, m)| (f64::from(*w) - m * unit).abs())
             .sum();
-        let fits = multiples.iter().all(|m| *m <= 255.0);
-        fits.then(|| (multiples.iter().map(|m| *m as u16).collect(), unit, off))
+        let fits = multiples.iter().all(|m| m.abs() <= 255.0);
+        fits.then(|| (multiples.iter().map(|m| *m as i16).collect(), unit, off))
     }
 
-    /// Whether, for every possible tap sum, the fixed-point byte is the rounded `unit * sum` and that value
+    /// The largest tap sum and the magnitude of the smallest one.
+    fn range(weights: &[i16]) -> (u32, u32) {
+        let total = |sign: i16| {
+            weights
+                .iter()
+                .map(|m| u32::from((m * sign).max(0).unsigned_abs()))
+                .sum::<u32>()
+                * 255
+        };
+        (total(1), total(-1))
+    }
+
+    /// Whether, for every possible non-negative tap sum, the fixed-point byte is the rounded `unit * sum` and that value
     /// stays farther than `margin` from a rounding tie (where the `f32` reference could go either way).
     fn proves(&self, unit: f64, largest: u32, margin: f64) -> bool {
         (0..=largest).all(|sum| {
@@ -115,24 +142,26 @@ impl IntegerKernel {
     }
 
     /// The `(down, across)` factors of an integer matrix of rank one.
-    fn split(weights: &[u16], side: usize) -> Option<(Vec<u16>, Vec<u16>)> {
+    fn split(weights: &[i16], side: usize) -> Option<(Vec<i16>, Vec<i16>)> {
         let first = weights
             .chunks_exact(side)
-            .find(|row| row.iter().any(|m| *m > 0))
-            .expect("the smallest positive weight is one unit");
-        let g = first.iter().fold(0, |g, m| gcd(g, u32::from(*m)));
-        let across: Vec<u16> = first.iter().map(|m| (u32::from(*m) / g) as u16).collect();
-        let pivot = (across.iter().position(|m| *m > 0)).expect("a row with a positive weight");
+            .find(|row| row.iter().any(|m| *m != 0))
+            .expect("the smallest weight is one unit");
+        let g = first
+            .iter()
+            .fold(0, |g, m| gcd(g, u32::from(m.unsigned_abs())));
+        let across: Vec<i16> = first.iter().map(|m| m / g as i16).collect();
+        let pivot = (across.iter().position(|m| *m != 0)).expect("a row with a weight");
         let down = weights
             .chunks_exact(side)
             .map(|row| {
                 let a = row[pivot] / across[pivot];
                 row.iter()
                     .zip(&across)
-                    .all(|(m, b)| *m == a * b)
+                    .all(|(m, b)| i32::from(*m) == i32::from(a) * i32::from(*b))
                     .then_some(a)
             })
-            .collect::<Option<Vec<u16>>>()?;
+            .collect::<Option<Vec<i16>>>()?;
         Some((down, across))
     }
 
@@ -142,10 +171,10 @@ impl IntegerKernel {
         self.side
     }
 
-    /// The integer weights `m`, row-major; the byte is `min(255, (sum(m * pixel) * multiplier + half) >> shift)`
-    /// with `half = 1 << (shift - 1)`, all in 32-bit unsigned arithmetic.
+    /// The integer weights `m`, row-major; with `S = max(0, sum(m * pixel))` the byte is
+    /// `min(255, (S * multiplier + half) >> shift)` and `half = 1 << (shift - 1)`, in 32-bit unsigned arithmetic.
     #[must_use]
-    pub fn weights(&self) -> &[u16] {
+    pub fn weights(&self) -> &[i16] {
         &self.weights
     }
 
@@ -161,10 +190,24 @@ impl IntegerKernel {
         self.shift
     }
 
-    /// The output byte of a tap sum.
+    /// The output byte of a non-negative tap sum.
     #[inline(always)]
     fn convert(&self, sum: u16) -> u32 {
         ((u32::from(sum) * self.multiplier + (1 << (self.shift - 1))) >> self.shift).min(255)
+    }
+
+    /// Writes the bytes of a row of tap sums. A unit of exactly one (integer weights) needs no multiply.
+    #[inline(always)]
+    fn emit<'a>(&self, sums: &[u16], dst: OutBuf<'a>) -> &'a mut [u8] {
+        let unit = self.multiplier == 1 << self.shift;
+        match (self.signed, unit) {
+            (true, true) => dst.zip_from(sums, sums, |s, _| (s as i16).clamp(0, 255) as u8),
+            (true, false) => dst.zip_from(sums, sums, |s, _| {
+                self.convert((s as i16).max(0) as u16) as u8
+            }),
+            (false, true) => dst.zip_from(sums, sums, |s, _| s.min(255) as u8),
+            (false, false) => dst.zip_from(sums, sums, |s, _| self.convert(s) as u8),
+        }
     }
 
     /// The row-major bytes of `raw` (`channels` interleaved, `row_len` bytes a row, a whole number of rows)
@@ -208,11 +251,11 @@ impl IntegerKernel {
         raw: &[u8],
         (row_len, channels, height): (usize, usize, usize),
         first: usize,
-        (down, across): (&[u16], &[u16]),
+        (down, across): (&[i16], &[i16]),
         band: OutBuf<'a>,
     ) -> &'a mut [u8] {
-        let across: [u16; N] = std::array::from_fn(|t| across[t]);
-        let down: [u16; N] = std::array::from_fn(|t| down[t]);
+        let across: [u16; N] = std::array::from_fn(|t| across[t] as u16);
+        let down: [u16; N] = std::array::from_fn(|t| down[t] as u16);
         let mut ring = vec![0u16; N * row_len];
         let (mut padded, mut acc) = (Vec::new(), vec![0u16; row_len]);
         let mut next = first.saturating_sub(N / 2);
@@ -247,7 +290,7 @@ impl IntegerKernel {
                 }
                 *a = sum;
             }
-            dst.zip_from(&acc, &acc, |sum, _| self.convert(sum) as u8)
+            self.emit(&acc, dst)
         })
     }
 
@@ -275,18 +318,40 @@ impl IntegerKernel {
                 ring[(next % N) * stride..][..stride].copy_from_slice(&padded);
                 next += 1;
             }
-            acc.fill(0);
+            // The shifted row under each tap that is not zero.
+            let mut taps = [(&ring[..0], 0u16); 49];
+            let mut used = 0;
             for (j, weight) in self.weights.iter().enumerate() {
                 if *weight == 0 {
                     continue;
                 }
                 let row = clamp_row(y, (j / N) as isize - (N / 2) as isize, height);
                 let line = &ring[(row % N) * stride + (j % N) * channels..][..row_len];
-                for (a, s) in acc.iter_mut().zip(line) {
-                    *a = a.wrapping_add(weight.wrapping_mul(u16::from(*s)));
-                }
+                taps[used] = (line, *weight as u16);
+                used += 1;
             }
-            dst.zip_from(&acc, &acc, |sum, _| self.convert(sum) as u8)
+            acc.fill(0);
+            let (groups, rest) = taps[..used].as_chunks::<GROUP>();
+            for group in groups {
+                add_taps(&mut acc, group);
+            }
+            for &tap in rest {
+                add_taps(&mut acc, &[tap]);
+            }
+            self.emit(&acc, dst)
         })
+    }
+}
+
+/// `acc[i] += sum(weight * line[i])` over the `K` taps, in one pass, wrapping.
+#[inline(always)]
+fn add_taps<const K: usize>(acc: &mut [u16], taps: &[(&[u8], u16); K]) {
+    let lines: [&[u8]; K] = std::array::from_fn(|t| &taps[t].0[..acc.len()]);
+    for (i, a) in acc.iter_mut().enumerate() {
+        let mut sum = *a;
+        for t in 0..K {
+            sum = sum.wrapping_add(taps[t].1.wrapping_mul(u16::from(lines[t][i])));
+        }
+        *a = sum;
     }
 }

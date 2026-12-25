@@ -1,6 +1,6 @@
 // Correlation of a packed grey or RGBA picture with a small kernel of integer weights, with the integer arithmetic of
-// the CPU `IntegerKernel`: sum = weights . pixels, byte = min(255, (sum * multiplier + (1 << (shift - 1))) >> shift),
-// and edge pixels repeat. One invocation writes one word (four grey pixels or one RGBA pixel).
+// the CPU `IntegerKernel`: sum = max(0, weights . pixels), byte = min(255, (sum * multiplier + (1 << (shift - 1))) >>
+// shift), negative weights being two's complement (the sum is modulo 2^32 and read as signed), and edge pixels repeat. One invocation writes one word (four grey pixels or one RGBA pixel).
 
 struct Params {
     width: u32,
@@ -57,7 +57,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     let half = 1u << (params.mode.z - 1u);
-    let v = min((sum * vec4<u32>(params.mode.y) + vec4<u32>(half)) >> vec4<u32>(params.mode.z), vec4<u32>(255u))
+    let positive = bitcast<vec4<u32>>(max(bitcast<vec4<i32>>(sum), vec4<i32>(0)));
+    let v = min((positive * vec4<u32>(params.mode.y) + vec4<u32>(half)) >> vec4<u32>(params.mode.z), vec4<u32>(255u))
         << vec4<u32>(0u, 8u, 16u, 24u);
     result[id.y * params.words + id.x] = v.x | v.y | v.z | v.w;
 }

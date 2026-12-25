@@ -13,8 +13,8 @@ pub(crate) const WGSL: &str = include_str!("../../shaders/filter/filter2d.wgsl")
 /// colour channels.
 ///
 /// The GPU sums integers, so the kernel must have an integer form that provably gives the bytes of the `f32`
-/// reference ([`IntegerKernel`]): non-negative weights that are small whole multiples of one scale (a box, a
-/// binomial Gaussian), 3, 5 or 7 taps on a side, and no rounding tie. [`Filter2d::new`] returns `None` for any
+/// reference ([`IntegerKernel`]): weights of either sign that are small whole multiples of one scale (a box, a
+/// binomial Gaussian, a sharpen or derivative kernel), 3, 5 or 7 taps on a side, and no rounding tie. [`Filter2d::new`] returns `None` for any
 /// other kernel, which the CPU function still handles.
 ///
 /// # Examples
@@ -60,7 +60,8 @@ impl Filter2d {
         ];
         params[..head.len()].copy_from_slice(&head);
         for (slot, weight) in params[8..].iter_mut().zip(self.kernel.weights()) {
-            *slot = u32::from(*weight);
+            // Two's complement: the shader sums modulo 2^32 and reads the sum as signed.
+            *slot = i32::from(*weight).cast_unsigned();
         }
         params
     }

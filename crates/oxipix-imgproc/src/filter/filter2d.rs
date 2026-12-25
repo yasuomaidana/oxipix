@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn the_integer_form_reports_its_pattern_and_conversion() {
         let kernel = IntegerKernel::new(&[1.0 / 9.0; 9], 3).expect("a box kernel");
-        assert_eq!((kernel.side(), kernel.weights()), (3, &[1u16; 9][..]));
+        assert_eq!((kernel.side(), kernel.weights()), (3, &[1i16; 9][..]));
         // The byte of the largest sum, 9 * 255, is 255 and of a sum of 9 is 1.
         let convert =
             |sum: u32| (sum * kernel.multiplier() + (1 << (kernel.shift() - 1))) >> kernel.shift();
@@ -187,10 +187,10 @@ mod tests {
     #[test]
     fn kernels_without_a_proof_take_the_general_path() {
         let image = noise(9, 9, 2);
-        // Negative weights, a half-way tie (0.5 of an odd sum) and an irrational pattern.
+        // A half-way tie (0.5 of an odd sum), one with a negative weight and an irrational pattern.
         same_bytes(
             &image,
-            &[0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0],
+            &[0.0, -0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
             3,
             false,
         );
@@ -232,6 +232,94 @@ mod tests {
                 "{kernel:?}"
             );
         }
+    }
+
+    const SHARPEN: [f32; 9] = [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0];
+    const LAPLACIAN: [f32; 9] = [-1.0, -1.0, -1.0, -1.0, 8.0, -1.0, -1.0, -1.0, -1.0];
+    /// Of rank one with negative weights, so the separable passes carry two's complement sums.
+    const SOBEL: [f32; 9] = [-1.0, 0.0, 1.0, -2.0, 0.0, 2.0, -1.0, 0.0, 1.0];
+
+    /// Random black and white pixels: sums reach both ends of their range.
+    fn extremes(w: u32, h: u32) -> GrayImage {
+        let grey = noise(w, h, 11);
+        GrayImage::from_fn(w, h, |x, y| {
+            Luma([if grey.get_pixel(x, y).0[0] < 128 {
+                0
+            } else {
+                255
+            }])
+        })
+    }
+
+    #[rstest]
+    #[case::sharpen(&SHARPEN, 1.0)]
+    #[case::laplacian(&LAPLACIAN, 1.0)]
+    #[case::sobel(&SOBEL, 1.0)]
+    #[case::sharpen_thirds(&SHARPEN, 1.0 / 3.0)]
+    #[case::sobel_quarters_of_three(&SOBEL, 3.0)]
+    #[case::all_negative(&[-1.0; 9], 1.0)]
+    fn signed_kernels_take_the_integer_path_with_the_same_bytes(
+        #[case] weights: &[f32],
+        #[case] scale: f32,
+    ) {
+        let kernel: Vec<f32> = weights.iter().map(|w| w * scale).collect();
+        for (w, h) in [(1, 1), (2, 3), (13, 9), (40, 70), (451, 33)] {
+            same_bytes(&noise(w, h, 3), &kernel, 3, true);
+            same_bytes(&colour(w, h, 1), &kernel, 3, true);
+            same_bytes(&extremes(w, h), &kernel, 3, true);
+        }
+    }
+
+    #[test]
+    fn signed_sums_saturate_at_black_and_white() {
+        let image = GrayImage::from_fn(5, 5, |x, y| Luma([if (x, y) == (2, 2) { 255 } else { 0 }]));
+        let got = filter2d(&image, &SHARPEN, 3);
+        // 5 * 255 at the dot and -255 beside it.
+        assert_eq!((got.get_pixel(2, 2).0, got.get_pixel(1, 2).0), ([255], [0]));
+    }
+
+    #[test]
+    fn large_signed_kernels_join_bands_and_refuse_sums_beyond_i16() {
+        same_bytes(&colour(500, 200, 6), &SHARPEN, 3, true);
+        let mut wide = [1.0f32; 49];
+        wide[24] = -1.0;
+        same_bytes(&colour(31, 29, 2), &wide, 7, true);
+        // 129 * 255 does not fit 16 signed bits, on either side of zero.
+        let mut heavy = [0.0f32; 9];
+        heavy[..3].copy_from_slice(&[-1.0, 64.0, 65.0]);
+        same_bytes(&noise(9, 9, 1), &heavy, 3, false);
+        same_bytes(&noise(9, 9, 1), &heavy.map(|w| -w), 3, false);
+    }
+
+    #[test]
+    fn random_signed_patterns_never_change_a_byte() {
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        let image = colour(29, 23, 9);
+        for round in 0..300 {
+            let side = [3, 5, 7][round % 3];
+            let scale = 1.0 / (1 + next() % 12) as f32;
+            let kernel: Vec<f32> = (0..side * side)
+                .map(|_| match next() % 3 {
+                    0 => ((next() % 7) as f32 - 3.0) * scale,
+                    _ => 0.0,
+                })
+                .collect();
+            assert_eq!(
+                filter2d(&image, &kernel, side).as_raw(),
+                general(&image, &kernel, side).as_raw(),
+                "{kernel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn integer_patterns_with_a_unit_of_one_keep_the_bytes() {
+        // A sum that needs no multiply, above 255 for bright pixels.
+        same_bytes(&noise(21, 17, 4), &[1.0; 9], 3, true);
     }
 
     #[test]
