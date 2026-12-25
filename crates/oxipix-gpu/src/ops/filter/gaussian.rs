@@ -6,7 +6,7 @@ use crate::op::sealed::{Kernel, KernelId, Step};
 use oxipix_imgproc::blur::{gaussian_blur_radius, gaussian_weights};
 
 /// WGSL source of the kernel.
-pub(crate) const WGSL: &str = include_str!("../shaders/filter/gaussian_blur.wgsl");
+pub(crate) const WGSL: &str = include_str!("../../shaders/filter/gaussian_blur.wgsl");
 
 /// Largest radius whose rows fit in the shared memory of a workgroup.
 const MAX_RADIUS: u32 = 32;

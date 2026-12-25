@@ -7,7 +7,7 @@ use crate::op::sealed::{Kernel, KernelId, Step};
 use oxipix_imgproc::gradient::{laplacian, normalize_abs, scale_abs};
 
 /// WGSL source of both passes.
-const WGSL: &str = include_str!("../shaders/filter/laplacian.wgsl");
+const WGSL: &str = include_str!("../../shaders/filter/laplacian.wgsl");
 
 /// The measuring pass of a normalized Laplacian and the writing pass of both kinds.
 pub(crate) struct Pipelines {
