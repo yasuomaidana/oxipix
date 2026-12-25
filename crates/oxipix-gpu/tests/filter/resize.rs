@@ -4,16 +4,7 @@
 use image::{GrayImage, Luma, Rgba, RgbaImage};
 use oxipix_gpu::{GpuChannels, GpuContext, GpuOp, Resize};
 use oxipix_imgproc::geometry::resize::{ResizeCompat, resize};
-use rstest::{fixture, rstest};
-
-#[fixture]
-fn context() -> Option<GpuContext> {
-    let ctx = pollster::block_on(GpuContext::new_async());
-    if ctx.is_err() {
-        eprintln!("skipped: no GPU adapter");
-    }
-    ctx.ok()
-}
+use rstest::rstest;
 
 fn grey(width: u32, height: u32) -> GrayImage {
     GrayImage::from_fn(width, height, |x, y| {
@@ -29,11 +20,12 @@ fn colour(width: u32, height: u32) -> RgbaImage {
 
 #[rstest]
 fn grey_pictures_equal_the_cpu(
-    context: Option<GpuContext>,
     #[values((97, 61), (64, 48), (13, 9), (1, 1), (40, 30), (451, 300))] from: (u32, u32),
     #[values((81, 51), (32, 24), (29, 17), (6, 3), (40, 30), (225, 150), (1, 7))] to: (u32, u32),
 ) {
-    let Some(ctx) = context else { return };
+    let Some(ctx) = GpuContext::global() else {
+        return;
+    };
     let picture = grey(from.0, from.1);
     let op = Resize {
         width: to.0,
@@ -49,8 +41,10 @@ fn grey_pictures_equal_the_cpu(
 }
 
 #[rstest]
-fn colour_pictures_and_chains_equal_the_cpu(context: Option<GpuContext>) {
-    let Some(ctx) = context else { return };
+fn colour_pictures_and_chains_equal_the_cpu() {
+    let Some(ctx) = GpuContext::global() else {
+        return;
+    };
     let picture = colour(67, 45);
     let out = ctx
         .chain()
