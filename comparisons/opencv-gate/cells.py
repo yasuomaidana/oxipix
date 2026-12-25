@@ -1,0 +1,91 @@
+"""Which cells the gate measures."""
+from fnmatch import fnmatchcase
+
+S, T, V, TUT, HD, UHD, SQ = "256x256", "451x300", "640x480", "868x600", "1920x1080", "3840x2160", "384x303"
+STD = [S, T, V, HD, UHD]
+SMALL = [T, HD]
+WIDE = [SQ, T, V, HD, UHD]
+
+
+def _morph():
+    cells = [("erode", r) for r in (1, 5, 7, 10, 15, 25)]
+    cells += [(o, r) for o in ("dilate", "open", "tophat") for r in (5, 15)]
+    cells += [(o, 2) for o in ("erode", "close", "blackhat", "gradient")]
+    return [f"morph_{o}_{r}" for o, r in cells]
+
+
+def _resize():
+    scales = [("kleidi", "1_2"), ("kleidi", "2_1"), ("kleidi", "3_4"), ("kleidi", "3_2"),
+              ("exact", "1_2"), ("exact", "5_6"), ("exact", "2_1")]
+    return [f"resize_{m}_{s}_c{c}" for m, s in scales for c in (1, 3)]
+
+
+# (sizes, kernels)
+TABLE = [
+    (STD, ["add_weighted_general", "add_weighted_37", "add_weighted_half"]),
+    (STD + ["600x400"], ["convert_scale"]),
+    (STD + ["560x420"], ["contours_external", "contours_tree", "approx_poly"]),
+    ([T, HD], ["contours_dense", "approx_poly_dense"]),
+    (STD + [TUT], ["gaussian14_gray", "gaussian10_rgb", "gaussian11r2_rgb", "canny", "hough_lines", "canny_hough",
+                   "equalize_hist", "ssim"]),
+    ([T, HD, UHD], ["warp_affine", "warp_perspective", "warp_blur"]),
+    ([T, V, HD, UHD], ["remap", "median3_rgb", "median5_rgb", "pyrdown_c1", "pyrdown_c3"] + _resize()),
+    (WIDE, ["hough_circles", "otsu"] + _morph()),
+    (STD, ["match_t40", "match_t128", "filter2d_box_rgb", "filter2d_box_gray", "filter2d_sharpen_rgb",
+           "bilateral_rgb", "bilateral_gray"]),
+    (STD + ["320x240"], ["in_range_hsv"]),
+    ([S, SQ, T, V, HD, UHD], ["distance_coins", "distance_blobs"]),
+    (SMALL, ["sobel_x", "pyrup_c3", "clahe", "unsharp", "laplaciansharpen", "fast", "undistort"]),
+]
+
+
+def _known(wanted):
+    """Stops on a pattern that matches no kernel."""
+    kernels = [k for _, ks in TABLE for k in ks]
+    unknown = [p for p in wanted if not any(fnmatchcase(k, p) for k in kernels)]
+    if unknown:
+        raise SystemExit(f"no kernel matches: {', '.join(unknown)}\nkernels: {' '.join(kernels)}")
+
+
+def _chosen(only):
+    """A test for kernel names from a comma list of names or shell patterns; an empty list takes all."""
+    wanted = [p.strip() for p in only.split(",") if p.strip()]
+    _known(wanted)
+    return lambda k: not wanted or any(fnmatchcase(k, p) for p in wanted)
+
+
+def pairs(only="", skip=()):
+    """(kernel, size) pairs to measure, without the `kernel size` strings of `skip`."""
+    chosen = _chosen(only)
+    every = ((k, s) for sizes, ks in TABLE for k in ks if chosen(k) for s in sizes)
+    return [(k, s) for k, s in every if f"{k} {s}" not in skip]
+
+
+def sizes():
+    return sorted({s for group, _ in TABLE for s in group})
+
+
+def rounds_for(kernel, size, base):
+    """More rounds for the noisy cells."""
+    if base < 9:
+        return base
+    if kernel == "ssim" or (kernel == "resize_kleidi_1_2_c1" and size == T):
+        return max(base, 21)
+    return max(base, 15) if kernel.startswith(("median", "remap")) else base
+
+
+def modes_for(kernel, size):
+    """`direct` (outside any pool) everywhere at two sizes, and at every size for the pool-sensitive kernels."""
+    modes = ["one", "all"]
+    if size in SMALL or kernel.startswith(("gaussian", "canny", "hough_lines", "warp", "remap", "median")):
+        modes.append("direct")
+    if kernel.startswith(("median", "remap")):
+        modes += ["spaced", "spacedall"]
+    return modes
+
+
+def opencv_mode(mode):
+    """The OpenCV run an oxipix mode is compared with."""
+    if mode == "one":
+        return "one"
+    return "spaced" if mode.startswith("spaced") else "all"
