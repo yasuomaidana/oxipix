@@ -1,9 +1,11 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod lines;
 mod simd;
 
+pub(crate) use lines::Lines;
 pub(crate) use simd::{
-    Lines, OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
+    OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
 };
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
