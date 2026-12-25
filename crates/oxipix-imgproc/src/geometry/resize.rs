@@ -33,8 +33,8 @@ use image::{ImageBuffer, Pixel};
 use simd::OutBuf;
 
 /// Output elements below which a resize runs on the calling thread. The kernels take tens of microseconds for a
-/// small picture, so the pool that spins (Apple) pays from 16 K elements and the rayon pool, whose threads
-/// have to be woken, from 128 K.
+/// small picture, so the pool that spins (Apple) pays from 16 K elements. A rayon pool has to wake its threads:
+/// that pays from 128 K elements on Apple targets and from 64 K elsewhere.
 #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
 const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
     feature = "apple-pool",
@@ -42,18 +42,30 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
     target_vendor = "apple"
 )) {
     1 << 14
-} else {
+} else if cfg!(target_vendor = "apple") {
     1 << 17
+} else {
+    1 << 16
 };
 
+/// Output elements below which a resize outside Apple targets is split in one band per thread: a short call does
+/// not amortise more, and with fewer bands than threads it stays far behind a pool whose threads are spinning.
+#[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
+const STRIPES_FROM: usize = 1 << 18;
+
 /// [`crate::bands::for_each_stripe`] for the resize kernels: stripes of about 32 KB, which the calling thread helps
-/// to run.
+/// to run. Outside Apple targets a small picture gets one band per thread instead.
 pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     #[cfg(feature = "parallel")]
     if oxipix_core::rows::caller_threads() > 1 {
+        #[cfg(not(target_vendor = "apple"))]
+        if out.len() < STRIPES_FROM {
+            let bands = oxipix_core::rows::caller_threads();
+            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, bands, &work);
+        }
         return crate::bands::for_each_stripe(PARALLEL_MIN_ELEMENTS, out, row_len, work);
     }
     // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
