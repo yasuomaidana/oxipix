@@ -1,0 +1,19 @@
+# Trimmed copy of rust-cv-guide `comparisons/opencv` (the `gate` part). Throwaway, lives on a bench/ branch only.
+[package]
+name = "cvg-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+oxipix-imgproc = { path = "../../crates/oxipix-imgproc", default-features = false, features = ["parallel"] }
+rayon = "1"
+cpu-time = "1"
+
+[features]
+default = ["apple-pool"]
+apple-pool = ["oxipix-imgproc/apple-pool"]
+
+# Same profile as the harness's plain `cargo run --release`.
+[workspace]

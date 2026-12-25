@@ -1,0 +1,71 @@
+# Throwaway: the performance gate of the unmerged stack against OpenCV 5.1.0. Lives on bench/stack-gate only.
+name: stack-gate
+permissions:
+  contents: read
+on:
+  push:
+    branches: [bench/median-gate]
+  workflow_dispatch:
+
+jobs:
+  opencv:
+    name: OpenCV 5.1.0 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/cache@v4
+        id: cv
+        with:
+          path: ~/cv
+          key: stack-gate-opencv-5.1.0-${{ matrix.os }}-v1
+      - name: Build from source
+        if: steps.cv.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch 5.1.0 https://github.com/opencv/opencv "$RUNNER_TEMP/opencv"
+          cmake -S "$RUNNER_TEMP/opencv" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/cv" -DBUILD_LIST=core,imgproc,features,geometry \
+            -DOPENCV_GENERATE_PKGCONFIG=ON -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/build" -j "$(nproc)" --target install > /dev/null
+
+  ab:
+    name: median and remap ${{ matrix.platform }}
+    needs: opencv
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-arm64, linux-arm64, linux-x86_64]
+    runs-on: ${{ matrix.platform == 'macos-arm64' && 'macos-latest' || matrix.platform == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: OpenCV from Homebrew
+        if: runner.os == 'macOS'
+        run: brew install opencv pkgconf
+      - name: Cached OpenCV
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/cv
+          key: stack-gate-opencv-5.1.0-${{ matrix.platform == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}-v1
+          fail-on-cache-miss: true
+      - name: Point at OpenCV
+        if: runner.os == 'Linux'
+        run: |
+          echo "PKG_CONFIG_PATH=$HOME/cv/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/cv/lib" >> "$GITHUB_ENV"
+      - name: Before and after
+        timeout-minutes: 80
+        env:
+          REFS: prefix=0826d7f s71=e375164
+        run: comparisons/stack-gate/ci.sh ab
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-${{ matrix.platform }}-attempt${{ github.run_attempt }}
+          path: comparisons/stack-gate/results
