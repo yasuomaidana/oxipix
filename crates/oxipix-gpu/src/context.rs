@@ -88,6 +88,9 @@ pub struct GpuContext {
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) template: std::sync::OnceLock<crate::ops::template::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
+    pub(crate) ssim: std::sync::OnceLock<wgpu::ComputePipeline>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -186,6 +189,8 @@ impl GpuContext {
             template: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             threshold: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            ssim: std::sync::OnceLock::new(),
         })
     }
 

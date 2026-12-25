@@ -43,6 +43,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   as fast from 640x480 up. Canny cuts a large picture in at most 32 bands, and its last pass and the votes of
   `hough::hough_lines` run on the same pool, so the pipeline never has two pools at work. Outputs are unchanged
   (OXI-178).
+- `quality::ssim` (OXI-171): one pass over the pictures that keeps eleven rows, threaded over bands of rows with
+  `parallel`. The pixels are centred on 128 and the window maths runs in `f32`, summed in `f64`. Values move by at
+  most about 1e-4 against 0.2.1, and are closer to the exact definition.
 
 ## [0.2.1] - 2026-12-15
 
