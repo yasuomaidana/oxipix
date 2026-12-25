@@ -60,3 +60,7 @@ pub const SUBTRACT_WGSL: &str = include_str!("shaders/morph/subtract.wgsl");
 
 /// WGSL compute shader for the HSV range test of RGBA pictures, equal to the CPU on every byte.
 pub const IN_RANGE_HSV_WGSL: &str = include_str!("shaders/color/in_range_hsv.wgsl");
+
+/// WGSL compute shader for the bilateral filter of packed grey or RGBA pictures, with the weight tables
+/// computed on the CPU.
+pub const BILATERAL_WGSL: &str = include_str!("shaders/filter/bilateral.wgsl");
