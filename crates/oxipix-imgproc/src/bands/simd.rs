@@ -99,6 +99,17 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
+    /// Zeroes the buffer, then lets `write` fill it as a plain slice (the zeroes stay where `write` leaves them).
+    pub(crate) fn fill_zeroed(self, write: impl FnOnce(&mut [u8])) -> &'a mut [u8] {
+        for slot in &mut *self.0 {
+            slot.write(0);
+        }
+        // SAFETY: the loop above initialised every byte.
+        let done = unsafe { self.assume_init() };
+        write(done);
+        done
+    }
+
     /// Writes `combine(first[i], second[i])` to every byte `i`. Both inputs are as long as the buffer.
     pub(crate) fn zip_from<T: Copy>(
         self,
@@ -200,6 +211,41 @@ pub(crate) fn fine_bands<T: Send>(
         return;
     }
     crate::rows::for_each_fine_band(out, row_len, work);
+}
+
+/// [`super::for_each_band`] for a picture that is already initialised: calls `work(first_row, band)` on bands of
+/// whole rows of `data`, so that a second pass over a picture goes to the same threads as the pass that made it.
+pub(crate) fn for_each_band_in_place<F>(threshold: usize, data: &mut [u8], row_len: usize, work: F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let len = data.len();
+    // SAFETY: `data` is exclusively borrowed for the call and valid for writes of `len` bytes.
+    let out = unsafe { OutBuf::from_raw_parts_mut(data.as_mut_ptr(), len) };
+    super::for_each_band(threshold, out, row_len, |first, band| {
+        // SAFETY: every byte of `band` was initialised before it was handed out, and `work` only overwrites them.
+        let rows = unsafe { band.assume_init() };
+        work(first, rows);
+        rows
+    });
+}
+
+/// [`for_each_band_in_place`] for rows of `row_cells` 32-bit cells: calls `work(first_row, band)` on bands of whole
+/// rows of `cells`.
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+pub(crate) fn for_each_cell_band<F>(threshold: usize, cells: &mut [u32], row_cells: usize, work: F)
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    let len = std::mem::size_of_val(cells);
+    // SAFETY: a `u32` slice is `len` initialised bytes, and the bytes are only viewed as `u32` again below.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(cells.as_mut_ptr().cast::<u8>(), len) };
+    for_each_band_in_place(threshold, bytes, row_cells * 4, |first, band| {
+        // SAFETY: every band starts at a whole number of rows of `u32` cells and has a whole number of cells.
+        let (head, band, tail) = unsafe { band.align_to_mut::<u32>() };
+        assert!(head.is_empty() && tail.is_empty());
+        work(first, band);
+    });
 }
 
 pub(super) fn run_rows<'a>(

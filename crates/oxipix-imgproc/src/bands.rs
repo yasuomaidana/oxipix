@@ -2,7 +2,22 @@
 
 mod simd;
 
-pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands};
+pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
+
+/// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
+/// `apple-pool` and `parallel` on the worker pool of [`for_each_band`], elsewhere on the rayon pool of
+/// [`crate::rows`].
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+pub(crate) use simd::for_each_cell_band;
+
+/// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells on the rayon pool.
+#[cfg(not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")))]
+pub(crate) fn for_each_cell_band<F>(threshold: usize, cells: &mut [u32], row_cells: usize, work: F)
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    crate::rows::for_each_band_from(threshold, cells, row_cells, work);
+}
 
 /// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
 /// cores) are used.
@@ -162,6 +177,51 @@ mod tests {
             .collect();
         assert_eq!(out, expected);
         calls.into_inner()
+    }
+
+    #[test]
+    fn in_place_bands_change_every_row_once() {
+        let mut data = vec![1u8; 300];
+        for_each_band_in_place(1 << 10, &mut data, 10, |first, rows| {
+            for (k, row) in rows.as_chunks_mut::<10>().0.iter_mut().enumerate() {
+                row.iter_mut().for_each(|v| *v += (first + k) as u8);
+            }
+        });
+        for (y, row) in data.chunks(10).enumerate() {
+            assert!(row.iter().all(|&v| v == 1 + y as u8));
+        }
+    }
+
+    #[test]
+    fn cell_bands_change_every_row_of_cells_once() {
+        let mut cells = vec![7u32; 90];
+        for_each_cell_band(1 << 6, &mut cells, 9, |first, rows| {
+            assert_eq!(rows.len() % 9, 0);
+            for (k, row) in rows.as_chunks_mut::<9>().0.iter_mut().enumerate() {
+                row.iter_mut().for_each(|v| *v += (first + k) as u32);
+            }
+        });
+        for (y, row) in cells.chunks(9).enumerate() {
+            assert!(row.iter().all(|&v| v == 7 + y as u32));
+        }
+    }
+
+    #[test]
+    fn fill_zeroed_hands_over_a_zeroed_slice_and_keeps_what_is_written() {
+        let out = filled(300, |buf| {
+            for_each_band(1 << 10, buf, 10, |first, band| {
+                band.fill_zeroed(|rows| {
+                    assert!(rows.iter().all(|&v| v == 0));
+                    for (k, row) in rows.as_chunks_mut::<10>().0.iter_mut().enumerate() {
+                        row[3] = (first + k) as u8 + 1;
+                    }
+                })
+            })
+        });
+        for (y, row) in out.chunks(10).enumerate() {
+            assert_eq!(row[3], y as u8 + 1);
+            assert_eq!(row.iter().filter(|&&v| v != 0).count(), 1);
+        }
     }
 
     #[test]
