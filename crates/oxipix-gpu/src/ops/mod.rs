@@ -3,21 +3,21 @@
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub(crate) mod add_weighted;
 #[cfg(feature = "imgproc")]
-pub(crate) mod canny;
-#[cfg(feature = "imgproc")]
 pub(crate) mod convert_scale;
+#[cfg(feature = "imgproc")]
+mod detect;
 #[cfg(feature = "imgproc")]
 pub(crate) mod equalize;
 #[cfg(feature = "imgproc")]
 pub(crate) mod gaussian;
-#[cfg(feature = "imgproc")]
-pub(crate) mod hough;
 #[cfg(feature = "imgproc")]
 pub(crate) mod laplacian;
 #[cfg(feature = "imgproc")]
 pub(crate) mod morph;
 #[cfg(feature = "imgproc")]
 use crate::op::sealed::{KernelId, Step};
+#[cfg(feature = "imgproc")]
+pub(crate) use detect::{canny, circles, hough};
 
 #[cfg(feature = "imgproc")]
 /// The pass of a warp: the sizes, then the matrix, padded to whole 16-byte words.

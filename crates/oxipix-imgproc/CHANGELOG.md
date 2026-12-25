@@ -24,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   non-maximum suppression and hysteresis run on the worker threads. The edge maps are unchanged (OXI-169).
 - `hough::hough_lines` is faster on one thread (the votes are counted one angle at a time), and with `parallel` the
   angles are split over the worker threads. The lines and their order are unchanged (OXI-164).
+- `hough::hough_circles` finds each centre's radius from the edge pixels in the square around it (a row index of the
+  edge list) instead of from all of them, and with `parallel` the votes are counted on the worker threads, band by
+  band. The circles and their order are unchanged (OXI-179).
 - `gradient::laplacian` sums three rows in one pass instead of building intermediate planes, `gradient::normalize_abs`
   divides in vectorisable `f32`, and both run on row bands with `parallel`. Every output value is unchanged (OXI-174).
 - `morph::{erode, dilate}` (and so opening, closing, the hats and the gradient) are faster and, with `parallel`,

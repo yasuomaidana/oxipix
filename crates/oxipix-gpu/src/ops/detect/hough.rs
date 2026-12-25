@@ -20,8 +20,8 @@ pub(crate) struct Pipelines {
 
 impl Pipelines {
     fn new(device: &wgpu::Device) -> Self {
-        let vote = include_str!("../shaders/detect/hough_vote.wgsl");
-        let peaks = include_str!("../shaders/detect/hough_peaks.wgsl");
+        let vote = include_str!("../../shaders/detect/hough_vote.wgsl");
+        let peaks = include_str!("../../shaders/detect/hough_peaks.wgsl");
         Self {
             vote: compile(device, "oxipix hough vote", vote),
             peaks: compile(device, "oxipix hough peaks", peaks),
