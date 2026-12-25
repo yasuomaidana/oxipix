@@ -7,21 +7,21 @@ pub(crate) mod convert_scale;
 #[cfg(feature = "imgproc")]
 mod detect;
 #[cfg(feature = "imgproc")]
+pub(crate) mod distance;
+#[cfg(feature = "imgproc")]
 pub(crate) mod equalize;
 #[cfg(feature = "imgproc")]
-pub(crate) mod gaussian;
+mod filter;
 #[cfg(feature = "imgproc")]
 mod in_range_hsv;
-#[cfg(feature = "imgproc")]
-pub(crate) mod laplacian;
-#[cfg(feature = "imgproc")]
-pub(crate) mod morph;
 #[cfg(feature = "imgproc")]
 pub(crate) mod threshold;
 #[cfg(feature = "imgproc")]
 use crate::op::sealed::{KernelId, Step};
 #[cfg(feature = "imgproc")]
 pub(crate) use detect::{canny, circles, hough, ssim, template};
+#[cfg(feature = "imgproc")]
+pub(crate) use filter::{gaussian, laplacian, morph};
 
 #[cfg(feature = "imgproc")]
 /// The pass of a warp: the sizes, then the matrix, padded to whole 16-byte words.
