@@ -1,6 +1,7 @@
-//! The Suzuki-Abe raster scan and border following over a zero-framed label image.
+//! The Suzuki-Abe raster scans and border following over a zero-framed label image: [`Found`] numbers every border
+//! for the hierarchy, [`outermost`] follows only the outermost ones and needs no numbers.
 
-use super::{Contour, Retrieval};
+use super::Contour;
 use image::GrayImage;
 
 /// Neighbour directions `(dx, dy)`, clockwise on screen (y grows downwards): E, SE, S, SW, W, NW, N, NE.
@@ -43,6 +44,7 @@ macro_rules! label {
         }
     };
 }
+label!(i8);
 label!(i16);
 label!(i32);
 
@@ -98,6 +100,9 @@ impl<L: Label> Labels<L> {
     /// Follows the border that starts at pixel `start` (picture position `xy`), marks its pixels with `nbd` and
     /// appends their positions to `path`. `from` is the direction of the background pixel the border was found
     /// next to. The position is stepped along with the index, so no division is needed per border pixel.
+    ///
+    /// Kept out of line: inlined, it slows down the row scan of pictures with few borders by up to a tenth.
+    #[inline(never)]
     fn follow(
         &mut self,
         (start, mut xy): (usize, (i32, i32)),
@@ -159,19 +164,17 @@ impl<L: Label> Labels<L> {
 
 /// The borders met so far.
 pub(super) struct Found {
-    retrieval: Retrieval,
-    /// `(is_hole, parent)` per border id. Border 1 is the picture frame, a hole with no parent; border ids from
+    /// `2 * parent + is_hole` per border id. Border 1 is the picture frame, a hole with no parent; border ids from
     /// 2 are the contours in order.
-    borders: Vec<(bool, usize)>,
+    borders: Vec<u32>,
     pub(super) contours: Vec<Contour>,
     path: Vec<(i32, i32)>,
 }
 
 impl Found {
-    pub(super) fn new(retrieval: Retrieval) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            retrieval,
-            borders: vec![(false, 0), (true, 0)],
+            borders: vec![0, 1],
             contours: Vec::new(),
             path: Vec::new(),
         }
@@ -182,7 +185,7 @@ impl Found {
         self.borders.len() + stride <= L::MAX_ID
     }
 
-    /// Follows the new border starting `at`, records its parent from `lnbd`, and keeps it if `retrieval` asks.
+    /// Follows the new border starting `at`, records its parent from `lnbd`.
     fn trace<L: Label>(
         &mut self,
         labels: &mut Labels<L>,
@@ -190,25 +193,23 @@ impl Found {
         at: (usize, (i32, i32)),
         is_hole: bool,
     ) {
-        let (lnbd_hole, lnbd_parent) = self.borders[lnbd];
+        let of_lnbd = self.borders[lnbd];
+        let (lnbd_hole, lnbd_parent) = (of_lnbd & 1 == 1, (of_lnbd >> 1) as usize);
         let parent = if lnbd_hole == is_hole {
             lnbd_parent
         } else {
             lnbd
         };
-        self.borders.push((is_hole, parent));
+        self.borders.push((parent as u32) << 1 | u32::from(is_hole));
         self.path.clear();
         let nbd = self.borders.len() as i32 - 1;
         let from = if is_hole { 0 } else { 4 };
         labels.follow(at, from, nbd, &mut self.path);
-        let tree = self.retrieval == Retrieval::Tree;
-        if tree || (!is_hole && parent == 1) {
-            self.contours.push(Contour {
-                points: self.path.clone(),
-                is_hole,
-                parent: (tree && parent > 1).then(|| parent - 2),
-            });
-        }
+        self.contours.push(Contour {
+            points: self.path.clone(),
+            is_hole,
+            parent: (parent > 1).then(|| parent - 2),
+        });
     }
 
     /// Scans row `y` (1-based in the framed image), tracing every border that starts on it.
@@ -253,5 +254,87 @@ fn border_start<L: Label>(around: &[L]) -> Option<bool> {
         Some(true)
     } else {
         None
+    }
+}
+
+/// The outermost outer borders of `image`, in raster order.
+///
+/// Holes and everything inside them are never followed. The pixels of a followed border are labelled `2`, or `-2`
+/// where the pixel to the east is outside the shape, so the last label passed on a row tells the inside of a shape
+/// (positive) from the outside (negative, or none yet): this is the second algorithm of Suzuki and Abe.
+pub(super) fn outermost(image: &GrayImage) -> Vec<Contour> {
+    let mut labels = Labels::<i8>::new(image);
+    let (stride, w) = (labels.stride, image.width() as usize);
+    let (mut contours, mut path) = (Vec::new(), Vec::new());
+    for y in 1..image.height() as usize + 1 {
+        let row = y * stride;
+        let (mut x, mut inside) = (1, false);
+        while let Some(skipped) = next_change(&labels.f[row + x..=row + w], inside) {
+            x += skipped;
+            let i = row + x;
+            // Outside, unvisited foreground follows background: a pixel labelled `-2` has background to its east.
+            if labels.f[i] == i8::ONE {
+                path.clear();
+                labels.follow((i, (x as i32 - 1, y as i32 - 1)), 4, 2, &mut path);
+                contours.push(Contour {
+                    points: path.clone(),
+                    is_hole: false,
+                    parent: None,
+                });
+            }
+            inside = labels.f[i] > 0;
+            x += 1;
+        }
+    }
+    contours
+}
+
+/// Position of the first label of `s` that can change the side of the border the scan is on: a negative one when
+/// `inside`, else a positive one. The labels are `0`, `1`, `2` and `-2`; eight are tested at a time.
+#[inline]
+fn next_change(s: &[i8], inside: bool) -> Option<usize> {
+    const BIT_1: u64 = 0x0202_0202_0202_0202;
+    let (blocks, rest) = s.as_chunks::<8>();
+    for (k, block) in blocks.iter().enumerate() {
+        let word = u64::from_le_bytes(block.map(i8::cast_unsigned));
+        // Bit 1 of every byte: whether the label is negative, and whether it is `1` or has bit 1 set (`2`, `-2`).
+        let negative = (word >> 6) & BIT_1;
+        let hits = if inside {
+            negative
+        } else {
+            (word | (word << 1)) & BIT_1 & !negative
+        };
+        if hits != 0 {
+            return Some(k * 8 + hits.trailing_zeros() as usize / 8);
+        }
+    }
+    let at = rest
+        .iter()
+        .position(|&v| if inside { v < 0 } else { v > 0 })?;
+    Some(blocks.len() * 8 + at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_change;
+    use rstest::rstest;
+
+    /// Every label at every position of a row longer than two blocks, after each label that does not count.
+    #[rstest]
+    #[case::inside(true, &[0, 1, 2], &[-2])]
+    #[case::outside(false, &[0, -2], &[1, 2])]
+    fn the_first_label_of_the_other_side_is_found(
+        #[case] inside: bool,
+        #[case] skipped: &[i8],
+        #[case] wanted: &[i8],
+    ) {
+        for &before in skipped {
+            assert_eq!(next_change(&[before; 19], inside), None);
+            for (at, &label) in (0..19).flat_map(|at| wanted.iter().map(move |l| (at, l))) {
+                let mut row = [before; 19];
+                row[at] = label;
+                assert_eq!(next_change(&row, inside), Some(at), "{label} at {at}");
+            }
+        }
     }
 }

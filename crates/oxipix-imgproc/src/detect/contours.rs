@@ -11,7 +11,7 @@ mod trace;
 
 use image::GrayImage;
 pub use polygon::approx_poly_dp;
-use trace::{Found, Label, Labels};
+use trace::{Found, Label, Labels, outermost};
 
 /// Which borders [`find_contours`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +55,10 @@ pub struct Contour {
 /// ```
 #[must_use]
 pub fn find_contours(image: &GrayImage, retrieval: Retrieval) -> Vec<Contour> {
-    let mut found = Found::new(retrieval);
+    if retrieval == Retrieval::External {
+        return outermost(image);
+    }
+    let mut found = Found::new();
     let rows = 1..image.height() as usize + 1;
     // 16-bit labels halve the label image; a picture with too many borders for them carries on in 32 bits.
     let mut narrow = Labels::<i16>::new(image);
@@ -231,6 +234,28 @@ mod tests {
             a.sort();
             b.sort();
             assert_eq!(a, b, "seed {seed}");
+        }
+    }
+
+    /// `External` skips holes instead of numbering them; it must return exactly the parentless borders of `Tree`.
+    #[test]
+    fn external_is_the_top_level_of_the_tree() {
+        for seed in 0..60 {
+            let (w, h) = (1 + seed * 7 % 61, 1 + seed * 5 % 43);
+            let samples = noise(w, h, seed);
+            for threshold in [40, 90, 128, 170, 215] {
+                let bin = GrayImage::from_fn(w, h, |x, y| {
+                    Luma([u8::from(samples.get_pixel(x, y).0[0] < threshold)])
+                });
+                let mut top = find_contours(&bin, Retrieval::Tree);
+                top.retain(|c| c.parent.is_none());
+                assert!(top.iter().all(|c| !c.is_hole));
+                assert_eq!(
+                    find_contours(&bin, Retrieval::External),
+                    top,
+                    "seed {seed} threshold {threshold}"
+                );
+            }
         }
     }
 

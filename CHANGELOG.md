@@ -42,6 +42,8 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::contours`: `find_contours` and `approx_poly_dp` are faster, with the same borders, point order and
   hierarchy. The label image is 16-bit (32-bit once a picture has more than about 32000 borders), border following
   reads without bounds checks and Douglas-Peucker works on integer distances (OXI-166).
+- `imgproc::contours::find_contours` with `Retrieval::External` follows only the outermost borders instead of following
+  every hole and nested shape and dropping them: about 25 times faster on dense noise, with the same output (OXI-166).
 
 ## [0.2.1] - 2026-12-15
 
