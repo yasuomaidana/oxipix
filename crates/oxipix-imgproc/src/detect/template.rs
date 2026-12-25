@@ -86,36 +86,115 @@ fn correlate(image: &GrayImage, template: &GrayImage, shift: f32) -> (Vec<f32>, 
     (product, width)
 }
 
-/// Summed-area tables of the pixel values and of their squares, `(width + 1) x (height + 1)` each.
-fn integrals(image: &GrayImage) -> (Vec<u64>, Vec<u64>) {
-    let (w, h) = (image.width() as usize, image.height() as usize);
-    let stride = w + 1;
-    let (mut sum, mut square) = (vec![0u64; stride * (h + 1)], vec![0u64; stride * (h + 1)]);
-    for (y, row) in image.as_raw().chunks_exact(w).enumerate() {
-        let (mut run, mut run_sq) = (0u64, 0u64);
-        for (x, p) in row.iter().enumerate() {
-            let v = u64::from(*p);
-            (run, run_sq) = (run + v, run_sq + v * v);
-            sum[(y + 1) * stride + x + 1] = sum[y * stride + x + 1] + run;
-            square[(y + 1) * stride + x + 1] = square[y * stride + x + 1] + run_sq;
-        }
-    }
-    (sum, square)
-}
+/// Output elements from which the score rows run on the pool: each takes a few nanoseconds, so a band of this
+/// size lasts well over the cost of waking a worker.
+const PARALLEL_FROM: usize = 1 << 15;
 
-/// Sum over the `w x h` window with top-left corner `(x, y)` of a table with row length `stride`.
-fn window_sum(table: &[u64], stride: usize, at: (usize, usize), size: (usize, usize)) -> f64 {
-    let (x, y) = at;
-    let (w, h) = size;
-    let total = table[(y + h) * stride + x + w] + table[y * stride + x]
-        - table[y * stride + x + w]
-        - table[(y + h) * stride + x];
-    total as f64
+/// Sums of the pixel values and of their squares over the template.
+fn template_sums(template: &GrayImage) -> (f64, f64) {
+    let (sum, square) = template.as_raw().iter().fold((0u64, 0u64), |(s, q), p| {
+        let v = u64::from(*p);
+        (s + v, q + v * v)
+    });
+    (sum as f64, square as f64)
 }
 
 fn mean(image: &GrayImage) -> f32 {
     let total: u64 = image.as_raw().iter().map(|p| u64::from(*p)).sum();
     (total as f64 / image.as_raw().len() as f64) as f32
+}
+
+/// What the score of a window needs besides its correlation.
+#[derive(Clone, Copy)]
+struct Terms {
+    /// The shift both pictures were given before the transforms.
+    shift: f64,
+    /// `shift * sum T - n * shift^2`, the part of `sum I T` that does not depend on the window.
+    offset: f64,
+    template_energy: f64,
+}
+
+/// Window sums of the pixel values and their squares for every position of one row of scores.
+struct Windows {
+    /// Sum over the template's rows of each column, and of its squares, for the current row of scores.
+    columns: (Vec<u32>, Vec<u64>),
+    /// The sums over the window at each position.
+    windows: (Vec<u64>, Vec<u64>),
+}
+
+impl Windows {
+    fn new(width: usize, positions: usize) -> Self {
+        Self {
+            columns: (vec![0; width], vec![0; width]),
+            windows: (vec![0; positions], vec![0; positions]),
+        }
+    }
+
+    /// Starts the column sums at rows `first..first + rows` of `pixels` (rows of `width`).
+    fn start(&mut self, pixels: &[u8], width: usize, first: usize, rows: usize) {
+        self.columns.0.fill(0);
+        self.columns.1.fill(0);
+        for row in pixels.chunks_exact(width).skip(first).take(rows) {
+            for ((s, q), p) in self.columns.0.iter_mut().zip(&mut self.columns.1).zip(row) {
+                let v = u32::from(*p);
+                *s += v;
+                *q += u64::from(v * v);
+            }
+        }
+    }
+
+    /// Moves the column sums down one row: `leaving` is the row they drop, `entering` the one they add.
+    fn slide(&mut self, leaving: &[u8], entering: &[u8]) {
+        let columns = self.columns.0.iter_mut().zip(&mut self.columns.1);
+        for (((s, q), out), inn) in columns.zip(leaving).zip(entering) {
+            let (out, inn) = (u32::from(*out), u32::from(*inn));
+            *s = s.wrapping_add(inn).wrapping_sub(out);
+            *q = q
+                .wrapping_add(u64::from(inn * inn))
+                .wrapping_sub(u64::from(out * out));
+        }
+    }
+
+    /// The window sums at every position along the row, from the column sums and the template's width.
+    fn across(&mut self, template_width: usize) {
+        let ((s, q), (ws, wq)) = (&self.columns, &mut self.windows);
+        let mut run = s[..template_width]
+            .iter()
+            .map(|v| u64::from(*v))
+            .sum::<u64>();
+        ws[0] = run;
+        for (x, (inn, out)) in s[template_width..].iter().zip(s.iter()).enumerate() {
+            run = run
+                .wrapping_add(u64::from(*inn))
+                .wrapping_sub(u64::from(*out));
+            ws[x + 1] = run;
+        }
+        let mut run = q[..template_width].iter().sum::<u64>();
+        wq[0] = run;
+        for (x, (inn, out)) in q[template_width..].iter().zip(q.iter()).enumerate() {
+            run = run.wrapping_add(*inn).wrapping_sub(*out);
+            wq[x + 1] = run;
+        }
+    }
+}
+
+/// One row of scores from the correlations `corr` and the window sums, with `score` mapping the window's
+/// `(raw correlation, energy)` to the result.
+#[inline(always)]
+fn finish_row(
+    out: &mut [f32],
+    corr: &[f32],
+    windows: &(Vec<u64>, Vec<u64>),
+    terms: Terms,
+    score: impl Fn(f64, f64) -> f32,
+) {
+    let (ws, wq) = windows;
+    let rows = out.iter_mut().zip(corr).zip(ws).zip(wq);
+    for (((o, c), s), q) in rows {
+        // sum I T from the shifted correlation: (I' + m)(T' + m) expanded.
+        let raw = f64::from(*c) + terms.shift * (*s as f64) + terms.offset;
+        *o = score(raw, *q as f64);
+    }
 }
 
 /// Scores of `template` against every window of `image`, or `None` when the template is empty or larger
@@ -128,45 +207,72 @@ pub fn match_template(image: &GrayImage, template: &GrayImage, method: Method) -
     }
     let shift = mean(image);
     let (corr, corr_width) = correlate(image, template, shift);
-    let (sum, square) = integrals(image);
-    let (t_sum, t_square) = {
-        let (s, q) = integrals(template);
-        let end = s.len() - 1;
-        (s[end] as f64, q[end] as f64)
+    let (t_sum, t_square) = template_sums(template);
+    let n = f64::from(tw) * f64::from(th);
+    let m = f64::from(shift);
+    let terms = Terms {
+        shift: m,
+        offset: m * t_sum - n * m * m,
+        template_energy: t_square,
     };
-    let (n, m) = ((tw * th) as f64, f64::from(shift));
-    let stride = w as usize + 1;
-    let size = (tw as usize, th as usize);
-    let scores = (0..=(h - th) as usize).flat_map(|y| (0..=(w - tw) as usize).map(move |x| (x, y)));
-    let data = scores
-        .map(|(x, y)| {
-            let (win, win_sq) = (
-                window_sum(&sum, stride, (x, y), size),
-                window_sum(&square, stride, (x, y), size),
-            );
-            // sum I T from the shifted correlation: (I' + m)(T' + m) expanded.
-            let raw = f64::from(corr[y * corr_width + x])
-                + m * (win - n * m)
-                + m * (t_sum - n * m)
-                + n * m * m;
-            score(method, raw, win_sq, t_square)
-        })
-        .collect();
-    ImageBuffer::from_raw(w - tw + 1, h - th + 1, data)
+    let (w, tw, th) = (w as usize, tw as usize, th as usize);
+    let (positions, rows) = (w - tw + 1, h as usize - th + 1);
+    let mut data = vec![0.0f32; positions * rows];
+    crate::rows::for_each_band_from(PARALLEL_FROM, &mut data, positions, |first, band| {
+        let mut windows = Windows::new(w, positions);
+        windows.start(image.as_raw(), w, first, th);
+        for (i, out) in band.chunks_exact_mut(positions).enumerate() {
+            let y = first + i;
+            if i > 0 {
+                let (old, new) = (
+                    &image.as_raw()[(y - 1) * w..y * w],
+                    &image.as_raw()[(y + th - 1) * w..(y + th) * w],
+                );
+                windows.slide(old, new);
+            }
+            windows.across(tw);
+            let corr = &corr[y * corr_width..y * corr_width + positions];
+            score_row(method, out, corr, &windows.windows, terms);
+        }
+    });
+    ImageBuffer::from_raw(positions as u32, rows as u32, data)
 }
 
-/// The score of one window from its correlation `raw`, window energy and template energy.
-fn score(method: Method, raw: f64, window_energy: f64, template_energy: f64) -> f32 {
-    let norm = (window_energy * template_energy).sqrt();
-    // An all-zero window or template correlates to exactly 0; the transform leaves rounding noise there.
-    let raw = if norm > 0.0 { raw } else { 0.0 };
-    let normalise = |v: f64| if norm > 0.0 { v / norm } else { v };
-    let sse = (window_energy - 2.0 * raw + template_energy).max(0.0);
+/// `value / norm`, or `value` itself when the norm is zero.
+fn over(value: f64, norm: f64) -> f64 {
+    if norm > 0.0 { value / norm } else { value }
+}
+
+/// Squared error from the correlation and the energies. An all-zero window or template correlates to exactly 0;
+/// the transform leaves rounding noise there.
+fn squared_error(raw: f64, energy: f64, t: f64) -> f64 {
+    let raw = if energy * t > 0.0 { raw } else { 0.0 };
+    (energy - 2.0 * raw + t).max(0.0)
+}
+
+/// One row of scores for `method`.
+fn score_row(
+    method: Method,
+    out: &mut [f32],
+    corr: &[f32],
+    windows: &(Vec<u64>, Vec<u64>),
+    terms: Terms,
+) {
+    let t = terms.template_energy;
     match method {
-        Method::Sse => sse as f32,
-        Method::SseNormalized => normalise(sse) as f32,
-        Method::Ccorr => raw as f32,
-        Method::CcorrNormalized => normalise(raw) as f32,
+        Method::Sse => finish_row(out, corr, windows, terms, |raw, e| {
+            squared_error(raw, e, t) as f32
+        }),
+        Method::SseNormalized => finish_row(out, corr, windows, terms, |raw, e| {
+            over(squared_error(raw, e, t), (e * t).sqrt()) as f32
+        }),
+        Method::Ccorr => finish_row(out, corr, windows, terms, |raw, e| {
+            (if e * t > 0.0 { raw } else { 0.0 }) as f32
+        }),
+        Method::CcorrNormalized => finish_row(out, corr, windows, terms, |raw, e| {
+            let norm = (e * t).sqrt();
+            (if norm > 0.0 { raw / norm } else { 0.0 }) as f32
+        }),
     }
 }
 
