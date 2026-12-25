@@ -330,7 +330,7 @@ mod tests {
         );
     }
 
-    /// A thread of a pool splits the bands itself; the test above calls from outside one.
+    /// The bands are shared the same way from a thread of a pool; the tests above call from outside one.
     #[cfg(feature = "parallel")]
     #[test]
     fn fine_bands_visit_every_row_once_from_a_pool_thread() {
@@ -341,6 +341,7 @@ mod tests {
         pool.install(|| {
             assert!(on_pool_thread());
             fine_bands_visit_every_row_once(0, 37);
+            shared_bands_visit_every_row_once(0, 37);
         });
     }
 
@@ -374,19 +375,6 @@ mod tests {
     #[case(0, 0)]
     fn shared_bands_visit_every_row_once(#[case] min: usize, #[case] rows: usize) {
         shared_band_starts(min, rows);
-    }
-
-    #[cfg(feature = "parallel")]
-    #[test]
-    fn shared_bands_visit_every_row_once_from_a_pool_thread() {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(3)
-            .build()
-            .expect("a pool of three threads");
-        pool.install(|| {
-            assert!(on_pool_thread());
-            shared_bands_visit_every_row_once(0, 37);
-        });
     }
 
     /// Eight bands per thread, so that the threads that are late or slow leave little to the others.
