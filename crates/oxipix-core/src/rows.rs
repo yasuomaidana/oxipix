@@ -426,6 +426,7 @@ mod tests {
     #[test]
     fn a_test_thread_is_on_no_pool() {
         assert!(!on_pool_thread());
+        assert!(!on_single_thread_pool());
     }
 
     #[test]
