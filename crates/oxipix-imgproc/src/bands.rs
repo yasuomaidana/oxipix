@@ -38,7 +38,8 @@ fn effective(threshold: usize) -> usize {
 /// Whether [`for_each_band`] with this `threshold` runs `len` output elements on more than one band.
 pub(crate) fn splits(threshold: usize, len: usize) -> bool {
     let large = len >= effective(threshold);
-    cfg!(feature = "parallel") && large && pool_threads() > 1
+    let threads = pool_threads();
+    cfg!(feature = "parallel") && large && threads > 1
 }
 
 /// Calls `work(first_row, band)` on bands of whole rows of `out`.
