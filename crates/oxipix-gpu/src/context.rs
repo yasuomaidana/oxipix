@@ -9,9 +9,9 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, BILATERAL_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL,
-    DISTANCE_COLUMNS_WGSL, DISTANCE_ROWS_WGSL, IN_RANGE_HSV_WGSL, PERSPECTIVE_WARP_WGSL,
-    RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
-    WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
+    DISTANCE_COLUMNS_WGSL, DISTANCE_ROWS_WGSL, IN_RANGE_HSV_WGSL, MEDIAN_3X3_WGSL, MEDIAN_5X5_WGSL,
+    PERSPECTIVE_WARP_WGSL, RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL,
+    UNDISTORT_WGSL, WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -71,6 +71,7 @@ pub struct GpuContext {
     /// The column and row passes of the distance transform.
     distance: [wgpu::ComputePipeline; 2],
     bilateral: wgpu::ComputePipeline,
+    median: [wgpu::ComputePipeline; 2],
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -165,6 +166,10 @@ impl GpuContext {
             pipeline("oxipix distance rows", DISTANCE_ROWS_WGSL),
         ];
         let bilateral = pipeline("oxipix bilateral", BILATERAL_WGSL);
+        let median = [
+            pipeline("oxipix median 3x3", MEDIAN_3X3_WGSL),
+            pipeline("oxipix median 5x5", MEDIAN_5X5_WGSL),
+        ];
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -187,6 +192,7 @@ impl GpuContext {
             in_range_hsv,
             distance,
             bilateral,
+            median,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -343,6 +349,8 @@ impl GpuContext {
             }
             KernelId::Convolve3x3 => &self.convolve,
             KernelId::Bilateral => &self.bilateral,
+            KernelId::Median3x3 => &self.median[0],
+            KernelId::Median5x5 => &self.median[1],
             KernelId::WarpPerspective
             | KernelId::WarpAffine
             | KernelId::WarpHomography
