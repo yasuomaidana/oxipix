@@ -1,8 +1,10 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod lines;
 mod simd;
 
-pub(crate) use simd::{Lines, OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
+pub(crate) use lines::Lines;
+pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
 /// `apple-pool` and `parallel` on the worker pool of [`for_each_band`], elsewhere on the rayon pool of
