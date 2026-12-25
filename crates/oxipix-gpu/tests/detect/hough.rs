@@ -1,6 +1,5 @@
 //! The resident line transform against `oxipix_imgproc::hough::hough_lines`: the same lines, bit for bit, in the
 //! same order. Skipped when there is no GPU adapter.
-#![cfg(feature = "imgproc")]
 
 use image::{GrayImage, Luma};
 use oxipix_gpu::{Canny, GaussianBlur, GpuChannels, GpuContext, GpuError, hough_lines};

@@ -46,6 +46,10 @@ pub use op::{Convolve3x3, GpuOp, WarpPerspective};
 pub use ops::add_weighted::AddWeighted;
 #[cfg(feature = "imgproc")]
 pub use ops::canny::Canny;
+#[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
+pub use ops::circles::hough_circles;
+#[cfg(feature = "imgproc")]
+pub use ops::circles::hough_circles_async;
 #[cfg(feature = "imgproc")]
 pub use ops::convert_scale::ConvertScale;
 #[cfg(feature = "imgproc")]

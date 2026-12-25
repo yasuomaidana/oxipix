@@ -155,6 +155,7 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | `GpuContext::{global, new, adapter_name, convolve3x3, warp_perspective, undistort}`, `GpuError` | direct access |
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` on a resident `GpuImage` | several operations in one submission |
 | `hough_lines` (with `imgproc`) | standard Hough lines of a resident grey edge picture, equal to the CPU |
+| `hough_circles` (with `imgproc`) | gradient-method Hough circles of a resident grey picture, equal to the CPU |
 | `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `GaussianBlur`, `Canny`, `Laplacian` and `EqualizeHist` (with `imgproc`) | the chainable operations and their CPU twins |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
