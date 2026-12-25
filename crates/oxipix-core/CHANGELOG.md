@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 - `rows::for_each_shared_band`: about eight bands per thread with the calling thread taking part, for short kernels
   (OXI-177).
+- `rows::on_single_thread_pool`: whether the caller is on a rayon pool of one thread (OXI-188).
 
 ## [0.2.1] - 2026-12-15
 
