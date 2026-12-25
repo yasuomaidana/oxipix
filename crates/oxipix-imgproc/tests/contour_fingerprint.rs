@@ -76,6 +76,9 @@ fn dotted_frame(size: u32) -> GrayImage {
 #[case::wide(noise(1500, 3, 128), 0x20ce_e23c_e90c_e484)]
 #[case::tall(noise(1, 900, 128), 0x61d6_12a5_cba9_8eeb)]
 #[case::many_borders(dotted_frame(421), 0xb9d0_9b6c_4713_7975)]
+#[case::many_borders_sparse(noise(1920, 1080, 40), 0xf94e_e244_02d3_58a4)]
+#[case::many_borders_dense(noise(1920, 1080, 128), 0x383a_50a9_644d_a5f8)]
+#[case::many_holes(noise(1920, 1080, 200), 0xc0da_e3f7_bb60_fe37)]
 fn outputs_are_unchanged(#[case] picture: GrayImage, #[case] expected: u64) {
     let got = [Retrieval::Tree, Retrieval::External]
         .map(|retrieval| fingerprint(&find_contours(&picture, retrieval)));
