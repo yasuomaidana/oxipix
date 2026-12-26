@@ -590,7 +590,7 @@ mod tests {
         let first: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let second: Vec<u8> = (0..len).map(|i| (i % 7) as u8).collect();
         let sum = with_min_elements(0, || {
-            map_slices(row_len, [&first, &second], |[a, b], out| {
+            map_slices(THREADS_FROM, row_len, [&first, &second], |[a, b], out| {
                 out.zip_from(a, b, u8::wrapping_add)
             })
         });
