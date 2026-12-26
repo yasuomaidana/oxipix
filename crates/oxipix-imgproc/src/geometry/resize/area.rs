@@ -54,9 +54,10 @@ fn taps(source: usize, target: usize) -> Vec<Tap> {
 }
 
 /// The nearest whole number of a mean of bytes, halves to even: adding 1.5 * 2^23 leaves it in the low bits of the
-/// `f32`, which vectorises on every target.
+/// `f32`, which vectorises on every target. The rounding errors of a long span can carry a mean out of the range of a
+/// byte, so it saturates first.
 fn round(mean: f32) -> u8 {
-    (mean + 12_582_912.0).to_bits() as u8
+    (mean.clamp(0.0, 255.0) + 12_582_912.0).to_bits() as u8
 }
 
 /// Averages blocks of `x` by `y` source pixels.
@@ -211,6 +212,9 @@ mod tests {
     #[case(2.5, 2)]
     #[case(254.49, 254)]
     #[case(255.4, 255)]
+    #[case(255.6, 255)]
+    #[case(300.0, 255)]
+    #[case(-0.6, 0)]
     fn means_round_to_the_nearest_with_halves_to_even(#[case] mean: f32, #[case] want: u8) {
         assert_eq!(round(mean), want);
     }
@@ -257,6 +261,19 @@ mod tests {
             resize_area(&image, 4, 2).into_raw(),
             [0, 0, 200, 200].repeat(2)
         );
+    }
+
+    /// The `f32` weights of a span of hundreds of thousands of pixels add up to more than one.
+    #[rstest]
+    #[case::along_a_row((349_945, 1), (2, 1))]
+    #[case::down_a_column((1, 349_945), (1, 2))]
+    #[case::both_axes((349_945, 3), (2, 2))]
+    #[case::three_spans((599_999, 1), (3, 1))]
+    #[case::five_spans((1_199_993, 1), (5, 1))]
+    fn a_long_span_of_white_stays_white(#[case] source: (u32, u32), #[case] target: (u32, u32)) {
+        let white = GrayImage::from_pixel(source.0, source.1, Luma([255]));
+        let out = resize_area(&white, target.0, target.1).into_raw();
+        assert!(out.iter().all(|v| *v == 255), "{out:?}");
     }
 
     #[test]
