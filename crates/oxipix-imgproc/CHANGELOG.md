@@ -26,8 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
   a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
   (OXI-182).
-- `resize` is faster. `ResizeCompat::Exact` computes the rows first and picks the sources of eight output bytes with
-  two table lookups (about four times faster on grey, three on colour); `ResizeCompat::Portable` resamples sixteen
+- `resize` is faster. On AArch64 `ResizeCompat::Exact` computes the rows first and picks the sources of eight output
+  bytes with two table lookups (about four times faster on grey, three on colour); `ResizeCompat::Portable` resamples sixteen
   bytes per step on NEON and blends rows in vector code; the setups of the latest resizes (taps and gather windows)
   are kept; the halving by two works on a whole band; the work runs in 32 KB stripes that the calling thread helps
   with; a grey picture shrunk by two loads even and odd bytes with one de-interleaving load. Every output byte is
