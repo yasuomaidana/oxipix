@@ -637,6 +637,7 @@ pub(super) fn apply_bands<'a>(
 #[cfg(test)]
 mod writer_tests {
     use super::*;
+    use rstest::rstest;
 
     #[test]
     fn a_writer_fills_a_buffer_from_the_front() {
@@ -653,22 +654,14 @@ mod writer_tests {
         assert_eq!(out, [0, 0, 5, 6, 7, 0, 8]);
     }
 
-    #[test]
-    #[should_panic(expected = "every byte")]
-    fn a_writer_that_stops_short_panics() {
+    #[rstest]
+    #[case::stops_short(2)]
+    #[case::runs_past_the_end(4)]
+    #[should_panic]
+    fn a_writer_must_write_exactly_the_buffer(#[case] zeros: usize) {
         filled(3, |out| {
             let mut writer = out.writer();
-            writer.zeros(2);
-            writer.finish()
-        });
-    }
-
-    #[test]
-    #[should_panic]
-    fn a_writer_cannot_write_past_the_end() {
-        filled(2, |out| {
-            let mut writer = out.writer();
-            writer.zeros(3);
+            writer.zeros(zeros);
             writer.finish()
         });
     }

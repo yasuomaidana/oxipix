@@ -76,16 +76,19 @@ fn windowed<'a, const N: usize>(
     let rows_of = |unit: usize, band: &mut [u8]| {
         filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
     };
-    out.fill_zeroed(|out| {
-        // A thread of a pool hands the bands to its peers. Any other caller takes bands itself: handing them all
-        // over and sleeping costs more than a small blur when the pool has just finished a shorter kernel.
-        if crate::rows::on_pool_thread() {
-            crate::rows::for_each_band(out, row_len * BAND_ROWS, rows_of);
-        } else {
-            let (from, unit) = (crate::rows::PARALLEL_MIN_ELEMENTS, row_len * BAND_ROWS);
-            crate::rows::for_each_shared_band(from, out, unit, rows_of);
-        }
-    })
+    out.fill_zeroed(|out| hand_out(out, row_len * BAND_ROWS, &rows_of))
+}
+
+/// Runs `work` on bands of `unit`-byte units of `out`. A thread of a rayon pool hands them to its peers. Any other
+/// caller takes bands itself: handing them all over and sleeping costs more than a small blur when the pool has
+/// just finished a shorter kernel. Not generic, so that coverage sees both ways in one function.
+#[cfg(not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")))]
+fn hand_out(out: &mut [u8], unit: usize, work: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+    if crate::rows::on_pool_thread() {
+        crate::rows::for_each_band(out, unit, work);
+    } else {
+        crate::rows::for_each_shared_band(crate::rows::PARALLEL_MIN_ELEMENTS, out, unit, work);
+    }
 }
 
 /// The rows of one band, which starts at row `unit * BAND_ROWS`.
