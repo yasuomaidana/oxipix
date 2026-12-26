@@ -439,6 +439,9 @@ and are not repeated here. Details:
   pixels from the middle of the overlap. It returns 0 for overlaps under 4 px, for a weak correlation peak, and for
   drifts of a quarter of the cross extent or more.
 - `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
+- `stitch_panorama` takes flat subjects and frames in order. Neighbours should share a fifth of their extent; below 15 %
+  it often returns an error. It also returns an error when rows repeat so that another offset fits nearly as well, even
+  if a few characters in them differ.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.
 - The `vectorize` Moore tracer stops a contour after 1000 steps. (`imgproc::contours` is a separate implementation.)

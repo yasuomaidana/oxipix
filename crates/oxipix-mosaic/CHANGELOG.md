@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Changed
+
+- `stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps, and
+  block correlation refines and verifies them. Frames turned against each other, unevenly lit or full of repeated
+  letters now stitch, and an offset that is not the only good one is an error instead of a wrong panorama
+  ([#96](https://github.com/yasuomaidana/oxipix/issues/96), OXI-193). The API is unchanged; results differ by parts of
+  a pixel, and the error texts gain "look the same at more than one offset".
+
 ## [0.2.1] - 2026-12-15
 
 ### Changed
