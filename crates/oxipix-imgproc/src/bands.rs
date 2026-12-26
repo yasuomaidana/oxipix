@@ -19,10 +19,6 @@ where
     crate::rows::for_each_band_from(threshold, cells, row_cells, work);
 }
 
-/// Output elements from which the default bands of [`crate::rows`] (four per thread, which balances uneven
-/// cores) are used.
-const FINE_FROM: usize = 1 << 20;
-
 /// Output elements below which a kernel stays on the calling thread on macOS, whatever the kernel asks for.
 #[cfg(target_os = "macos")]
 const MACOS_MIN: usize = 1 << 18;
@@ -42,14 +38,15 @@ fn effective(threshold: usize) -> usize {
 /// Whether [`for_each_band`] with this `threshold` runs `len` output elements on more than one band.
 pub(crate) fn splits(threshold: usize, len: usize) -> bool {
     let large = len >= effective(threshold);
-    cfg!(feature = "parallel") && large && pool_threads() > 1
+    let threads = pool_threads();
+    cfg!(feature = "parallel") && large && threads > 1
 }
 
-/// Calls `work(first_row, band)` on bands of whole rows of `out`, one band per thread below [`FINE_FROM`]
-/// elements and four per thread above.
+/// Calls `work(first_row, band)` on bands of whole rows of `out`.
 ///
 /// On Apple targets with `parallel` and `apple-pool` (on by default), bands run on a spinning-then-parking worker
-/// pool using ~32K-byte stripes. Without `apple-pool`, or elsewhere, they take the portable path of [`crate::rows`].
+/// pool using ~32K-byte stripes. Without `apple-pool`, or elsewhere, they are the shared bands of
+/// [`crate::rows::for_each_shared_band`].
 #[inline(always)]
 pub(crate) fn for_each_band<'a, F>(
     threshold: usize,
@@ -60,14 +57,13 @@ pub(crate) fn for_each_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), pool_threads());
-    split(effective(threshold), per_band, out, row_len, work)
+    split(effective(threshold), out, row_len, work)
 }
 
 /// [`for_each_band`] for a kernel that takes a few times longer than the ones the macOS floor was chosen for:
-/// `threshold` holds on every platform, and the bands are the default ones of [`crate::rows`] (four per thread,
-/// so that a slow core does not hold the others up). They are cut once: splitting each of them again made
-/// 640x480 `add_weighted` a third slower, as the tasks became shorter than the cost of starting them.
+/// `threshold` holds on every platform, and the portable path makes the shared bands of
+/// [`crate::rows::for_each_shared_band`]. They are cut once: splitting each of them again made 640x480
+/// `add_weighted` a third slower, as the tasks became shorter than the cost of starting them.
 #[inline(always)]
 pub(crate) fn for_each_short_band<'a, F>(
     threshold: usize,
@@ -78,7 +74,7 @@ pub(crate) fn for_each_short_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    split(threshold, 1, out, row_len, work)
+    split(threshold, out, row_len, work)
 }
 
 /// Threads of the machine, read once.
@@ -87,15 +83,9 @@ fn pool_threads() -> usize {
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
-/// The bands of [`for_each_band`] and [`for_each_short_band`]; `per_band` rows are one unit of the portable path.
+/// The bands of [`for_each_band`] and [`for_each_short_band`].
 #[inline(always)]
-fn split<'a, F>(
-    threshold: usize,
-    per_band: usize,
-    out: OutBuf<'a>,
-    row_len: usize,
-    work: F,
-) -> &'a mut [u8]
+fn split<'a, F>(threshold: usize, out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
@@ -108,19 +98,7 @@ where
     if row_len > 0 && out.len() >= threshold {
         return dispatch_bands(out, row_len, work);
     }
-    // Rows of `per_band` rows each, so that the bands of the shared splitting are whole numbers of them.
-    simd::run_rows(out, threshold, row_len * per_band, &|first, band| {
-        work(first * per_band, band)
-    })
-}
-
-/// Rows in each band of an output of `len` elements and `rows` rows for `threads` threads.
-fn rows_per_band(len: usize, rows: usize, threads: usize) -> usize {
-    if len >= FINE_FROM {
-        1
-    } else {
-        rows.div_ceil(threads).max(1)
-    }
+    simd::run_rows(out, threshold, row_len, &work)
 }
 
 /// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).
@@ -159,13 +137,6 @@ mod tests {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let expected = cfg!(feature = "parallel") && threads > 1;
         assert_eq!(splits(0, 1 << 30), expected);
-    }
-
-    #[test]
-    fn small_outputs_get_one_band_per_thread_and_large_ones_the_default() {
-        assert_eq!(rows_per_band(1000, 100, 4), 25);
-        assert_eq!(rows_per_band(1000, 3, 4), 1);
-        assert_eq!(rows_per_band(FINE_FROM, 4096, 4), 1);
     }
 
     /// Counts the bands `for_each_band` hands out for `len` bytes of 64-byte rows at the given threshold. Runs the

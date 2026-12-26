@@ -258,8 +258,8 @@ pub(super) fn run_rows<'a>(
         check_slice(band, |buf| work(first, buf));
     };
     // The same threshold in tests and in production; tests force it through `with_min_elements`.
-    crate::rows::for_each_band_from(threshold, &mut *out.0, row_len, adapter);
-    // SAFETY: `for_each_band_from` executed `adapter` across all rows and verified every band's slice.
+    crate::rows::for_each_shared_band(threshold, &mut *out.0, row_len, adapter);
+    // SAFETY: `for_each_shared_band` executed `adapter` across all rows and verified every band's slice.
     unsafe { out.assume_init() }
 }
 
