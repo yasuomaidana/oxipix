@@ -13,7 +13,7 @@
 
 pub use super::pyramid_up::{pyr_up, pyr_up_into};
 use super::simd::pyramid as simd;
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, filled, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
 /// Halves both sides (rounding up) after a binomial blur, bit-exact with `cv::pyrDown` and its default
@@ -42,11 +42,25 @@ where
 /// Output elements from which the bands run in parallel: the kernel is fast, so pictures far smaller than the
 /// shared threshold of the other filters still gain (OpenCV also splits a 256 x 256 picture). On x86-64 the
 /// AVX2 kernel finishes a gray 128 x 128 output in less time than the pool needs to wake up.
-const PARALLEL_MIN: usize = if cfg!(target_arch = "aarch64") {
+const PARALLEL_MIN: usize = if cfg!(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple"
+)) {
     1 << 14
 } else {
     1 << 15
 };
+
+/// [`PARALLEL_MIN`], except that a rayon pool of one thread keeps the work on its thread: the caller asked for one
+/// thread, and the Apple pool has threads of its own.
+fn parallel_min() -> usize {
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+    if oxipix_core::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
+        return usize::MAX;
+    }
+    PARALLEL_MIN
+}
 
 /// Pixels of room after the right border of the row of vertical sums.
 const SPARE: usize = 32;
@@ -102,16 +116,22 @@ fn filter<'a, const C: usize>(
     // Where each of the two mirrored pixels on either side goes and comes from, in lanes of the sums.
     let borders = [-2, -1, width as isize, width as isize + 1]
         .map(|x| ((x + 2) as usize * C, (reflect_101(x, width) + 2) * C));
-    for_each_band(PARALLEL_MIN, out, out_row, |first, band| {
+    for_each_short_band(parallel_min(), out, out_row, |first, band| {
         // The vertical sums with two mirrored pixels on each side, so the horizontal pass has no special
         // columns, and unused room after them so that vector loads can run past the end.
         let mut sums = vec![0u16; (width + 4 + SPARE) * C];
         band.write_rows(out_row, |k, dst| {
             let y = 2 * (first + k) as isize;
-            let rows = std::array::from_fn(|t| {
-                let row = reflect_101(y + t as isize - 2, height);
-                &raw[row * row_len..][..row_len]
-            });
+            // Rows 2 above to 2 below, mirrored only near the top and the bottom of the picture.
+            let rows = if y >= 2 && (y as usize) + 2 < height {
+                let first = &raw[(y as usize - 2) * row_len..][..5 * row_len];
+                std::array::from_fn(|t| &first[t * row_len..][..row_len])
+            } else {
+                std::array::from_fn(|t| {
+                    let row = reflect_101(y + t as isize - 2, height);
+                    &raw[row * row_len..][..row_len]
+                })
+            };
             let sums_row = &mut sums[2 * C..][..row_len];
             let wide = simd::vertical(rows, sums_row);
             vertical(rows.map(|row| &row[wide..]), &mut sums_row[wide..]);
@@ -211,6 +231,22 @@ mod tests {
         }
     }
 
+    /// A picture whose output is past the size where the portable bands are cut in stripes and not in a few
+    /// large bands: spot-checked against the definition, edges and the middle.
+    #[test]
+    fn large_pictures_follow_the_kernel() {
+        let image = noise(1030, 1100, 3);
+        let small = pyr_down(&image);
+        assert_eq!(small.dimensions(), (515, 550));
+        for (x, y) in [(0, 0), (514, 549), (257, 275), (1, 548), (513, 2)] {
+            let want = reference(&image, 2 * x, 2 * y);
+            assert_eq!(
+                f64::from(small.get_pixel(x as u32, y as u32).0[0]),
+                (want + 0.5).floor()
+            );
+        }
+    }
+
     /// Outputs of `cv::pyrDown` from OpenCV 5.1.0 on [`golden_input`].
     #[test]
     fn matches_opencv_golden_values() {
@@ -272,13 +308,12 @@ mod tests {
                 });
                 let done = out_w - tail_bytes.get() / C;
                 assert!(done <= out_w);
-                // Whole steps only (none without a SIMD pass).
+                // Whole steps (none without a SIMD pass); NEON adds one overlapping step for the rest.
                 let step = vector_step(C);
-                assert_eq!(
-                    done,
-                    out_w / step * step * usize::from(step < usize::MAX),
-                    "{C}, width {width}"
-                );
+                let whole = out_w / step * step * usize::from(step < usize::MAX);
+                let overlapped = usize::from(cfg!(target_arch = "aarch64") && out_w >= step);
+                let want = whole + overlapped * (out_w - whole);
+                assert_eq!(done, want, "{C}, width {width}");
                 assert_eq!(mixed, scalar, "{C} channels, width {width}");
             }
         }
