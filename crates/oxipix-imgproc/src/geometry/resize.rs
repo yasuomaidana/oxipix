@@ -53,20 +53,27 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
 #[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
 const STRIPES_FROM: usize = 1 << 18;
 
-/// [`crate::bands::for_each_stripe`] for the resize kernels: stripes of about 32 KB, which the calling thread helps
-/// to run. Outside Apple targets a small picture gets one band per thread instead.
+/// The bands of the resize kernels. On the Apple pool they are stripes of about 32 KB; on the rayon pool too, with
+/// the calling thread taking part, except that outside Apple targets a small picture gets one band per thread.
 pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     #[cfg(feature = "parallel")]
-    if oxipix_core::rows::caller_threads() > 1 {
-        #[cfg(not(target_vendor = "apple"))]
-        if out.len() < STRIPES_FROM {
-            let bands = oxipix_core::rows::caller_threads();
-            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, bands, &work);
+    if rayon::current_num_threads() > 1 {
+        #[cfg(all(feature = "apple-pool", target_vendor = "apple"))]
+        return crate::bands::for_each_short_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+        #[cfg(not(all(feature = "apple-pool", target_vendor = "apple")))]
+        {
+            let stripes = (out.len() >> 15).clamp(1, 128);
+            #[cfg(not(target_vendor = "apple"))]
+            let stripes = if out.len() < STRIPES_FROM {
+                rayon::current_num_threads()
+            } else {
+                stripes
+            };
+            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, stripes, &work);
         }
-        return crate::bands::for_each_stripe(PARALLEL_MIN_ELEMENTS, out, row_len, work);
     }
     // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
     let _ = row_len;
