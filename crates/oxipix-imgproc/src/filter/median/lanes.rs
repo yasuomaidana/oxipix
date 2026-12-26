@@ -36,6 +36,12 @@ impl Lanes for Lane {
     }
 }
 
+/// Whether a kernel takes its AVX2 entry: where `allowed`, on a CPU that has AVX2.
+#[cfg(target_arch = "x86_64")]
+pub(in crate::filter) fn use_avx2(allowed: bool) -> bool {
+    allowed && std::arch::is_x86_feature_detected!("avx2")
+}
+
 #[cfg(target_arch = "x86_64")]
 pub(in crate::filter) use avx2::Avx2;
 

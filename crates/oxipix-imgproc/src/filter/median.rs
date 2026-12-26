@@ -67,9 +67,9 @@ pub(super) fn groups(len: usize) -> impl Iterator<Item = usize> {
 }
 
 #[inline(always)]
-pub(super) fn load(row: &[u8], at: usize) -> Lane {
+pub(super) fn load<L: Lanes>(row: &[u8], at: usize) -> L {
     let bytes: [u8; LANES] = *row[at..].first_chunk().expect("a whole lane group");
-    u8x32::from(bytes)
+    L::from_bytes(bytes)
 }
 
 /// Fills the `pad` bytes on both sides of the `len` bytes of `line` with copies of its edge pixels.
@@ -88,9 +88,19 @@ type Band = for<'a> fn(Rows<'_>, usize, OutBuf<'a>) -> &'a mut [u8];
 /// The band function for `radius` 1 or 2 and the 1 to 4 channels of an `image` pixel.
 fn band_for(radius: usize, channels: usize) -> Band {
     let bands: [Band; 4] = if radius == 1 {
-        [band3::<1>, band3::<2>, band3::<3>, band3::<4>]
+        [
+            band3::<1, true>,
+            band3::<2, true>,
+            band3::<3, true>,
+            band3::<4, true>,
+        ]
     } else {
-        [band5::<1>, band5::<2>, band5::<3>, band5::<4>]
+        [
+            band5::<1, true>,
+            band5::<2, true>,
+            band5::<3, true>,
+            band5::<4, true>,
+        ]
     };
     bands[channels - 1]
 }
@@ -242,7 +252,7 @@ mod tests {
         })
     }
 
-    /// The 3x3 bands with and without the lanes that need a run-time check, on every group of a row: the first,
+    /// The bands with and without the lanes that need a run-time check, on every group of a row: the first,
     /// those inside it and the ones at its end.
     #[rstest]
     #[case(90, 9)]
@@ -256,12 +266,14 @@ mod tests {
             height,
             channels: 3,
         };
-        let [wide, portable] = [true, false].map(|allowed| {
-            filled(picture.len(), |out| {
-                median3::band3_with::<3>(allowed, rows, 0, out)
-            })
-        });
-        assert_eq!(wide, portable);
+        let bands: [[Band; 2]; 2] = [
+            [median3::band3::<3, true>, median3::band3::<3, false>],
+            [median5::band5::<3, true>, median5::band5::<3, false>],
+        ];
+        for pair in bands {
+            let [wide, portable] = pair.map(|band| filled(picture.len(), |out| band(rows, 0, out)));
+            assert_eq!(wide, portable);
+        }
     }
 
     #[test]

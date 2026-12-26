@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
-- `median::median_blur` with radius 1 uses AVX2 lanes on x86_64 CPUs that have them, detected at run time; the
+- `median::median_blur` with radius 1 and 2 uses AVX2 lanes on x86_64 CPUs that have them, detected at run time; the
   output is unchanged (OXI-173).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).

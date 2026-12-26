@@ -9,6 +9,8 @@
 //! from short copies of those ends with the edge pixel repeated.
 
 use super::median::lanes::Lanes;
+#[cfg(target_arch = "x86_64")]
+use super::median::lanes::use_avx2;
 use super::median::{LANES, Lane, Rows, exchange, listed, repeat_edges};
 use crate::bands::{Lines, OutBuf};
 
@@ -135,26 +137,13 @@ impl Pair<'_> {
 }
 
 /// Filters pairs of rows into `band`, the first being the rows `2 * first` and `2 * first + 1`. The last pair of
-/// a picture of odd height has only its upper row.
-pub(super) fn band3<'a, const CN: usize>(
+/// a picture of odd height has only its upper row. The AVX2 lanes are taken where `WIDE` allows them and the CPU
+/// has them.
+pub(super) fn band3<'a, const CN: usize, const WIDE: bool>(
     rows: Rows<'_>,
     first: usize,
     band: OutBuf<'a>,
 ) -> &'a mut [u8] {
-    band3_with::<CN>(true, rows, first, band)
-}
-
-/// [`band3`], with the AVX2 lanes only where `avx2` allows them and the CPU has them.
-pub(super) fn band3_with<'a, const CN: usize>(
-    avx2: bool,
-    rows: Rows<'_>,
-    first: usize,
-    band: OutBuf<'a>,
-) -> &'a mut [u8] {
-    #[cfg(target_arch = "x86_64")]
-    let avx2 = avx2 && std::arch::is_x86_feature_detected!("avx2");
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = avx2;
     let len = rows.row_len;
     let from = tail_from::<CN>(len);
     // The head and the tail of the rows `y - 1 ..= y + 2`.
@@ -176,8 +165,8 @@ pub(super) fn band3_with<'a, const CN: usize>(
             from,
         };
         #[cfg(target_arch = "x86_64")]
-        if avx2 {
-            // SAFETY: `avx2` is true only when the CPU has AVX2.
+        if use_avx2(WIDE) {
+            // SAFETY: `use_avx2` is true only when the CPU has AVX2.
             return unsafe { lines.write_avx2::<CN>(pair, len) };
         }
         lines.write::<CN>(pair, len)
