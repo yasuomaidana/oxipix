@@ -1,44 +1,37 @@
 //! Median filter on 8-bit images with a square window.
 //!
 //! Windows of 3x3 and 5x5 work on the interleaved bytes: the neighbours of a byte are `channels` bytes apart,
-//! so no plane is split off. For each output row every column of 3 or 5 pixels is sorted once, and shared by
-//! the 3 or 5 windows that hold it. A comparison network over the sorted columns then places the median of 16
-//! neighbouring bytes at a time, with byte-wise vector `min` / `max` (NEON, SSE2). Rows run in bands on the
-//! worker threads (`parallel`). Larger windows fall back to selecting the middle value of each window. Pixels
-//! outside the picture repeat the nearest edge pixel.
+//! so no plane is split off. Two output rows are computed together, because their windows share all rows but one:
+//! a comparison network finds which of the shared values can still be a median, and a second one selects each
+//! median from those and the window's own row (`median3.rs`, `median5.rs`). Both place 16 neighbouring bytes at
+//! a time, with byte-wise vector `min` / `max` (NEON, SSE2). Rows run in bands on the worker threads
+//! (`parallel`). Larger windows fall back to selecting the middle value of each window. Pixels outside the
+//! picture repeat the nearest edge pixel.
 
+use lanes::Lanes;
+pub(super) mod lanes;
+
+use super::median3::band3;
 use super::median5::band5;
 use crate::bands::{OutBuf, filled, for_each_band};
 use image::{ImageBuffer, Pixel};
-use wide::u8x16;
+use wide::u8x32;
 
 /// Bytes a network step handles at once.
-pub(super) const LANES: usize = 16;
+pub(super) const LANES: usize = 32;
 
 /// Output bytes from which the rows are split into bands.
 const PARALLEL_FROM: usize = 1 << 14;
 
-pub(super) type Lane = u8x16;
+pub(super) type Lane = u8x32;
 
 /// `values[a] = min(values[a], values[b])` and `values[b] = max(..)` for every lane, with literal indices so
 /// the lanes stay in vector registers.
 #[inline(always)]
-pub(super) fn exchange<const N: usize>(values: &mut [Lane; N], a: usize, b: usize) {
+pub(super) fn exchange<L: Lanes, const N: usize>(values: &mut [L; N], a: usize, b: usize) {
     let (x, y) = (values[a], values[b]);
-    values[a] = x.min(y);
-    values[b] = x.max(y);
-}
-
-/// Sorts a column of three pixels, smallest first.
-#[inline(always)]
-fn sort3(values: &mut [Lane; 3]) {
-    column3!(values, exchange);
-}
-
-/// The median of a 3x3 window given as three ascending columns, `values[3 * column + rank]`.
-#[inline(always)]
-fn median_of_columns3(values: &mut [Lane; 9]) -> Lane {
-    median9_of_columns!(values, exchange)
+    values[a] = x.lower(y);
+    values[b] = x.upper(y);
 }
 
 /// `[f(0), f(1), ...]` written out: around vector loads the compiler does not unroll `array::from_fn`, and builds
@@ -49,34 +42,6 @@ macro_rules! listed {
     };
 }
 pub(super) use listed;
-
-/// The two vector steps of a window of side `SIDE`. A trait, so that both are inlined into the row loop.
-trait Window<const SIDE: usize> {
-    /// The lane group at `start` of the rows of `source`, each column sorted.
-    fn columns(source: [&[u8]; SIDE], start: usize) -> [Lane; SIDE];
-
-    /// The medians of the lane group at the start of `lines`, one line of sorted columns per rank.
-    fn median(lines: [&[u8]; SIDE], channels: usize) -> Lane;
-}
-
-/// The 3x3 window.
-struct Three;
-
-impl Window<3> for Three {
-    #[inline(always)]
-    fn columns(source: [&[u8]; 3], start: usize) -> [Lane; 3] {
-        let at = |k: usize| load(source[k], start);
-        let mut values = listed!(at; 0 1 2);
-        sort3(&mut values);
-        values
-    }
-
-    #[inline(always)]
-    fn median(lines: [&[u8]; 3], channels: usize) -> Lane {
-        let at = |i: usize| load(lines[i % 3], i / 3 * channels);
-        median_of_columns3(&mut listed!(at; 0 1 2 3 4 5 6 7 8))
-    }
-}
 
 /// The picture and the window of one call, in bytes.
 #[derive(Clone, Copy)]
@@ -102,31 +67,9 @@ pub(super) fn groups(len: usize) -> impl Iterator<Item = usize> {
 }
 
 #[inline(always)]
-pub(super) fn load(row: &[u8], at: usize) -> Lane {
+pub(super) fn load<L: Lanes>(row: &[u8], at: usize) -> L {
     let bytes: [u8; LANES] = *row[at..].first_chunk().expect("a whole lane group");
-    u8x16::from(bytes)
-}
-
-/// Sorts every column of the `SIDE` rows around `y` into `sorted`, one line per rank, each line widened by
-/// `radius` copies of its edge pixels on both sides.
-#[inline(always)]
-fn sort_columns<W: Window<SIDE>, const SIDE: usize>(
-    rows: Rows<'_>,
-    y: usize,
-    sorted: &mut [Vec<u8>; SIDE],
-) {
-    let (radius, channels) = (SIDE / 2, rows.channels);
-    let pad = radius * channels;
-    let source: [&[u8]; SIDE] = std::array::from_fn(|k| rows.window(y, k, radius));
-    for start in groups(rows.row_len) {
-        let values = W::columns(source, start);
-        for (line, value) in sorted.iter_mut().zip(&values) {
-            line[pad + start..][..LANES].copy_from_slice(&value.to_array());
-        }
-    }
-    for line in sorted {
-        repeat_edges(line, pad, rows.row_len, channels);
-    }
+    L::from_bytes(bytes)
 }
 
 /// Fills the `pad` bytes on both sides of the `len` bytes of `line` with copies of its edge pixels.
@@ -139,51 +82,34 @@ pub(super) fn repeat_edges(line: &mut [u8], pad: usize, len: usize, channels: us
     }
 }
 
-/// Filters the rows from `first` into `band`; `SIDE` is the window side.
-#[inline(always)]
-fn filter_band<'a, W: Window<SIDE>, const SIDE: usize, const CN: usize>(
-    rows: Rows<'_>,
-    first: usize,
-    band: OutBuf<'a>,
-) -> &'a mut [u8] {
-    let len = rows.row_len;
-    let mut sorted: [Vec<u8>; SIDE] = std::array::from_fn(|_| vec![0; len + (SIDE - 1) * CN]);
-    let mut out = vec![0u8; len];
-    // A constant, like the offsets of the loads, so that they need no bounds checks.
-    let span = LANES + (SIDE - 1) * CN;
-    band.write_rows(len, |k, row| {
-        sort_columns::<W, SIDE>(rows, first + k, &mut sorted);
-        for start in groups(len) {
-            // One slice check per line: the lane groups of the `SIDE` columns lie inside this part of it.
-            let parts: [&[u8]; SIDE] = std::array::from_fn(|rank| &sorted[rank][start..][..span]);
-            out[start..][..LANES].copy_from_slice(&W::median(parts, CN).to_array());
-        }
-        row.zip_from(&out, &out, |value, _| value)
-    })
-}
-
 /// One function per window and channel count.
 type Band = for<'a> fn(Rows<'_>, usize, OutBuf<'a>) -> &'a mut [u8];
-
-fn band3<'a, const CN: usize>(rows: Rows<'_>, first: usize, band: OutBuf<'a>) -> &'a mut [u8] {
-    filter_band::<Three, 3, CN>(rows, first, band)
-}
 
 /// The band function for `radius` 1 or 2 and the 1 to 4 channels of an `image` pixel.
 fn band_for(radius: usize, channels: usize) -> Band {
     let bands: [Band; 4] = if radius == 1 {
-        [band3::<1>, band3::<2>, band3::<3>, band3::<4>]
+        [
+            band3::<1, true>,
+            band3::<2, true>,
+            band3::<3, true>,
+            band3::<4, true>,
+        ]
     } else {
-        [band5::<1>, band5::<2>, band5::<3>, band5::<4>]
+        [
+            band5::<1, true>,
+            band5::<2, true>,
+            band5::<3, true>,
+            band5::<4, true>,
+        ]
     };
     bands[channels - 1]
 }
 
-/// Median with the column networks, `radius` 1 or 2, for rows of at least [`LANES`] bytes.
+/// Median with the networks, `radius` 1 or 2, for rows of at least [`LANES`] bytes.
 fn network_rows(rows: Rows<'_>, radius: usize) -> Vec<u8> {
     let band = band_for(radius, rows.channels);
-    // The 5x5 band works on pairs of rows, and counts in them.
-    let unit = rows.row_len * if radius == 1 { 1 } else { 2 };
+    // The bands count in pairs of rows.
+    let unit = 2 * rows.row_len;
     filled(rows.data.len(), |out| {
         for_each_band(PARALLEL_FROM, out, unit, |first, part| {
             band(rows, first, part)
@@ -298,6 +224,7 @@ fn select_channels(data: &[u8], size: (usize, usize), channels: usize, radius: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filter::{median3, median5};
     use crate::testing::noise as seeded;
     use image::{GrayImage, Luma, Rgb, RgbImage};
     use rstest::rstest;
@@ -323,6 +250,38 @@ mod tests {
             window.sort_unstable();
             Luma([window[window.len() / 2]])
         })
+    }
+
+    /// The bands with and without the lanes that need a run-time check, on every group of a row: the first,
+    /// those inside it and the ones at its end.
+    #[rstest]
+    #[case(90, 9)]
+    #[case(21, 8)]
+    #[case(12, 5)]
+    fn the_wide_and_the_portable_lanes_agree(#[case] width: usize, #[case] height: usize) {
+        let picture = seeded(width as u32 * 3, height as u32, 7).into_raw();
+        let rows = Rows {
+            data: &picture,
+            row_len: width * 3,
+            height,
+            channels: 3,
+        };
+        let bands: [[Band; 2]; 2] = [
+            [median3::band3::<3, true>, median3::band3::<3, false>],
+            [median5::band5::<3, true>, median5::band5::<3, false>],
+        ];
+        for pair in bands {
+            let [wide, portable] = pair.map(|band| filled(picture.len(), |out| band(rows, 0, out)));
+            assert_eq!(wide, portable);
+        }
+    }
+
+    #[test]
+    fn the_networks_select_the_median() {
+        gives_the_middle_ranks::<2, 6, 4>(median3::shared_middle, 1);
+        selects_the_median::<4, 7>(median3::select_median);
+        gives_the_middle_ranks::<4, 20, 6>(median5::shared_middle, 7);
+        selects_the_median::<6, 11>(median5::select_median);
     }
 
     #[rstest]
@@ -370,6 +329,19 @@ mod tests {
         check_channels::<Luma<u8>>(w, h, radius);
     }
 
+    /// Every width around the lane group, so that each way a row can end after whole groups is covered.
+    #[test]
+    fn every_row_length_equals_the_sorted_window() {
+        for w in 1..=100 {
+            check_channels::<Luma<u8>>(w, 4, 1);
+            check_channels::<image::Rgb<u8>>(w, 3, 1);
+        }
+        for w in 1..=40 {
+            check_channels::<image::LumaA<u8>>(w, 3, 1);
+            check_channels::<image::Rgba<u8>>(w, 4, 1);
+        }
+    }
+
     fn check_channels<P: Pixel<Subpixel = u8>>(w: u32, h: u32, radius: u32) {
         let cn = usize::from(P::CHANNEL_COUNT);
         let data = seeded(w * cn as u32, h, 0x0DD5_EED5).into_raw();
@@ -381,46 +353,49 @@ mod tests {
         assert_eq!(median_blur(&image, radius).into_raw(), want);
     }
 
-    /// The 0-1 principle: a comparison network selects the median of any input whose columns are sorted when it
-    /// does so for every such input of zeros and ones, `SIDE + 1` choices of ones per column.
-    fn selects_every_zero_one_median<const SIDE: usize, const N: usize>(
-        median: fn(&mut [Lane; N]) -> Lane,
+    /// Byte `at` of an ascending run of `len` zeros and ones with `ones` ones, in every lane.
+    fn ascending(len: usize, ones: usize, at: usize) -> Lane {
+        Lane::from([u8::from(at >= len - ones); LANES])
+    }
+
+    /// The 0-1 principle on every input of a shared network: `SIDE` sorted columns of `H` values, of which the
+    /// ranks from `first` on must come out.
+    pub(crate) fn gives_the_middle_ranks<const H: usize, const IN: usize, const OUT: usize>(
+        network: fn(&mut [Lane; IN]) -> [Lane; OUT],
+        first: usize,
     ) {
-        for case in 0..(SIDE + 1).pow(SIDE as u32) {
-            let ones: [usize; SIDE] =
-                std::array::from_fn(|c| case / (SIDE + 1).pow(c as u32) % (SIDE + 1));
-            let mut wires: [Lane; N] = std::array::from_fn(|i| {
-                Lane::from([u8::from(i % SIDE >= SIDE - ones[i / SIDE]); LANES])
-            });
-            let want = u8::from(ones.iter().sum::<usize>() > N / 2);
-            assert_eq!(
-                median(&mut wires),
-                Lane::from([want; LANES]),
-                "ones per column {ones:?}"
-            );
+        let columns = (IN / H) as u32;
+        for case in 0..(H + 1).pow(columns) {
+            let ones = |c: usize| case / (H + 1).pow(c as u32) % (H + 1);
+            let mut wires = std::array::from_fn(|i| ascending(H, ones(i / H), i % H));
+            let total = (0..IN / H).map(ones).sum();
+            let want = std::array::from_fn(|r| ascending(IN, total, first + r));
+            assert_eq!(network(&mut wires), want, "case {case}");
         }
     }
 
-    #[test]
-    fn the_networks_select_the_median_of_sorted_columns() {
-        selects_every_zero_one_median::<3, 9>(median_of_columns3);
-    }
-
-    /// Every column of zeros and ones, which proves a comparison network by the 0-1 principle.
-    fn sorts_every_column<const N: usize>(sort: fn(&mut [Lane; N])) {
-        for case in 0..1_u32 << N {
-            let mut column: [Lane; N] =
-                std::array::from_fn(|i| Lane::from([(case >> i & 1) as u8; LANES]));
-            sort(&mut column);
-            let ones = case.count_ones() as usize;
-            let want = std::array::from_fn(|i| Lane::from([u8::from(i >= N - ones); LANES]));
-            assert_eq!(column, want, "case {case}");
+    /// Every ascending shared middle of `SHARED` values with every row of the window of one output: the median
+    /// is the middle one of them all.
+    pub(crate) fn selects_the_median<const SHARED: usize, const IN: usize>(
+        network: fn(&mut [Lane; IN]) -> Lane,
+    ) {
+        for shared in 0..=SHARED {
+            for row in 0..1_usize << (IN - SHARED) {
+                let mut wires = std::array::from_fn(|i| {
+                    if i < SHARED {
+                        ascending(SHARED, shared, i)
+                    } else {
+                        Lane::from([(row >> (i - SHARED) & 1) as u8; LANES])
+                    }
+                });
+                let want = u8::from(shared + row.count_ones() as usize >= IN.div_ceil(2));
+                assert_eq!(
+                    network(&mut wires),
+                    Lane::from([want; LANES]),
+                    "shared {shared} row {row}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn columns_are_sorted_ascending() {
-        sorts_every_column(sort3);
     }
 
     #[test]

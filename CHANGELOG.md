@@ -64,7 +64,8 @@ All notable changes to this project are documented here. The format follows
 - Without `apple-pool` (with `parallel`), `resize`, `pyr_down` and the other kernels on the short-kernel bands take
   eight bands per thread and the calling thread takes part, so fewer of their calls wait for the pool (OXI-177).
 - `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
-  neighbouring windows and runs rows on the worker threads (`parallel`); same output, several times faster (OXI-158).
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 
