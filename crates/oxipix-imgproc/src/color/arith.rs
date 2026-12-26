@@ -11,8 +11,13 @@ use super::arith_neon;
 use crate::bands::{OutBuf, filled, for_each_band, for_each_short_band};
 use image::{ImageBuffer, Pixel};
 
-/// Output elements from which [`map_slices`] splits its work among threads.
+/// Output elements from which the integer loop of [`add_weighted`] is split among threads.
 const THREADS_FROM: usize = 1 << 18;
+
+/// Output elements from which [`convert_scale`] is split among threads; macOS raises it to its own floor. OpenCV
+/// splits `convertTo` below [`THREADS_FROM`]: on four Linux arm64 cores a 256x256 RGB picture on one thread took
+/// twice its time.
+const SCALE_THREADS_FROM: usize = 1 << 17;
 
 /// Output elements from which the `f32` loop of [`add_weighted`] is split among threads. It costs several times
 /// what an integer kernel does, so threads pay off sooner.
@@ -37,20 +42,21 @@ fn float_scale(x: u8, alpha: f32, beta: f32) -> u8 {
 
 /// A buffer as long as the first of `inputs`, filled by `kernel` from the same range of every input.
 ///
-/// Pictures of at least [`THREADS_FROM`] elements are cut into bands of whole rows of `row_len` elements that
+/// Pictures of at least `threads_from` elements are cut into bands of whole rows of `row_len` elements that
 /// run on the worker pool (`parallel` feature), so `kernel` must treat every element on its own.
 ///
 /// # Panics
 ///
 /// Panics when an input is shorter than the first one.
 fn map_slices<const N: usize>(
+    threads_from: usize,
     row_len: usize,
     inputs: [&[u8]; N],
     kernel: impl for<'b> Fn([&[u8]; N], OutBuf<'b>) -> &'b mut [u8] + Sync,
 ) -> Vec<u8> {
     let row_len = row_len.max(1);
     filled(inputs.first().map_or(0, |input| input.len()), |out| {
-        for_each_band(THREADS_FROM, out, row_len, |first, band| {
+        for_each_band(threads_from, out, row_len, |first, band| {
             let range = first * row_len..first * row_len + band.len();
             kernel(inputs.map(|input| &input[range.clone()]), band)
         })
@@ -207,7 +213,7 @@ where
 /// The bytes of [`add_weighted`], in 16-bit integers when the weights have that form.
 fn add_bytes(row_len: usize, inputs: [&[u8]; 2], (alpha, beta, gamma): (f32, f32, f32)) -> Vec<u8> {
     match Dyadic::exact(alpha, beta, gamma) {
-        Some(fixed) => map_slices(row_len, inputs, |[a, b], out| {
+        Some(fixed) => map_slices(THREADS_FROM, row_len, inputs, |[a, b], out| {
             out.zip_from(a, b, |x, y| fixed.apply(x, y))
         }),
         None => map_floats(row_len, inputs, (alpha, beta, gamma)),
@@ -303,7 +309,7 @@ fn scale_bytes(row_len: usize, raw: &[u8], alpha: f32, beta: f32) -> Vec<u8> {
 
 /// [`map_slices`] of one input, element by element.
 fn map_each(row_len: usize, input: &[u8], op: impl Fn(u8) -> u8 + Copy + Sync) -> Vec<u8> {
-    map_slices(row_len, [input], |[band], out| {
+    map_slices(SCALE_THREADS_FROM, row_len, [input], |[band], out| {
         out.zip_from(band, band, |x, _| op(x))
     })
 }
@@ -449,6 +455,23 @@ mod tests {
             );
             assert_follows_definition(&every_pair, weights);
         }
+    }
+
+    /// Pictures on both sides of [`SCALE_THREADS_FROM`], whose bands run on the pool from there on.
+    #[rstest]
+    #[case::below(211, 207)]
+    #[case::at(256, 512)]
+    #[case::small_square(256, 256)]
+    fn scaling_around_the_thread_threshold_follows_the_definition(
+        #[case] width: u32,
+        #[case] height: u32,
+        #[values(1.3, -0.7)] alpha: f32,
+    ) {
+        let image = RgbImage::from_fn(width, height, |x, y| {
+            Rgb([x as u8, y as u8, (x * 7 + y * 13) as u8])
+        });
+        let want: Vec<u8> = image.iter().map(|&x| float_scale(x, alpha, 40.0)).collect();
+        assert_eq!(convert_scale(&image, alpha, 40.0).into_raw(), want);
     }
 
     #[rstest]
