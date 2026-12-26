@@ -3,8 +3,8 @@
 //! The picture is cut into a grid of tiles (padded by reflection when its size is not a multiple of the grid).
 //! Each tile gets a 256-entry look-up table from its clipped histogram, built from four interleaved counters so
 //! the counting loop has no dependency chain. Every output pixel is then the bilinear blend of the four tables
-//! of the tile centres around it. The tables of horizontal neighbours are interleaved, so a pixel is two reads,
-//! and the pixels go in blocks whose arithmetic the compiler can turn into vector code. Tables are built per tile
+//! of the tile centres around it. The four tables a pixel can need are interleaved, so a pixel is one 32-bit read,
+//! and the pixels go in blocks whose arithmetic the compiler turns into vector code. Tables are built per tile
 //! row and pixels are blended per output row on the rayon pool, in bands the calling thread takes part in, when
 //! the `parallel` feature is on and the picture is large enough.
 
@@ -115,36 +115,51 @@ impl Grid {
         })
     }
 
-    /// Entries of one row of [`Grid::pair_tables`]: one table of pairs per pair of neighbouring columns.
-    fn stride(&self) -> usize {
-        (self.tiles.0 + 1) * BINS
-    }
-
-    /// For every row of tiles, the tables of the columns `c - 1` and `c` (both clamped to the grid)
-    /// interleaved, for `c` in `0..=columns`: `[left, right]` at `row * stride + c * BINS + level`.
-    fn pair_tables(&self, data: &[u8]) -> Vec<[u8; 2]> {
+    /// One table per tile, row-major.
+    fn tables(&self, data: &[u8]) -> Vec<[u8; BINS]> {
         let (tx, ty) = self.tiles;
-        let mut pairs = vec![[0u8; 2]; ty * self.stride()];
+        let mut tables = vec![[0u8; BINS]; tx * ty];
         let min = if data.len() >= THREADS_FROM {
             0
         } else {
             usize::MAX
         };
-        for_each_shared_band(min, &mut pairs, self.stride(), |first, band| {
+        for_each_shared_band(min, &mut tables, tx, |first, band| {
+            for (k, row) in band.chunks_exact_mut(tx).enumerate() {
+                for (col, table) in row.iter_mut().enumerate() {
+                    *table = self.table(data, (col * self.size.0, (first + k) * self.size.1));
+                }
+            }
+        });
+        tables
+    }
+
+    /// Entries of one row of [`Grid::quads`]: one table per pair of neighbouring columns.
+    fn stride(&self) -> usize {
+        (self.tiles.0 + 1) * BINS
+    }
+
+    /// For `r` in `0..=rows` and `c` in `0..=columns`, the tables of the tile rows `r - 1` and `r` and columns
+    /// `c - 1` and `c` (all clamped to the grid) interleaved: at `r * stride + c * BINS + level`, the bytes
+    /// are, from the lowest, above left, above right, below left and below right.
+    fn quads(&self, tables: &[[u8; BINS]]) -> Vec<u32> {
+        let (tx, ty) = self.tiles;
+        let mut quads = vec![0u32; (ty + 1) * self.stride()];
+        for_each_shared_band(THREADS_FROM, &mut quads, self.stride(), |first, band| {
             for (k, row) in band.chunks_exact_mut(self.stride()).enumerate() {
-                let y = (first + k) * self.size.1;
-                let tables: Vec<_> = (0..tx)
-                    .map(|col| self.table(data, (col * self.size.0, y)))
-                    .collect();
-                for (c, pair) in row.as_chunks_mut::<BINS>().0.iter_mut().enumerate() {
-                    let (left, right) = (&tables[c.saturating_sub(1)], &tables[c.min(tx - 1)]);
-                    for ((slot, &l), &r) in pair.iter_mut().zip(left).zip(right) {
-                        *slot = [l, r];
+                let r = first + k;
+                let (above, below) = (r.saturating_sub(1) * tx, r.min(ty - 1) * tx);
+                for (c, quad) in row.as_chunks_mut::<BINS>().0.iter_mut().enumerate() {
+                    let (left, right) = (c.saturating_sub(1), c.min(tx - 1));
+                    let (a, b) = (&tables[above + left], &tables[above + right]);
+                    let (d, e) = (&tables[below + left], &tables[below + right]);
+                    for (level, slot) in quad.iter_mut().enumerate() {
+                        *slot = u32::from_le_bytes([a[level], b[level], d[level], e[level]]);
                     }
                 }
             }
         });
-        pairs
+        quads
     }
 }
 
@@ -158,11 +173,25 @@ fn blend_axis(n: usize, size: usize) -> impl Iterator<Item = (usize, f32)> {
     })
 }
 
-/// Per column: where its table of pairs starts in a row of pairs, and the weights of the two.
+/// Per column: where its table of quads starts in a row of them, and the weights of the left and right tables.
 struct Columns {
     start: Vec<usize>,
     left: Vec<f32>,
     right: Vec<f32>,
+}
+
+/// The blend of `N` pixels: each `quad` is weighted across by `left` and `right`, then down by `wy`.
+#[inline]
+fn blend<const N: usize>(quads: &[u32; N], left: &[f32; N], right: &[f32; N], wy: f32) -> [u8; N] {
+    let up = 1.0 - wy;
+    let mut mixed = [0f32; N];
+    for (i, out) in mixed.iter_mut().enumerate() {
+        let level = |byte: u32| ((quads[i] >> (8 * byte)) & 255) as f32;
+        let above = level(0) * left[i] + level(1) * right[i];
+        let below = level(2) * left[i] + level(3) * right[i];
+        *out = above * up + below * wy + 0.5;
+    }
+    mixed.map(|v| v as u8)
 }
 
 impl Columns {
@@ -173,30 +202,23 @@ impl Columns {
         Self { start, left, right }
     }
 
-    /// Blends one row of `source` levels into `out`; `above` and `below` are the rows of pairs of the two
-    /// nearest rows of tiles and `wy` the weight of the second.
-    fn blend_row(
-        &self,
-        out: &mut [u8],
-        source: &[u8],
-        (above, below): (&[[u8; 2]], &[[u8; 2]]),
-        wy: f32,
-    ) {
-        let up = 1.0 - wy;
-        let pixel = |x: usize, v: u8| {
-            let at = self.start[x] + usize::from(v);
-            let blend =
-                |[l, r]: [u8; 2]| f32::from(l) * self.left[x] + f32::from(r) * self.right[x];
-            (blend(above[at]) * up + blend(below[at]) * wy + 0.5) as u8
-        };
+    /// Blends one row of `source` levels into `out`; `quads` is the row of tables between the two nearest rows
+    /// of tiles and `wy` the weight of the lower one.
+    fn blend_row(&self, out: &mut [u8], source: &[u8], quads: &[u32], wy: f32) {
         let (blocks, rest) = out.as_chunks_mut::<BLOCK>();
         let (levels, last) = source.as_chunks::<BLOCK>();
-        let done = blocks.len() * BLOCK;
-        for (k, (block, levels)) in blocks.iter_mut().zip(levels).enumerate() {
-            *block = std::array::from_fn(|i| pixel(k * BLOCK + i, levels[i]));
+        let (start, start_rest) = self.start.as_chunks::<BLOCK>();
+        let (left, left_rest) = self.left.as_chunks::<BLOCK>();
+        let (right, right_rest) = self.right.as_chunks::<BLOCK>();
+        let columns = start.iter().zip(left).zip(right);
+        for ((block, levels), ((start, left), right)) in blocks.iter_mut().zip(levels).zip(columns)
+        {
+            let read = std::array::from_fn(|i| quads[start[i] + usize::from(levels[i])]);
+            *block = blend::<BLOCK>(&read, left, right, wy);
         }
-        for (i, (slot, &v)) in rest.iter_mut().zip(last).enumerate() {
-            *slot = pixel(done + i, v);
+        let columns = start_rest.iter().zip(left_rest).zip(right_rest);
+        for ((slot, &v), ((&start, &left), &right)) in rest.iter_mut().zip(last).zip(columns) {
+            *slot = blend(&[quads[start + usize::from(v)]], &[left], &[right], wy)[0];
         }
     }
 }
@@ -229,15 +251,15 @@ pub fn clahe(image: &GrayImage, clip_limit: f32, tiles: (u32, u32)) -> GrayImage
     let ty = (tiles.1 as usize).clamp(1, h);
     let (pw, ph) = (w.div_ceil(tx) * tx, h.div_ceil(ty) * ty);
     let grid = Grid::new((pw, ph), (tx, ty), clip_limit);
-    let pairs = grid.pair_tables(&padded(image, (pw, ph)));
+    let tables = grid.tables(&padded(image, (pw, ph)));
+    let quads = grid.quads(&tables);
     let columns = Columns::new(w, grid.size.0);
     let rows: Vec<_> = blend_axis(h, grid.size.1).collect();
     let mut out = vec![0u8; w * h];
     for_each_shared_band(THREADS_FROM, &mut out, w, |first, band| {
         for (k, row) in band.chunks_exact_mut(w).enumerate() {
             let (c, wy) = rows[first + k];
-            let tile_row = |j: usize| &pairs[j * grid.stride()..][..grid.stride()];
-            let tables = (tile_row(c.saturating_sub(1)), tile_row(c.min(ty - 1)));
+            let tables = &quads[c * grid.stride()..][..grid.stride()];
             columns.blend_row(row, &image.as_raw()[(first + k) * w..][..w], tables, wy);
         }
     });
@@ -393,8 +415,8 @@ mod tests {
         let forced = with_min_elements(1, || clahe(&image, 3.0, (6, 5)));
         assert_eq!(sequential, forced);
         let grid = Grid::new((132, 90), (6, 5), 3.0);
-        let pairs = grid.pair_tables(&padded(&image, (132, 90)));
-        assert_eq!(pairs.len(), 5 * 7 * BINS);
+        let quads = grid.quads(&grid.tables(&padded(&image, (132, 90))));
+        assert_eq!(quads.len(), 6 * 7 * BINS);
     }
 
     /// The single-precision blend of the four tables, one pixel at a time: the bytes `clahe` has always
