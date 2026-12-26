@@ -75,12 +75,13 @@ unsafe fn rgba(rows: [*const u8; ROWS], at: usize) -> [uint16x8_t; 2] {
     unsafe {
         let [a, b, c, d] = rows.map(|row| vld1q_u8_x4(row.add(at)));
         // Both halves of a register are two pixels of the same block.
-        let halves = |v| vaddl_u8(vget_low_u8(v), vget_high_u8(v));
         let block = |a, b, c, d| {
-            vreinterpretq_u64_u16(vaddq_u16(
-                vaddq_u16(halves(a), halves(b)),
-                vaddq_u16(halves(c), halves(d)),
-            ))
+            let first = vaddq_u16(
+                vaddl_u8(vget_low_u8(a), vget_low_u8(b)),
+                vaddl_u8(vget_low_u8(c), vget_low_u8(d)),
+            );
+            let second = vaddq_u16(vaddl_high_u8(a, b), vaddl_high_u8(c, d));
+            vreinterpretq_u64_u16(vaddq_u16(first, second))
         };
         let pair = |x, y| {
             vaddq_u16(

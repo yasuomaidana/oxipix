@@ -306,12 +306,15 @@ impl Columns {
             Self::Two(spans) => spans.shrink(line, out),
             Self::Three(spans) => spans.shrink(line, out),
             Self::Four(spans) => spans.shrink(line, out),
-            Self::Any(spans) => match channels {
-                1 => shrink_row::<1>(line, spans, out),
-                2 => shrink_row::<2>(line, spans, out),
-                3 => shrink_row::<3>(line, spans, out),
-                _ => shrink_row::<4>(line, spans, out),
-            },
+            Self::Any(spans) => {
+                let any = [
+                    shrink_row::<1>,
+                    shrink_row::<2>,
+                    shrink_row::<3>,
+                    shrink_row::<4>,
+                ];
+                any[channels - 1](line, spans, out)
+            }
         }
     }
 }
