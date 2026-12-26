@@ -133,6 +133,7 @@ pub(crate) fn gather_pair_and_blend<'a>(
     }
 }
 
+#[cfg(test)]
 /// One row of a shrink by two: `(t[2x] + t[2x+1] + b[2x] + b[2x+1] + 2) >> 2` per channel.
 pub(crate) fn average_rows<'a>(
     top: &[u8],
@@ -252,7 +253,7 @@ pub(crate) fn write_into(out: &mut [u8], fill: impl FnOnce(OutBuf<'_>) -> &mut [
 }
 
 /// Yields `(out_ptr, top_chunk, bottom_chunk)` for each full step of `I` source values and `O` output bytes.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(super) fn blocks<'a, T, const I: usize, const O: usize>(
     (top, bottom): (&'a [T], &'a [T]),
     out: &mut OutBuf<'_>,

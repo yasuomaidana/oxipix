@@ -200,13 +200,7 @@ impl Spans {
 
 /// Averages spans whose ends cover source pixels partly.
 fn spans_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
-    let shrink = [
-        shrink_row::<1>,
-        shrink_row::<2>,
-        shrink_row::<3>,
-        shrink_row::<4>,
-    ][source.channels - 1];
-    let columns = Spans::new(source.size.width, target.width);
+    let columns = Columns::new(source.size.width, target.width, source.channels);
     let rows = Spans::new(source.size.height, target.height);
     let row_len = target.width * source.channels;
     let stride = source.size.width * source.channels;
@@ -219,7 +213,11 @@ fn spans_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8
             let (top, weights) = rows.get(first + k);
             for (y, &weight) in (top..).zip(weights) {
                 if held != y {
-                    shrink(&source.data[y * stride..][..stride], &columns, &mut shrunk);
+                    columns.shrink(
+                        source.channels,
+                        &source.data[y * stride..][..stride],
+                        &mut shrunk,
+                    );
                     held = y;
                 }
                 for (sum, &value) in sums.iter_mut().zip(&shrunk) {
@@ -231,7 +229,94 @@ fn spans_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8
     })
 }
 
-/// The weighted mean of every span of a source row.
+/// Destination pixels computed side by side by [`Even`].
+const LANES: usize = 4;
+
+/// Spans of `N` source pixels each, the short ones filled up with weights of zero, which add nothing: a loop without
+/// a count of its own per span, and [`LANES`] spans in one vector.
+struct Even<const N: usize> {
+    /// The first source pixels of [`LANES`] spans, and the weights of all their first pixels, all their second ones...
+    groups: Vec<([u32; LANES], [[f32; LANES]; N])>,
+}
+
+impl<const N: usize> Even<N> {
+    /// `spans`, none longer than `N`, over an axis of `source >= N` pixels. The last group is filled up with repeats of
+    /// the last span.
+    fn new(spans: &Spans, source: usize) -> Self {
+        let last = spans.spans.len() - 1;
+        let group = |g: usize| {
+            let (mut firsts, mut weights) = ([0; LANES], [[0.0; LANES]; N]);
+            for lane in 0..LANES {
+                let (first, own) = spans.get((g * LANES + lane).min(last));
+                // A span at the end of the axis is filled up at its beginning.
+                let start = first.min(source - N);
+                firsts[lane] = start as u32;
+                for (slot, &weight) in weights[first - start..].iter_mut().zip(own) {
+                    slot[lane] = weight;
+                }
+            }
+            (firsts, weights)
+        };
+        Self {
+            groups: (0..=last / LANES).map(group).collect(),
+        }
+    }
+
+    /// [`shrink_row`] for these spans of a row of one channel.
+    fn shrink(&self, line: &[u8], out: &mut [f32]) {
+        for (means, (firsts, weights)) in out.chunks_mut(LANES).zip(&self.groups) {
+            let runs = firsts.map(|first| line[first as usize..].first_chunk::<N>());
+            let runs = runs.map(|run| run.expect("every span is inside the row"));
+            let mut sums = [0f32; LANES];
+            for (k, weights) in weights.iter().enumerate() {
+                let values = runs.map(|run| f32::from(run[k]));
+                for lane in 0..LANES {
+                    sums[lane] += values[lane] * weights[lane];
+                }
+            }
+            means.copy_from_slice(&sums[..means.len()]);
+        }
+    }
+}
+
+/// The spans of the columns, in the form that suits their length and the number of channels.
+enum Columns {
+    Two(Even<2>),
+    Three(Even<3>),
+    Four(Even<4>),
+    Any(Spans),
+}
+
+impl Columns {
+    /// Pixels of several channels fill a vector on their own, so only those of one are computed side by side.
+    fn new(source: usize, target: usize, channels: usize) -> Self {
+        let spans = Spans::new(source, target);
+        let longest = spans.spans.iter().map(|(_, range)| range.len()).max();
+        match (channels, longest) {
+            (1, Some(2)) => Self::Two(Even::new(&spans, source)),
+            (1, Some(3)) => Self::Three(Even::new(&spans, source)),
+            (1, Some(4)) => Self::Four(Even::new(&spans, source)),
+            _ => Self::Any(spans),
+        }
+    }
+
+    /// The weighted mean of every span of a source row.
+    fn shrink(&self, channels: usize, line: &[u8], out: &mut [f32]) {
+        match self {
+            Self::Two(spans) => spans.shrink(line, out),
+            Self::Three(spans) => spans.shrink(line, out),
+            Self::Four(spans) => spans.shrink(line, out),
+            Self::Any(spans) => match channels {
+                1 => shrink_row::<1>(line, spans, out),
+                2 => shrink_row::<2>(line, spans, out),
+                3 => shrink_row::<3>(line, spans, out),
+                _ => shrink_row::<4>(line, spans, out),
+            },
+        }
+    }
+}
+
+/// The weighted mean of every span of a source row, of any length.
 fn shrink_row<const C: usize>(line: &[u8], columns: &Spans, out: &mut [f32]) {
     let pixels = line.as_chunks::<C>().0;
     for (d, mean) in out.as_chunks_mut::<C>().0.iter_mut().enumerate() {
@@ -322,6 +407,58 @@ mod tests {
         let white = GrayImage::from_pixel(source.0, source.1, Luma([255]));
         let out = resize_area(&white, target.0, target.1).into_raw();
         assert!(out.iter().all(|v| *v == 255), "{out:?}");
+    }
+
+    /// Every sum of 16 bytes, in rows of 37 blocks: the vectors take most of a row and the scalar code its end.
+    #[rstest]
+    #[case::grey(1)]
+    #[case::two_channels(2)]
+    #[case::four_channels(4)]
+    fn every_sum_of_a_4x4_block_rounds_halves_to_even(#[case] channels: usize) {
+        let (width, height) = (37, 111);
+        let sum = |x: usize, y: usize, c: usize| (y * width + x + 1021 * c) % 4081;
+        let mut data = Vec::new();
+        for i in 0..16 * width * height * channels {
+            let (c, x, y) = (
+                i % channels,
+                i / channels % (4 * width),
+                i / channels / (4 * width),
+            );
+            let (sum, place) = (sum(x / 4, y / 4, c), (x % 4 * 5 + y % 4 * 7) % 16);
+            data.push((sum / 16 + usize::from(place < sum % 16)) as u8);
+        }
+        let source = Picture {
+            data: &data,
+            size: Size {
+                width: 4 * width,
+                height: 4 * height,
+            },
+            channels,
+        };
+        let mut out = vec![0; width * height * channels];
+        simd::write_into(&mut out, |buf| {
+            blocks_into(source, buf, Size { width, height }, (4, 4))
+        });
+        for (i, &byte) in out.iter().enumerate() {
+            let sum = sum(i / channels % width, i / channels / width, i % channels);
+            assert_eq!(
+                f64::from(byte),
+                (sum as f64 / 16.0).round_ties_even(),
+                "{sum}"
+            );
+        }
+    }
+
+    /// Spans computed side by side add up in the same order as one at a time, so no bit differs.
+    #[test]
+    fn spans_side_by_side_equal_spans_one_by_one() {
+        let line = noise(90, 1, 9).into_raw();
+        for (source, target) in (2..90).flat_map(|s| (1..s).map(move |t| (s, t))) {
+            let (mut fast, mut slow) = (vec![1.0; target], vec![2.0; target]);
+            Columns::new(source, target, 1).shrink(1, &line[..source], &mut fast);
+            shrink_row::<1>(&line[..source], &Spans::new(source, target), &mut slow);
+            assert_eq!(fast, slow, "{source} -> {target}");
+        }
     }
 
     #[test]
