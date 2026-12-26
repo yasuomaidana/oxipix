@@ -24,6 +24,8 @@ pub(crate) mod sealed {
         #[cfg(feature = "imgproc")]
         GaussianBlur,
         #[cfg(feature = "imgproc")]
+        Filter2d,
+        #[cfg(feature = "imgproc")]
         Canny,
         #[cfg(feature = "imgproc")]
         Threshold,
