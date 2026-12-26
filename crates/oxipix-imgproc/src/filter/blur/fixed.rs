@@ -73,15 +73,18 @@ fn windowed<'a, const N: usize>(
 ) -> &'a mut [u8] {
     let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
     let height = out.len() / row_len;
+    let rows_of = |unit: usize, band: &mut [u8]| {
+        filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
+    };
     out.fill_zeroed(|out| {
-        crate::rows::for_each_shared_band(
-            crate::rows::PARALLEL_MIN_ELEMENTS,
-            out,
-            row_len * BAND_ROWS,
-            |unit, band| {
-                filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
-            },
-        );
+        // A thread of a pool hands the bands to its peers. Any other caller takes bands itself: handing them all
+        // over and sleeping costs more than a small blur when the pool has just finished a shorter kernel.
+        if crate::rows::on_pool_thread() {
+            crate::rows::for_each_band(out, row_len * BAND_ROWS, rows_of);
+        } else {
+            let (from, unit) = (crate::rows::PARALLEL_MIN_ELEMENTS, row_len * BAND_ROWS);
+            crate::rows::for_each_shared_band(from, out, unit, rows_of);
+        }
     })
 }
 

@@ -148,6 +148,20 @@ mod tests {
     use image::{GrayImage, Luma, Rgb, RgbImage};
     use rstest::rstest;
 
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_blur_inside_a_pool_equals_one_outside() {
+        let image = GrayImage::from_fn(700, 500, |x, y| Luma([(x * 7 + y * 13) as u8]));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .expect("a pool");
+        assert_eq!(
+            pool.install(|| gaussian_blur(&image, 1.4)),
+            gaussian_blur(&image, 1.4)
+        );
+    }
+
     /// Exact blur in f64 with replicated edges and the given real-valued taps.
     fn reference(image: &GrayImage, taps: &[f64]) -> Vec<f64> {
         let (w, h) = (i64::from(image.width()), i64::from(image.height()));
