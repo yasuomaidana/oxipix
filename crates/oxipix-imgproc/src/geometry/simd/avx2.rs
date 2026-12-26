@@ -3,16 +3,18 @@
 //! The two neighbours of a row are one 8-byte load, as in the NEON kernel; four such loads fill a register. The
 //! loads are scalar ones: gathers are slower on the processors this was measured on.
 
-use super::{Located, Picture, rows};
-use crate::geometry::bilinear::CHUNK;
+use super::{Bounds, Located, Picture, rows};
 use std::arch::x86_64::{
-    __m256i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi16, _mm256_add_epi32,
-    _mm256_andnot_si256, _mm256_broadcastsi128_si256, _mm256_castsi256_si128, _mm256_cmpeq_epi32,
-    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mullo_epi16,
-    _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute4x64_epi64,
-    _mm256_set_epi64x, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_epi16, _mm256_slli_epi32,
-    _mm256_srli_epi32, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_testc_si256, _mm256_testz_si256,
+    __m256i, _CMP_GE_OQ, _CMP_LE_OQ, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_add_ps, _mm256_and_ps, _mm256_and_si256, _mm256_broadcastsi128_si256,
+    _mm256_castps_si256, _mm256_castsi256_si128, _mm256_cmp_ps, _mm256_cmpeq_epi32,
+    _mm256_cvtepi32_epi64, _mm256_cvttps_epi32, _mm256_extracti128_si256, _mm256_loadu_ps,
+    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_min_epu32, _mm256_mul_ps, _mm256_mullo_epi16,
+    _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16,
+    _mm256_permute4x64_epi64, _mm256_set_epi64x, _mm256_set1_epi16, _mm256_set1_epi32,
+    _mm256_set1_ps, _mm256_setzero_ps, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_shuffle_epi32, _mm256_slli_epi16, _mm256_slli_epi32, _mm256_srli_epi32,
+    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_testz_si256,
     _mm256_unpackhi_epi16, _mm256_unpacklo_epi16, _mm256_xor_si256,
 };
 
@@ -86,94 +88,120 @@ fn between(top: __m256i, bottom: __m256i, weights: __m256i) -> __m256i {
     _mm256_packs_epi32(first, second)
 }
 
-/// The two rows of neighbours of a group that does not lie wholly inside the picture, or ends the chunk or the
-/// picture: zeros for the pixels outside and for those from `n` on.
-#[inline(never)]
-fn some_outside(
-    picture: Picture,
-    row: &[u32; CHUNK],
-    offsets: [usize; LANES],
-    i: usize,
-    n: usize,
-) -> ([u64; LANES], [u64; LANES]) {
-    let (mut top, mut bottom) = ([0; LANES], [0; LANES]);
-    for (k, at) in offsets.into_iter().enumerate() {
-        if i + k < n && row[i + k] != u32::MAX {
-            (top[k], bottom[k]) = rows(picture, at);
-        }
-    }
-    (top, bottom)
-}
-
-/// The eight blended pixels from `i` on, four bytes each; those from `n` on are of no use.
+/// The two rows of neighbours of eight pixels, four in each register: the eight bytes from each pixel offset
+/// (in pixels, not bytes) and from `down` bytes further on, zeros where `inside` is zero. The offset of a pixel
+/// that is not inside must be that of a pixel of the picture.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn group<const C: usize>(picture: Picture, located: Located, i: usize, n: usize) -> __m256i {
-    let row = eight(located.row, i);
-    let outside = _mm256_cmpeq_epi32(row, _mm256_set1_epi32(-1));
-    if _mm256_testc_si256(outside, _mm256_set1_epi32(-1)) == 1 {
-        return _mm256_setzero_si256();
-    }
-    // Rows of pixels inside the source are below the height, so their offsets cannot wrap; an outside pixel (row
-    // `u32::MAX`) is told apart by its row, whatever its offset came to.
-    let offsets: [usize; LANES] = std::array::from_fn(|k| {
-        (located.row[i + k] as usize)
-            .wrapping_mul(picture.width)
-            .wrapping_add(located.column[i + k] as usize)
-            .wrapping_mul(C)
-    });
-    let inside = _mm256_testz_si256(outside, outside) == 1;
+fn neighbourhoods<const C: usize>(
+    picture: Picture,
+    pixels: __m256i,
+    inside: __m256i,
+) -> ([__m256i; 2], [__m256i; 2]) {
+    let mut offsets = [0u32; LANES];
+    // SAFETY: eight `u32` to write.
+    unsafe { _mm256_storeu_si256(offsets.as_mut_ptr().cast(), pixels) };
+    let offsets = offsets.map(|pixel| pixel as usize * C);
     let furthest = offsets.into_iter().fold(0, usize::max);
-    // Most groups lie wholly inside the picture: they load with no branch for each pixel.
-    let (top, bottom) = if inside && i + LANES <= n && furthest < picture.whole {
+    let (top, bottom) = if furthest < picture.whole {
         let start = picture.bytes.as_ptr();
         // SAFETY: every offset is below `whole`, so eight bytes are inside the picture from it and from `down`
         // bytes further on, see `Picture::new`; a `u64` is read without alignment.
         let load = |at: usize| unsafe { start.add(at).cast::<u64>().read_unaligned() };
         (offsets.map(load), offsets.map(|at| load(at + picture.down)))
     } else {
-        some_outside(picture, located.row, offsets, i, n)
+        at_the_edge(picture, offsets)
     };
     let four =
         |a: u64, b: u64, c: u64, d: u64| _mm256_set_epi64x(d as i64, c as i64, b as i64, a as i64);
     let halves = |[a, b, c, d, e, f, g, h]: [u64; LANES]| [four(a, b, c, d), four(e, f, g, h)];
-    let (tops, bottoms) = (halves(top), halves(bottom));
+    let masks = [
+        _mm256_cvtepi32_epi64(_mm256_castsi256_si128(inside)),
+        _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(inside)),
+    ];
+    let kept = |rows: [__m256i; 2]| {
+        [
+            _mm256_and_si256(rows[0], masks[0]),
+            _mm256_and_si256(rows[1], masks[1]),
+        ]
+    };
+    (kept(halves(top)), kept(halves(bottom)))
+}
 
-    let fx = eight(located.fx, i);
-    // Outside pixels read zeros, so only the weights that add up to 4096 matter for them.
-    let fy = _mm256_andnot_si256(outside, eight(located.fy, i));
+/// [`neighbourhoods`] of a group that reaches the last bytes of the picture.
+#[cold]
+#[inline(never)]
+fn at_the_edge(picture: Picture, offsets: [usize; LANES]) -> ([u64; LANES], [u64; LANES]) {
+    let taps = offsets.map(|at| rows(picture, at));
+    (taps.map(|tap| tap.0), taps.map(|tap| tap.1))
+}
+
+/// Eight blended pixels, four bytes each, from their neighbours (zeros outside the source) and their weights of
+/// the right and lower neighbours; `fy` must be at most 4096, `fx` anything where the neighbours are zero.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mix<const C: usize>(
+    (top, bottom): ([__m256i; 2], [__m256i; 2]),
+    fx: __m256i,
+    fy: __m256i,
+) -> __m256i {
     let fy = _mm256_or_si256(
         _mm256_sub_epi32(_mm256_set1_epi32(4096), fy),
         _mm256_slli_epi32::<16>(fy),
     );
-    // Lanes `0, 1` of a half for its two pixels, in `fx` as 16-bit lanes and in `fy` as pairs.
+    // Lanes `0, 1` of a half for its two pixels, in `fx` as 16-bit lanes.
     let spread = twice([0, 1, 0, 1, 0, 1, 0, 1, 4, 5, 4, 5, 4, 5, 4, 5]);
     let half = |top: __m256i, bottom: __m256i, fx: __m256i, fy: __m256i| {
         let fx = _mm256_shuffle_epi8(fx, spread);
         between(across::<C>(top, fx), across::<C>(bottom, fx), fy)
     };
     let low = half(
-        tops[0],
-        bottoms[0],
+        top[0],
+        bottom[0],
         _mm256_permute4x64_epi64::<0b01_01_00_00>(fx),
         _mm256_permute4x64_epi64::<0b01_01_00_00>(fy),
     );
     let high = half(
-        tops[1],
-        bottoms[1],
+        top[1],
+        bottom[1],
         _mm256_permute4x64_epi64::<0b11_11_10_10>(fx),
         _mm256_permute4x64_epi64::<0b11_11_10_10>(fy),
     );
     _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(low, high))
 }
 
+/// The eight blended pixels from `i` on of a located chunk; those past the pixels asked for are of no use (they
+/// were located earlier, or never and read the first pixel).
+#[inline]
+#[target_feature(enable = "avx2")]
+fn group<const C: usize>(picture: Picture, located: Located, i: usize) -> __m256i {
+    let row = eight(located.row, i);
+    let outside = _mm256_cmpeq_epi32(row, _mm256_set1_epi32(-1));
+    let inside = _mm256_xor_si256(outside, _mm256_set1_epi32(-1));
+    if _mm256_testz_si256(inside, inside) == 1 {
+        return _mm256_setzero_si256();
+    }
+    // Offsets fit 32 bits: `fits` is asked of the picture before this kernel is chosen.
+    let pixels = _mm256_add_epi32(
+        _mm256_mullo_epi32(row, _mm256_set1_epi32(picture.width as i32)),
+        eight(located.column, i),
+    );
+    let rows = neighbourhoods::<C>(picture, _mm256_and_si256(pixels, inside), inside);
+    let fy = _mm256_and_si256(eight(located.fy, i), inside);
+    mix::<C>(rows, eight(located.fx, i), fy)
+}
+
 /// Writes the pixels of `group`, four bytes each, as `C`-channel pixels from the start of `out`, as many as it
-/// holds: in whole registers where there is room (the next pixels overwrite the excess).
+/// holds: in whole registers where there is room (the excess is zeros, which the next pixels
+/// overwrite or are).
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store<const C: usize>(out: &mut [u8], group: __m256i) {
     // The first `C` bytes of each of the four pixels of a half, side by side.
-    let kept: [u8; 16] = std::array::from_fn(|k| (k + k / C * (4 - C)) as u8);
+    // The lanes left over are zeros (the top bit selects none): they are written past the pixels, where a group
+    // that is skipped as black already must stay black.
+    let kept: [u8; 16] =
+        std::array::from_fn(|k| (k + k / C * (4 - C)) as u8 | (u8::from(k >= 4 * C) << 7));
     // The identity with four channels.
     let packed = _mm256_shuffle_epi8(group, twice(kept));
     // Where the second half goes, and the bytes a whole write of both covers.
@@ -204,7 +232,77 @@ fn store<const C: usize>(out: &mut [u8], group: __m256i) {
 pub(super) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) {
     let n = out.len() / C;
     for i in (0..n).step_by(LANES) {
-        let pixels = group::<C>(picture, located, i, n);
+        let pixels = group::<C>(picture, located, i);
         store::<C>(&mut out[i * C..], pixels);
+    }
+}
+
+/// The last positions of a row, filled up to eight with one outside every picture.
+#[cold]
+#[inline(never)]
+fn padded(positions: &[(f32, f32)]) -> [(f32, f32); LANES] {
+    let mut eight = [(-1.0, -1.0); LANES];
+    eight[..positions.len()].copy_from_slice(positions);
+    eight
+}
+
+/// Fills the `C`-channel pixels of `out` from the source position of each, locating and blending eight at a time;
+/// `C` is 3 or 4. The pixels outside the source are zeros, and are not written where `out` is `black` already.
+///
+/// The rounding is `f32::round` for the positions inside the picture, none of which is negative: the addition of
+/// the largest number below one half and a truncation.
+#[target_feature(enable = "avx2")]
+pub(super) fn remap<const C: usize>(
+    picture: Picture,
+    bounds: Bounds,
+    positions: &[(f32, f32)],
+    out: &mut [u8],
+    black: bool,
+) {
+    let zero = _mm256_setzero_ps();
+    let (right, bottom) = (
+        _mm256_set1_ps(bounds.limit.0),
+        _mm256_set1_ps(bounds.limit.1),
+    );
+    let (sx, sy) = (_mm256_set1_ps(256.0), _mm256_set1_ps(4096.0));
+    let half = _mm256_set1_ps(0.499_999_97);
+    let (last_x, last_y) = (
+        _mm256_set1_epi32(bounds.last.0 as i32),
+        _mm256_set1_epi32(bounds.last.1 as i32),
+    );
+    let width = _mm256_set1_epi32(picture.width as i32);
+    for (k, group) in positions.chunks(LANES).enumerate() {
+        let group: [(f32, f32); LANES] = group.try_into().unwrap_or_else(|_| padded(group));
+        let (us, vs) = (group.map(|p| p.0), group.map(|p| p.1));
+        // SAFETY: eight `f32` to read from each.
+        let (u, v) = unsafe { (_mm256_loadu_ps(us.as_ptr()), _mm256_loadu_ps(vs.as_ptr())) };
+        // Ordered comparisons, false for NaN.
+        let across = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_GE_OQ>(u, zero),
+            _mm256_cmp_ps::<_CMP_LE_OQ>(u, right),
+        );
+        let down = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_GE_OQ>(v, zero),
+            _mm256_cmp_ps::<_CMP_LE_OQ>(v, bottom),
+        );
+        let inside = _mm256_castps_si256(_mm256_and_ps(across, down));
+        let nothing = _mm256_testz_si256(inside, inside) == 1;
+        if nothing && black {
+            continue;
+        }
+        let fixed = |at, scale| {
+            let rounded = _mm256_add_ps(_mm256_mul_ps(at, scale), half);
+            // Zero outside the source, whatever the conversion made of the position.
+            _mm256_and_si256(_mm256_cvttps_epi32(rounded), inside)
+        };
+        let (xi, yi) = (fixed(u, sx), fixed(v, sy));
+        let x0 = _mm256_min_epu32(_mm256_srli_epi32::<8>(xi), last_x);
+        let y0 = _mm256_min_epu32(_mm256_srli_epi32::<12>(yi), last_y);
+        let (x0, y0) = (_mm256_and_si256(x0, inside), _mm256_and_si256(y0, inside));
+        let fx = _mm256_sub_epi32(xi, _mm256_slli_epi32::<8>(x0));
+        let fy = _mm256_sub_epi32(yi, _mm256_slli_epi32::<12>(y0));
+        let pixels = _mm256_add_epi32(_mm256_mullo_epi32(y0, width), x0);
+        let rows = neighbourhoods::<C>(picture, pixels, inside);
+        store::<C>(&mut out[k * LANES * C..], mix::<C>(rows, fx, fy));
     }
 }

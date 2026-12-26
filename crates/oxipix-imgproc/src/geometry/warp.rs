@@ -338,6 +338,9 @@ fn remap_row<const C: usize>(
     positions: &[(f32, f32)],
     black: bool,
 ) {
+    if source.remap_vector(positions, row, black) {
+        return;
+    }
     let mut taps = Taps::<C>::new();
     for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
         // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.

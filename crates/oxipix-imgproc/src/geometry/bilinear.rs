@@ -63,10 +63,11 @@ fn fixed(x: f32) -> u32 {
     const HALF: f32 = 2_147_483_648.0;
     /// The largest `f32` below 2^32.
     const MOST: f32 = 4_294_967_040.0;
-    let x = x.max(0.0).min(MOST);
+    // Not `clamp`, which would keep NaN.
+    let x = if x > 0.0 { x.min(MOST) } else { 0.0 };
     let high = x >= HALF;
     let low = if high { x - HALF } else { x };
-    // SAFETY: `low` is not NaN (`max` drops it) and lies in `0.0..=MOST - HALF`, which `i32` holds.
+    // SAFETY: `low` is not NaN and lies in `0.0..=MOST - HALF`, which `i32` holds.
     let low = unsafe { low.to_int_unchecked::<i32>() };
     low.cast_unsigned() | (u32::from(high) << 31)
 }
@@ -95,6 +96,42 @@ impl<'a, const C: usize> Source<'a, C> {
             last: ((width - 1 - right) as u32, (height - 1 - down) as u32),
             step: (right, down * width),
         }
+    }
+
+    /// Fills the pixels of `out` from their source `positions` in one vector pass, if there is such a kernel for
+    /// `C` channels and this processor, and says whether there was. `black`: `out` is zeros already.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn remap_vector(
+        &self,
+        positions: &[(f32, f32)],
+        out: &mut [u8],
+        black: bool,
+    ) -> bool {
+        (C == 3 || C == 4) && {
+            let bounds = simd::Bounds {
+                limit: self.limit,
+                last: self.last,
+            };
+            simd::remap::<C>(self.picture(), bounds, positions, out, black)
+        }
+    }
+
+    /// There is no such kernel for this target.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(crate) fn remap_vector(&self, _: &[(f32, f32)], _: &mut [u8], _: bool) -> bool {
+        false
+    }
+
+    /// The picture as the vector kernels read it.
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
+    #[inline(always)]
+    fn picture(&self) -> simd::Picture<'a> {
+        simd::Picture::new(self.pixels.as_flattened(), self.width, self.step.1 * C)
     }
 
     /// Whether every one of `positions` lies at least one pixel inside the picture.
@@ -267,18 +304,13 @@ impl<const C: usize> Taps<C> {
     #[inline(always)]
     fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
         (C == 3 || C == 4) && {
-            let picture = simd::Picture::new(
-                source.pixels.as_flattened(),
-                source.width,
-                source.step.1 * C,
-            );
             let located = simd::Located {
                 column: &self.column,
                 row: &self.row,
                 fx: &self.fx,
                 fy: &self.fy,
             };
-            simd::blend::<C>(picture, located, out)
+            simd::blend::<C>(source.picture(), located, out)
         }
     }
 

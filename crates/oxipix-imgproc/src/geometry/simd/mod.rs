@@ -79,12 +79,47 @@ pub(crate) fn blend<const C: usize>(picture: Picture, located: Located, out: &mu
     true
 }
 
+/// The positions of a source picture: the largest inside it, and the largest top-left neighbour.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+pub(crate) struct Bounds {
+    pub(crate) limit: (f32, f32),
+    pub(crate) last: (u32, u32),
+}
+
+/// Whether the AVX2 kernels, which hold offsets and fixed-point positions in 32-bit signed lanes, take this
+/// picture.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn fits(picture: Picture, height: usize) -> bool {
+    (picture.bytes.len() <= i32::MAX as usize) & (picture.width <= 1 << 22) & (height <= 1 << 18)
+}
+
+/// Fills the `C`-channel pixels of `out` from their source positions if the processor has a vector kernel, and
+/// says whether it had; `C` is 3 or 4.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn remap<const C: usize>(
+    picture: Picture,
+    bounds: Bounds,
+    positions: &[(f32, f32)],
+    out: &mut [u8],
+    black: bool,
+) -> bool {
+    let found =
+        std::arch::is_x86_feature_detected!("avx2") && fits(picture, bounds.limit.1 as usize + 1);
+    // SAFETY: AVX2 was detected.
+    found.then(|| unsafe { avx2::remap::<C>(picture, bounds, positions, out, black) });
+    found
+}
+
 /// Blends the first `out.len() / C` located pixels into `out` if the processor has a vector kernel, and says
 /// whether it had; `C` is 3 or 4.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub(crate) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) -> bool {
-    let found = std::arch::is_x86_feature_detected!("avx2");
+    let height = picture.bytes.len() / (picture.width * C);
+    let found = std::arch::is_x86_feature_detected!("avx2") && fits(picture, height);
     // SAFETY: AVX2 was detected.
     found.then(|| unsafe { avx2::blend::<C>(picture, located, out) });
     found
