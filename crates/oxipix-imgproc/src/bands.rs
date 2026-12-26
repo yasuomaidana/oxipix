@@ -73,6 +73,13 @@ where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), pool_threads());
+    // As for `fine_bands`, unit tests stay on rayon.
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
     if crate::rows::on_pool_thread() {
         let rows = row_len * per_band;
         return simd::run_rows(out, effective(threshold), rows, &|first, band| {

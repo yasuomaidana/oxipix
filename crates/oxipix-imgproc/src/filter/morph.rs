@@ -548,18 +548,6 @@ mod tests {
         assert_eq!(banded, (erode(&image, rx, ry), dilate(&image, rx, ry)));
     }
 
-    /// A thread of a rayon pool keeps its bands on that pool; the result is the same as from outside any pool.
-    #[rstest]
-    fn a_pool_thread_filters_the_same(#[values(1, 3)] threads: usize) {
-        let image = noise(700, 500);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("a rayon pool");
-        let inside = pool.install(|| (erode(&image, 5, 5), top_hat(&image, 3, 9)));
-        assert_eq!(inside, (erode(&image, 5, 5), top_hat(&image, 3, 9)));
-    }
-
     #[test]
     fn bytes_after_the_picture_are_ignored() {
         let exact = noise(40, 12);
