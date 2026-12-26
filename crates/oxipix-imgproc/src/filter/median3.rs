@@ -137,9 +137,9 @@ impl Pair<'_> {
 }
 
 /// Filters pairs of rows into `band`, the first being the rows `2 * first` and `2 * first + 1`. The last pair of
-/// a picture of odd height has only its upper row. The AVX2 lanes are taken where `WIDE` allows them and the CPU
-/// has them.
-pub(super) fn band3<'a, const CN: usize, const WIDE: bool>(
+/// a picture of odd height has only its upper row. The AVX2 lanes are taken where `rows.wide` allows them and
+/// the CPU has them.
+pub(super) fn band3<'a, const CN: usize>(
     rows: Rows<'_>,
     first: usize,
     band: OutBuf<'a>,
@@ -165,7 +165,7 @@ pub(super) fn band3<'a, const CN: usize, const WIDE: bool>(
             from,
         };
         #[cfg(target_arch = "x86_64")]
-        if use_avx2(WIDE) {
+        if use_avx2(rows.wide) {
             // SAFETY: `use_avx2` is true only when the CPU has AVX2.
             return unsafe { lines.write_avx2::<CN>(pair, len) };
         }
