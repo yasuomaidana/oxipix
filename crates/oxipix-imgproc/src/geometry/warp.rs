@@ -338,9 +338,19 @@ fn remap_row<const C: usize>(
     positions: &[(f32, f32)],
     black: bool,
 ) {
-    if source.remap_vector(positions, row, black) {
-        return;
-    }
+    // One line: coverage counts a generic function by its best instantiation, not by their union.
+    (!source.remap_vector(positions, row, black))
+        .then(|| remap_chunks(source, row, positions, black));
+}
+
+/// [`remap_row`] a chunk at a time, for the channel counts and processors with no vector pass of their own.
+#[inline(always)]
+fn remap_chunks<const C: usize>(
+    source: &Source<C>,
+    row: &mut [u8],
+    positions: &[(f32, f32)],
+    black: bool,
+) {
     let mut taps = Taps::<C>::new();
     for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
         // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.

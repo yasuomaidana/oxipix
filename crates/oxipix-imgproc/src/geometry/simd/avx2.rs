@@ -5,17 +5,18 @@
 
 use super::{Bounds, Located, Picture, rows};
 use std::arch::x86_64::{
-    __m256i, _CMP_GE_OQ, _CMP_LE_OQ, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi16,
-    _mm256_add_epi32, _mm256_add_ps, _mm256_and_ps, _mm256_and_si256, _mm256_broadcastsi128_si256,
-    _mm256_castps_si256, _mm256_castsi256_si128, _mm256_cmp_ps, _mm256_cmpeq_epi32,
-    _mm256_cvtepi32_epi64, _mm256_cvttps_epi32, _mm256_extracti128_si256, _mm256_loadu_ps,
-    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_min_epu32, _mm256_mul_ps, _mm256_mullo_epi16,
-    _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16,
-    _mm256_permute4x64_epi64, _mm256_set_epi64x, _mm256_set1_epi16, _mm256_set1_epi32,
-    _mm256_set1_ps, _mm256_setzero_ps, _mm256_setzero_si256, _mm256_shuffle_epi8,
-    _mm256_shuffle_epi32, _mm256_slli_epi16, _mm256_slli_epi32, _mm256_srli_epi32,
-    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_testz_si256,
-    _mm256_unpackhi_epi16, _mm256_unpacklo_epi16, _mm256_xor_si256,
+    __m256i, _CMP_GE_OQ, _CMP_LE_OQ, _mm_loadl_epi64, _mm_loadu_si128, _mm_storeu_si128,
+    _mm_unpacklo_epi64, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_ps, _mm256_and_ps,
+    _mm256_and_si256, _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi256_si128,
+    _mm256_cmp_ps, _mm256_cmpeq_epi32, _mm256_cmpgt_epi32, _mm256_cvtepi32_epi64,
+    _mm256_cvttps_epi32, _mm256_extracti128_si256, _mm256_loadu_ps, _mm256_loadu_si256,
+    _mm256_madd_epi16, _mm256_min_epu32, _mm256_mul_ps, _mm256_mullo_epi16, _mm256_mullo_epi32,
+    _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute4x64_epi64,
+    _mm256_set_epi64x, _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_set1_ps,
+    _mm256_setzero_ps, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
+    _mm256_slli_epi16, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256, _mm256_sub_epi16,
+    _mm256_sub_epi32, _mm256_testc_si256, _mm256_testz_si256, _mm256_unpackhi_epi16,
+    _mm256_unpacklo_epi16, _mm256_xor_si256,
 };
 
 /// Pixels blended in one step.
@@ -91,6 +92,9 @@ fn between(top: __m256i, bottom: __m256i, weights: __m256i) -> __m256i {
 /// The two rows of neighbours of eight pixels, four in each register: the eight bytes from each pixel offset
 /// (in pixels, not bytes) and from `down` bytes further on, zeros where `inside` is zero. The offset of a pixel
 /// that is not inside must be that of a pixel of the picture.
+///
+/// The bytes go from the picture straight into vector registers: collected in an array first, they would be read
+/// back wider than they were stored, which stalls the processor on every group.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn neighbourhoods<const C: usize>(
@@ -101,20 +105,27 @@ fn neighbourhoods<const C: usize>(
     let mut offsets = [0u32; LANES];
     // SAFETY: eight `u32` to write.
     unsafe { _mm256_storeu_si256(offsets.as_mut_ptr().cast(), pixels) };
-    let offsets = offsets.map(|pixel| pixel as usize * C);
-    let furthest = offsets.into_iter().fold(0, usize::max);
-    let (top, bottom) = if furthest < picture.whole {
+    // `pixel * C < whole` for every pixel; neither side is above `i32::MAX`, see `fits`.
+    let limit = _mm256_set1_epi32(picture.whole.div_ceil(C) as i32);
+    let near = _mm256_cmpgt_epi32(limit, pixels);
+    let (top, bottom) = if _mm256_testc_si256(near, _mm256_set1_epi32(-1)) == 1 {
         let start = picture.bytes.as_ptr();
-        // SAFETY: every offset is below `whole`, so eight bytes are inside the picture from it and from `down`
-        // bytes further on, see `Picture::new`; a `u64` is read without alignment.
-        let load = |at: usize| unsafe { start.add(at).cast::<u64>().read_unaligned() };
-        (offsets.map(load), offsets.map(|at| load(at + picture.down)))
+        let load = |k: usize, down: usize| {
+            // SAFETY: every offset is below `whole`, so eight bytes are inside the picture from it and from
+            // `down` bytes further on, see `Picture::new`.
+            unsafe { _mm_loadl_epi64(start.add(offsets[k] as usize * C + down).cast()) }
+        };
+        let two = |k: usize, down: usize| _mm_unpacklo_epi64(load(k, down), load(k + 1, down));
+        let row = |down: usize| {
+            [
+                _mm256_set_m128i(two(2, down), two(0, down)),
+                _mm256_set_m128i(two(6, down), two(4, down)),
+            ]
+        };
+        (row(0), row(picture.down))
     } else {
-        at_the_edge(picture, offsets)
+        at_the_edge(picture, offsets.map(|pixel| pixel as usize * C))
     };
-    let four =
-        |a: u64, b: u64, c: u64, d: u64| _mm256_set_epi64x(d as i64, c as i64, b as i64, a as i64);
-    let halves = |[a, b, c, d, e, f, g, h]: [u64; LANES]| [four(a, b, c, d), four(e, f, g, h)];
     let masks = [
         _mm256_cvtepi32_epi64(_mm256_castsi256_si128(inside)),
         _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(inside)),
@@ -125,15 +136,23 @@ fn neighbourhoods<const C: usize>(
             _mm256_and_si256(rows[1], masks[1]),
         ]
     };
-    (kept(halves(top)), kept(halves(bottom)))
+    (kept(top), kept(bottom))
 }
 
 /// [`neighbourhoods`] of a group that reaches the last bytes of the picture.
 #[cold]
 #[inline(never)]
-fn at_the_edge(picture: Picture, offsets: [usize; LANES]) -> ([u64; LANES], [u64; LANES]) {
+#[target_feature(enable = "avx2")]
+fn at_the_edge(picture: Picture, offsets: [usize; LANES]) -> ([__m256i; 2], [__m256i; 2]) {
     let taps = offsets.map(|at| rows(picture, at));
-    (taps.map(|tap| tap.0), taps.map(|tap| tap.1))
+    let four = |from: usize, row: fn((u64, u64)) -> u64| {
+        let lane = |k: usize| row(taps[from + k]) as i64;
+        _mm256_set_epi64x(lane(3), lane(2), lane(1), lane(0))
+    };
+    (
+        [four(0, |tap| tap.0), four(4, |tap| tap.0)],
+        [four(0, |tap| tap.1), four(4, |tap| tap.1)],
+    )
 }
 
 /// Eight blended pixels, four bytes each, from their neighbours (zeros outside the source) and their weights of
