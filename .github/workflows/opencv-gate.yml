@@ -1,162 +1,37 @@
-# oxipix against OpenCV on hosted runners, on demand. Usage: comparisons/README.md.
+# Temporary A/B experiment on a bench branch; deleted with it.
 name: opencv-gate
 permissions:
   contents: read
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: Branch, commit SHA or pull request number to measure
-        default: main
-      kernels:
-        description: Comma list of kernel names or patterns (empty = all)
-        default: ""
-      before_after:
-        description: Also build the merge base and report slowdowns
-        type: boolean
-        default: false
-      base:
-        description: Branch the merge base is taken with
-        default: main
-  # Until this file is on main: push a bench/run-* branch with comparisons/bench-request.txt.
   push:
     branches: ["bench/run-**"]
-
-env:
-  OPENCV_VERSION: 5.1.0
-
 jobs:
-  plan:
-    name: Resolve the request
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      head_sha: ${{ steps.resolve.outputs.head_sha }}
-      base_sha: ${{ steps.resolve.outputs.base_sha }}
-      kernels: ${{ steps.request.outputs.kernels }}
-      matrix: ${{ steps.request.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: request
-        env:
-          REF: ${{ inputs.ref }}
-          KERNELS: ${{ inputs.kernels }}
-          BASE: ${{ inputs.base }}
-          BEFORE_AFTER: ${{ inputs.before_after }}
-          REQUEST_FILE: ${{ github.event_name == 'push' && '../bench-request.txt' || '' }}
-        working-directory: comparisons/opencv-gate
-        run: python3 -B request.py
-      - id: resolve
-        env:
-          REF: ${{ steps.request.outputs.ref }}
-          BASE: ${{ steps.request.outputs.base }}
-          BEFORE_AFTER: ${{ steps.request.outputs.before_after }}
-        run: comparisons/opencv-gate/resolve.sh
-
-  opencv:
-    name: OpenCV from source (${{ matrix.os }})
+  ab:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/cache@v4
-        id: cv
-        with:
-          path: ~/cv
-          key: opencv-gate-${{ env.OPENCV_VERSION }}-${{ matrix.os }}-v1
-      - name: Build from source
-        if: steps.cv.outputs.cache-hit != 'true'
-        run: |
-          git clone -q --depth 1 --branch "$OPENCV_VERSION" https://github.com/opencv/opencv "$RUNNER_TEMP/opencv"
-          cmake -S "$RUNNER_TEMP/opencv" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$HOME/cv" -DBUILD_LIST=core,imgproc,features,geometry \
-            -DOPENCV_GENERATE_PKGCONFIG=ON -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF
-          cmake --build "$RUNNER_TEMP/build" -j "$(nproc)" --target install > /dev/null
-
-  gate:
-    name: gate ${{ matrix.platform }} ${{ matrix.shard }}/${{ matrix.shards }}
-    needs: [plan, opencv]
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+        replica: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: OpenCV from Homebrew
-        if: runner.os == 'macOS'
-        run: brew install opencv pkgconf
-      - name: Cached OpenCV
-        if: runner.os == 'Linux'
-        uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/cv
-          key: opencv-gate-${{ env.OPENCV_VERSION }}-${{ matrix.runner }}-v1
+          key: opencv-gate-5.1.0-ubuntu-24.04-v1
           fail-on-cache-miss: true
-      - name: Point at OpenCV
-        if: runner.os == 'Linux'
-        run: |
+      - run: |
           echo "PKG_CONFIG_PATH=$HOME/cv/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$HOME/cv/lib" >> "$GITHUB_ENV"
-      - name: Fetch the measured commits
-        env:
-          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
-          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
-        # A pull request from a fork is not in any branch; `plan` resolved it, fetch it by hash.
-        run: |
-          for sha in $HEAD_SHA $BASE_SHA; do
-            git cat-file -e "$sha^{commit}" 2>/dev/null || git fetch -q origin "$sha"
-          done
-      - name: Gate
-        timeout-minutes: 170
-        env:
-          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
-          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
-          KERNELS: ${{ needs.plan.outputs.kernels }}
-          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
-        run: comparisons/opencv-gate/run.sh "$SHARD"
+      - run: lscpu
+      - run: comparisons/ab/run.sh
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gate-${{ matrix.platform }}-${{ matrix.shard }}
-          path: comparisons/opencv-gate/results
-          overwrite: true
-
-  summary:
-    name: Ratio table
-    needs: [plan, gate]
-    if: always() && needs.plan.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: gate-*
-          path: ${{ runner.temp }}/results
-      - env:
-          PLATFORMS: macos-arm64,linux-arm64,linux-x86_64
-          RESULTS: ${{ runner.temp }}/results
-        run: |
-          status=0
-          python3 -B comparisons/opencv-gate/report.py "$RESULTS" > table.md || status=$?
-          cat table.md >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ratio-table
-          path: table.md
-          overwrite: true
+          name: ab-${{ matrix.replica }}
+          path: |
+            comparisons/opencv-gate/results
