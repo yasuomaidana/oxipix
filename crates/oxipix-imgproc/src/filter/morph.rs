@@ -218,11 +218,15 @@ fn filter_band<'a, const MAX: bool>(plane: &Plane, first: usize, band: OutBuf<'a
     let count = band.len() / width;
     let columns = (ry > FOLD_RADIUS).then(|| plane.table::<MAX>(first, count));
     // The rows folded down the columns: of this output row and, where two are folded together, of the next.
-    let mut lines = [(); 2].map(|()| vec![neutral::<MAX>(); width + 2 * rx]);
+    let paired = (1..HERK_RADIUS).contains(&ry);
+    let line = |len| vec![neutral::<MAX>(); len];
+    let mut lines = [
+        line(width + 2 * rx),
+        line(if paired { width + 2 * rx } else { 0 }),
+    ];
     let mut table = Table::default();
     let (mut herk, chunk) = (Herk::default(), 4 * ry.max(1));
     let use_herk = (HERK_RADIUS..=FOLD_RADIUS).contains(&ry);
-    let paired = (1..HERK_RADIUS).contains(&ry);
     band.write_rows(width, |k, dst| {
         let y = first + k;
         let [this, next] = &mut lines;
