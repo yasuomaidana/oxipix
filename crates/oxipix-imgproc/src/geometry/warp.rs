@@ -46,6 +46,7 @@ fn row_is_inside<const C: usize>(
 /// positions are bit for bit those of the general case. Such a row also reads the source in one run of columns:
 /// the pixels before and after it are never located or blended, and are cleared unless `row` is `black`
 /// already.
+#[inline(always)]
 fn fill_row<const C: usize>(source: &Source<C>, row: &mut [u8], map: &RowMap, black: bool) {
     let (u, v, du, dv) = (map.u, map.v, map.du, map.dv);
     if map.dw == 0.0 {
@@ -105,6 +106,7 @@ enum Positions<'a> {
 }
 
 /// Fills the rows of `band`, the first of which is destination row `first`, `width` pixels each.
+#[inline(always)]
 fn fill_band<const C: usize>(
     source: &Source<C>,
     positions: &Positions,
@@ -124,6 +126,37 @@ fn fill_band<const C: usize>(
     }
 }
 
+/// [`fill_band`] and its AVX2 build.
+#[cfg(target_arch = "x86_64")]
+type Fill<const C: usize> = unsafe fn(&Source<C>, &Positions, usize, (usize, &mut [u8]));
+
+/// [`fill_band`] compiled with AVX2 where the processor has it, so that the positions are located eight at a time.
+#[cfg(target_arch = "x86_64")]
+fn fill_band_here<const C: usize>(
+    source: &Source<C>,
+    positions: &Positions,
+    width: usize,
+    band: (usize, &mut [u8]),
+) {
+    #[target_feature(enable = "avx2")]
+    fn wide<const C: usize>(
+        source: &Source<C>,
+        positions: &Positions,
+        width: usize,
+        band: (usize, &mut [u8]),
+    ) {
+        fill_band(source, positions, width, band);
+    }
+    // A table rather than an `if`, so that no line is left to processors without AVX2.
+    let both: [Fill<C>; 2] = [fill_band::<C>, wide::<C>];
+    let found = std::arch::is_x86_feature_detected!("avx2");
+    // SAFETY: `wide`, the second entry, is taken only where AVX2 was detected.
+    unsafe { both[usize::from(found)](source, positions, width, band) }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+use fill_band as fill_band_here;
+
 /// What fills a band of whole destination rows: the number of its first row, and its bytes.
 type BandWork<'a> = dyn Fn(usize, &mut [u8]) + Sync + 'a;
 
@@ -140,7 +173,7 @@ fn sample<const C: usize>(
         return run(&|_, band: &mut [u8]| band.fill(0));
     }
     let source = Source::<C>::new(raw, size);
-    run(&|first, band: &mut [u8]| fill_band(&source, positions, width, (first, band)))
+    run(&|first, band: &mut [u8]| fill_band_here(&source, positions, width, (first, band)))
 }
 
 /// [`sample`] for `channels`-channel pixels. Not generic over the pixel type, so the channel dispatch is
@@ -298,6 +331,7 @@ pub fn warp_perspective_into<P>(
 }
 
 /// Fills one destination row of `C`-channel pixels from `positions`, the source position of each of its pixels.
+#[inline(always)]
 fn remap_row<const C: usize>(
     source: &Source<C>,
     row: &mut [u8],
@@ -634,6 +668,86 @@ mod tests {
         for (pixel, position) in used.pixels().zip(&map) {
             assert_eq!(*pixel, *remap(&image, &[*position], (1, 1)).get_pixel(0, 0));
         }
+    }
+
+    /// One channel of the fixed-point bilinear blend, one pixel at a time and with no vectors: the column in
+    /// 1/256 and the row in 1/4096 of a pixel, black outside the source.
+    fn blended(
+        image: &[u8],
+        (w, h): (usize, usize),
+        (channels, c): (usize, usize),
+        at: (f32, f32),
+    ) -> u8 {
+        let (u, v) = at;
+        if !(u >= 0.0 && v >= 0.0 && u <= (w - 1) as f32 && v <= (h - 1) as f32) {
+            return 0;
+        }
+        let (xi, yi) = ((u * 256.0).round() as usize, (v * 4096.0).round() as usize);
+        let (x, y) = (
+            (xi >> 8).min(w.saturating_sub(2)),
+            (yi >> 12).min(h.saturating_sub(2)),
+        );
+        let (fx, fy) = (xi - (x << 8), yi - (y << 12));
+        let p = |dx: usize, dy: usize| {
+            usize::from(image[((y + dy).min(h - 1) * w + (x + dx).min(w - 1)) * channels + c])
+        };
+        let row = |dy| p(0, dy) * (256 - fx) + p(1, dy) * fx;
+        let value = (row(0) * (4096 - fy) + row(1) * fy) >> 16;
+        ((value + 8) >> 4) as u8
+    }
+
+    /// Positions on, next to and far from the borders, exact halves of both fixed-point steps and values that are
+    /// not numbers, in rows of every length around the vector widths: every byte is that of [`blended`].
+    fn remap_equals_the_scalar_blend<P>()
+    where
+        P: Pixel<Subpixel = u8>,
+    {
+        let channels = usize::from(P::CHANNEL_COUNT);
+        for (w, h) in [(1, 1), (1, 5), (5, 1), (2, 2), (37, 9)] {
+            let data: Vec<u8> = (0..w * h * channels)
+                .map(|i| (i.wrapping_mul(167) >> 2) as u8 ^ (i as u8).wrapping_mul(29))
+                .collect();
+            let image = ImageBuffer::<P, _>::from_raw(w as u32, h as u32, data.clone()).unwrap();
+            let odd = [
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                1e30,
+                -1e30,
+                -0.0,
+                -1e-9,
+            ];
+            let along = |i: usize, side: usize, step: f32| match i % 23 {
+                k @ 0..7 => odd[k],
+                k @ 7..10 => (side - 1) as f32 + (k as f32 - 8.0) * step,
+                k => ((i * 7919 + k) % (side * 4096 + 1)) as f32 * step,
+            };
+            for width in (1..=20).chain([63, 64, 65, 200]) {
+                let map: Vec<(f32, f32)> = (0..width * 3)
+                    .map(|i| match i / width {
+                        // Wholly inside, so that groups take no pixel from outside.
+                        0 => ((i % w) as f32, (i % h) as f32 * 0.5),
+                        1 => (along(i, w, 1.0 / 512.0), along(i / 3, h, 1.0 / 8192.0)),
+                        _ => (along(i / 2, w, 1.0 / 4096.0), (i % h) as f32),
+                    })
+                    .collect();
+                let got = remap(&image, &map, (width as u32, 3)).into_raw();
+                let want: Vec<u8> = map
+                    .iter()
+                    .flat_map(|&at| (0..channels).map(move |c| (at, c)))
+                    .map(|(at, c)| blended(&data, (w, h), (channels, c), at))
+                    .collect();
+                assert_eq!(got, want, "{channels} channels, {w}x{h}, rows of {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn remap_equals_a_pixel_by_pixel_scalar_blend() {
+        remap_equals_the_scalar_blend::<Luma<u8>>();
+        remap_equals_the_scalar_blend::<image::LumaA<u8>>();
+        remap_equals_the_scalar_blend::<Rgb<u8>>();
+        remap_equals_the_scalar_blend::<image::Rgba<u8>>();
     }
 
     #[test]

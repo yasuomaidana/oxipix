@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
+- On x86_64 processors with AVX2, `geometry::warp::remap`, `warp_affine` and `warp_perspective` locate the source
+  positions on vectors and blend 3- and 4-channel pixels eight at a time. Every output byte is unchanged (OXI-189).
 - `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
   `remap`), and a new picture is cleared by the threads that fill it (OXI-170).
 - With `apple-pool`, a warp or `remap` called from outside a rayon pool runs on the spinning worker pool, whose

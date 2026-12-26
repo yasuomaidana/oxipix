@@ -19,7 +19,10 @@
 //! less than 1/16. The total stays under 0.6 of a level, so every channel is within one level of the same
 //! bilinear blend computed in `f32`.
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 use super::simd;
 use std::ops::Range;
 
@@ -69,6 +72,7 @@ impl<'a, const C: usize> Source<'a, C> {
     }
 
     /// Whether every one of `positions` lies at least one pixel inside the picture.
+    #[inline(always)]
     pub(crate) fn well_inside(&self, positions: [(f32, f32); 2]) -> bool {
         let (right, bottom) = (self.limit.0 - 1.0, self.limit.1 - 1.0);
         positions
@@ -77,6 +81,7 @@ impl<'a, const C: usize> Source<'a, C> {
     }
 
     /// Whether any of `positions` is inside the picture.
+    #[inline(always)]
     pub(crate) fn reads_any(&self, positions: &[(f32, f32)]) -> bool {
         let (right, bottom) = self.limit;
         // `&` and `|` without short cuts, so that the loop runs on vectors.
@@ -229,11 +234,13 @@ impl<const C: usize> Taps<C> {
     }
 
     /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
     #[inline(always)]
     fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
-        let colour = C == 3 || C == 4;
-        colour.then(|| {
+        (C == 3 || C == 4) && {
             let picture = simd::Picture::new(
                 source.pixels.as_flattened(),
                 source.width,
@@ -245,13 +252,15 @@ impl<const C: usize> Taps<C> {
                 fx: &self.fx,
                 fy: &self.fy,
             };
-            simd::blend::<C>(picture, located, out);
-        });
-        colour
+            simd::blend::<C>(picture, located, out)
+        }
     }
 
     /// There is no vector kernel for this target.
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     #[inline(always)]
     fn blend_vector(&self, _: &Source<C>, _: &mut [u8]) -> bool {
         false
@@ -350,6 +359,19 @@ mod tests {
                 assert_eq!(got, want, "{width}x{height}, chunk {k}, {n} pixels");
             }
         }
+    }
+
+    #[test]
+    fn colour_chunks_take_the_vector_kernel_where_the_cpu_has_one() {
+        #[cfg(target_arch = "x86_64")]
+        let wanted = std::arch::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let wanted = cfg!(all(target_arch = "aarch64", target_feature = "neon"));
+        let data = [7u8; 4 * 4 * 4];
+        let source = Source::<4>::new(&data, (4, 4));
+        let mut taps = Taps::<4>::new();
+        taps.locate::<false>(&source, 4, |_, x| (x, 1.0));
+        assert_eq!(taps.blend_vector(&source, &mut [0; 16]), wanted);
     }
 
     #[rstest]
