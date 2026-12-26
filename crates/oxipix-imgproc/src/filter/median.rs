@@ -8,6 +8,9 @@
 //! (`parallel`). Larger windows fall back to selecting the middle value of each window. Pixels outside the
 //! picture repeat the nearest edge pixel.
 
+use lanes::Lanes;
+pub(super) mod lanes;
+
 use super::median3::band3;
 use super::median5::band5;
 use crate::bands::{OutBuf, filled, for_each_band};
@@ -25,10 +28,10 @@ pub(super) type Lane = u8x32;
 /// `values[a] = min(values[a], values[b])` and `values[b] = max(..)` for every lane, with literal indices so
 /// the lanes stay in vector registers.
 #[inline(always)]
-pub(super) fn exchange<const N: usize>(values: &mut [Lane; N], a: usize, b: usize) {
+pub(super) fn exchange<L: Lanes, const N: usize>(values: &mut [L; N], a: usize, b: usize) {
     let (x, y) = (values[a], values[b]);
-    values[a] = x.min(y);
-    values[b] = x.max(y);
+    values[a] = x.lower(y);
+    values[b] = x.upper(y);
 }
 
 /// `[f(0), f(1), ...]` written out: around vector loads the compiler does not unroll `array::from_fn`, and builds
@@ -237,6 +240,28 @@ mod tests {
             window.sort_unstable();
             Luma([window[window.len() / 2]])
         })
+    }
+
+    /// The 3x3 bands with and without the lanes that need a run-time check, on every group of a row: the first,
+    /// those inside it and the ones at its end.
+    #[rstest]
+    #[case(90, 9)]
+    #[case(21, 8)]
+    #[case(12, 5)]
+    fn the_wide_and_the_portable_lanes_agree(#[case] width: usize, #[case] height: usize) {
+        let picture = seeded(width as u32 * 3, height as u32, 7).into_raw();
+        let rows = Rows {
+            data: &picture,
+            row_len: width * 3,
+            height,
+            channels: 3,
+        };
+        let [wide, portable] = [true, false].map(|allowed| {
+            filled(picture.len(), |out| {
+                median3::band3_with::<3>(allowed, rows, 0, out)
+            })
+        });
+        assert_eq!(wide, portable);
     }
 
     #[test]
