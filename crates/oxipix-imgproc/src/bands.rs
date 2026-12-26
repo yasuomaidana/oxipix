@@ -60,6 +60,31 @@ where
     split(effective(threshold), out, row_len, work)
 }
 
+/// [`for_each_band`] for a kernel that stays on a rayon pool of one thread: the caller asked for one thread, so the
+/// Apple pool, which has its own, is left alone.
+#[inline(always)]
+pub(crate) fn for_each_band_unless_single<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    // As for `fine_bands`, unit tests stay on rayon.
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    if crate::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
+        return simd::run_rows(out, effective(threshold), row_len, &work);
+    }
+    for_each_band(threshold, out, row_len, work)
+}
+
 /// [`for_each_band`] for a kernel that takes a few times longer than the ones the macOS floor was chosen for:
 /// `threshold` holds on every platform, and the portable path makes the shared bands of
 /// [`crate::rows::for_each_shared_band`]. They are cut once: splitting each of them again made 640x480
@@ -78,7 +103,7 @@ where
 }
 
 /// Threads of the machine, read once.
-fn pool_threads() -> usize {
+pub(crate) fn pool_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
