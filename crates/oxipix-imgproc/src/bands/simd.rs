@@ -10,6 +10,8 @@ use std::sync::{Condvar, Mutex, OnceLock, PoisonError, TryLockError};
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::{any::Any, cell::Cell, time::Duration, time::Instant};
 
+mod groups;
+
 fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
     let (ptr, len) = (slice.as_ptr().cast::<u8>(), slice.len());
     let done = fill(OutBuf(slice));

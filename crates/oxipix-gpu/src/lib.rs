@@ -71,6 +71,8 @@ pub use ops::hough::hough_lines_async;
 #[cfg(feature = "imgproc")]
 pub use ops::laplacian::Laplacian;
 #[cfg(feature = "imgproc")]
+pub use ops::median::{MedianBlur3x3, MedianBlur5x5};
+#[cfg(feature = "imgproc")]
 pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
 #[cfg(feature = "imgproc")]
 pub use ops::pyr_down::PyrDown;
