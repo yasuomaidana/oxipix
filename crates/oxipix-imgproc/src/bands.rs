@@ -1,7 +1,9 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod lines;
 mod simd;
 
+pub(crate) use lines::Lines;
 pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
@@ -120,7 +122,7 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0 && out.len() >= threshold {
+    if row_len > 0 && out.len() >= threshold && !crate::rows::on_single_thread_pool() {
         return dispatch_bands(out, row_len, work);
     }
     simd::run_rows(out, threshold, row_len, &work)

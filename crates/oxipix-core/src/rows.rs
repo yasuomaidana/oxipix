@@ -117,18 +117,26 @@ pub fn on_pool_thread() -> bool {
     false
 }
 
+/// Whether the calling thread belongs to a rayon pool of one thread: its caller asked for one thread, so a
+/// scheduler of its own has to stay off other threads. Always false without the `parallel` feature.
+#[must_use]
+pub fn on_single_thread_pool() -> bool {
+    #[cfg(feature = "parallel")]
+    {
+        on_pool_thread() && rayon::current_num_threads() == 1
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        false
+    }
+}
+
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
-/// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
-/// the pool woke and finished, so it takes bands itself, starting at once, alongside one task per other thread.
+/// part. The calling thread, whether or not it belongs to the pool, takes bands itself at once, alongside one task
+/// per other thread: a thread of the pool that split the bands as a parallel iterator does would hand them out
+/// one halving at a time, and the pool's other threads, asleep between calls, would reach them later.
 #[cfg(feature = "parallel")]
 fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
-    if on_pool_thread() {
-        use rayon::prelude::*;
-        out.par_chunks_mut(band_len)
-            .enumerate()
-            .for_each(|(band, rows)| work(band, rows));
-        return;
-    }
     let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
     let drain = || {
         // The lock is held only to take a band, never while `work` runs.
@@ -336,7 +344,7 @@ mod tests {
         );
     }
 
-    /// A thread of a pool splits the bands itself; the test above calls from outside one.
+    /// The bands are shared the same way from a thread of a pool; the tests above call from outside one.
     #[cfg(feature = "parallel")]
     #[test]
     fn fine_bands_visit_every_row_once_from_a_pool_thread() {
@@ -347,6 +355,7 @@ mod tests {
         pool.install(|| {
             assert!(on_pool_thread());
             fine_bands_visit_every_row_once(0, 37);
+            shared_bands_visit_every_row_once(0, 37);
         });
     }
 
@@ -401,9 +410,23 @@ mod tests {
         assert_eq!(starts, (0..bands).map(|b| b * per_band).collect::<Vec<_>>());
     }
 
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, true)]
+    #[case(2, false)]
+    fn only_a_pool_of_one_thread_is_single(#[case] threads: usize, #[case] single: bool) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a rayon pool");
+        assert_eq!(pool.install(on_single_thread_pool), single);
+        assert!(!on_single_thread_pool());
+    }
+
     #[test]
     fn a_test_thread_is_on_no_pool() {
         assert!(!on_pool_thread());
+        assert!(!on_single_thread_pool());
     }
 
     #[test]
