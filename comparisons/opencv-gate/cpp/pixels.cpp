@@ -21,6 +21,11 @@ static Op otsu() {
     return image([s](cv::Mat& o) { cv::threshold(s, o, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU); });
 }
 
+static Op adaptive() {
+    cv::Mat s = gray();
+    return image([s](cv::Mat& o) { cv::adaptiveThreshold(s, o, 255, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY, 25, 1); });
+}
+
 static Op in_range_hsv() {
     cv::Mat s = load("logo", 3);
     return image([s](cv::Mat& o) {
@@ -54,6 +59,7 @@ void add_pixels(Registry& r) {
     r["convert_scale"] = convert_scale;
     r["equalize_hist"] = equalize;
     r["otsu"] = otsu;
+    r["adaptive_threshold"] = adaptive;
     r["in_range_hsv"] = in_range_hsv;
     r["clahe"] = clahe;
     r["unsharp"] = unsharp;

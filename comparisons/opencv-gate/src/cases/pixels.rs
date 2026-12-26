@@ -12,6 +12,8 @@ pub const FAMILIES: &[Family] = &[
     equalize,
     #[cfg(feature = "threshold")]
     otsu,
+    #[cfg(feature = "adaptive")]
+    adaptive,
     #[cfg(feature = "hsv")]
     hsv,
     #[cfg(feature = "clahe")]
@@ -54,6 +56,15 @@ fn otsu(i: &Inputs, kernel: &str) -> Option<Op> {
     (kernel == "otsu").then(|| {
         let s = i.gray("coins");
         img(move || threshold::threshold_binary(&s, threshold::otsu_level(&s)))
+    })
+}
+
+#[cfg(feature = "adaptive")]
+fn adaptive(i: &Inputs, kernel: &str) -> Option<Op> {
+    use oxipix_imgproc::threshold::adaptive_threshold;
+    (kernel == "adaptive_threshold").then(|| {
+        let s = i.gray("gray");
+        img(move || adaptive_threshold(&s, 12, 1.0))
     })
 }
 
