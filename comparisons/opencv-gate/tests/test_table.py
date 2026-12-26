@@ -91,7 +91,7 @@ class Blocks(Stored):
         self.assertIn("[`opencv-gate` run 42](https://github.com/yasuomaidana/oxipix/actions/runs/42)", text)
         self.assertIn("at commit `aaaaaaa`", text)
         self.assertIn("- **linux-x86_64**: Some CPU, 4 threads (1 of 1 jobs); OpenCV 5.1.0; rustc 1.101.0 "
-                      "(x 2026-12-22); measured 2026-12-26; 1 jobs.", text)
+                      "(x 2026-12-22); measured 2026-12-26; 1 jobs; highest load average 1.0.", text)
 
     def test_a_kernel_row_shows_the_worst_ratio_per_thread_setting(self):
         rows = [raw("canny", 0.8), raw("canny", 1.3, mode="all"), raw("canny", 1.3, mode="all", rerun=True),

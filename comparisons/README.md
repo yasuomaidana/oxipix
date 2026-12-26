@@ -28,6 +28,18 @@ git push -u origin bench/run-mine
 
 Delete the branch afterwards. Keys: `ref`, `kernels`, `before_after`, `base`.
 
+### The tables of the READMEs
+
+The performance tables of `README.md` and `crates/oxipix-imgproc/README.md` are generated from the stored results of
+one whole run of `main` (`docs/research/opencv-parity/results/gate/main.jsonl`), and CI fails when they differ:
+
+```sh
+gh workflow run opencv-gate.yml -f ref=main              # no kernels, no before_after: every cell of main
+gh run download <run id> -D /tmp/gate
+python3 -B comparisons/opencv-gate/table.py --collect /tmp/gate --run <run id>
+python3 -B comparisons/opencv-gate/table.py              # then commit main.jsonl and the changed files
+```
+
 ### Reading the table
 
 See [opencv-gate/README.md](opencv-gate/README.md) for what is measured and the limits.
