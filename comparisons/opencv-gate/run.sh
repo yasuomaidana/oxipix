@@ -80,3 +80,4 @@ for _ in $(seq 60); do
 done
 echo "load before measuring: $load" | tee -a results/env.txt
 python3 -B gate.py --only "${KERNELS:-}" ${skip[@]+"${skip[@]}"} --builds "${builds#,}" --shard "$1" --out results
+python3 -B accuracy.py --only "${KERNELS:-}" --build "head-$first" --shard "$1" --out results

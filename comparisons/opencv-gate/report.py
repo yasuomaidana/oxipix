@@ -92,6 +92,32 @@ def missing(found):
     return sorted(set(filter(None, os.environ.get("PLATFORMS", "").split(","))) - have)
 
 
+def accuracy(root):
+    """The output comparison of every platform as a table; empty without one."""
+    rows, platforms = {}, set()
+    for job in sorted(root.glob("gate-*/accuracy.jsonl")):
+        platform = re.sub(r"^gate-|-\d+$", "", job.parent.name)
+        platforms.add(platform)
+        for x in map(json.loads, job.read_text().splitlines()):
+            rows.setdefault((x["kernel"], x["size"]), {})[platform] = x
+    if not rows:
+        return ""
+    columns = sorted(platforms)
+    text = ("\n## Output difference\n\nWhole outputs, without timing; **❗** over the limit.\n\n"
+            "| kernel | size | limit | " + " | ".join(columns) + " |\n|---|---|---|" + "---:|" * len(columns) + "\n")
+    for (kernel, size), by in sorted(rows.items()):
+        rule = next((x["rule"] for x in by.values() if "rule" in x), "")
+        cells = " | ".join(difference(by[c]) if c in by else "" for c in columns)
+        text += f"| {kernel} | {size} | {rule} | {cells} |\n"
+    return text
+
+
+def difference(x):
+    if "value" not in x:
+        return "n/a" if "unavailable" in x.get("failed", "") else "**error** ❗"
+    return f"{x['value']:.3g}" if x["ok"] else f"**{x['value']:.3g}** ❗"
+
+
 def render(found, env):
     head, line, flagged, above, slower = table(found)
     text = (f"## oxipix / OpenCV\n\n{environment(env)}\n"
@@ -109,6 +135,7 @@ def render(found, env):
 def main():
     found, env = read(Path(sys.argv[1]))
     print(render(found, env))
+    print(accuracy(Path(sys.argv[1])))
     gone = missing(found)
     if gone:
         sys.exit(f"no OpenCV ratio from: {', '.join(gone)}")

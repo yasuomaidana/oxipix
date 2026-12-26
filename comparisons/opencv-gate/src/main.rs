@@ -1,10 +1,13 @@
 //! `cvg-bench prep <data> <assets>`: writes the raw input pictures both sides read.
 //! `cvg-bench cell <data> <kernel> <WxH> <mode>`: one round of one cell, as JSON.
+//! `cvg-bench compare <data> <kernel> <WxH> <file>`: how far one output is from the one OpenCV wrote to the file.
 //! Modes: `one` (rayon pool of 1, process CPU time), `all` (inside a pool of all threads, wall clock, as the guide
 //! harness does), `direct` (called from the main thread, outside any pool, wall clock).
 
 mod cases;
+mod compare;
 mod inputs;
+mod page;
 mod sample;
 
 use sample::{Clock, sample, spaced};
@@ -15,16 +18,27 @@ fn main() {
     match a[1].as_str() {
         "prep" => inputs::prep(Path::new(&a[2]), Path::new(&a[3]), &a[4..]),
         "cell" => cell(Path::new(&a[2]), &a[3], &a[4], &a[5]),
+        "compare" => compare(Path::new(&a[2]), &a[3], &a[4], Path::new(&a[5])),
         other => panic!("unknown command {other}"),
     }
 }
 
-fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
+fn build(data: &Path, kernel: &str, size: &str) -> cases::Op {
     let (w, h) = inputs::parse_size(size);
-    let Some(mut op) = cases::build(&inputs::Inputs::new(data, w, h), kernel) else {
+    cases::build(&inputs::Inputs::new(data, w, h), kernel).unwrap_or_else(|| {
         eprintln!("unavailable at this ref: {kernel}");
         std::process::exit(3);
-    };
+    })
+}
+
+fn compare(data: &Path, kernel: &str, size: &str, theirs: &Path) {
+    let ours = build(data, kernel, size)(true).expect("an output");
+    let theirs = std::fs::read(theirs).expect("the output of OpenCV");
+    println!("{}", compare::report(&ours.data, &theirs));
+}
+
+fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
+    let mut op = build(data, kernel, size);
     let (threads, clock) = match mode {
         "one" => (Some(1), Clock::Cpu),
         "all" => (Some(0), Clock::Wall),
@@ -34,7 +48,7 @@ fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
     };
     let apart = mode.starts_with("spaced");
     let mut run = move || {
-        let d = op(true).expect("a fingerprint");
+        let d = op(true).expect("a fingerprint").digest;
         let mut call = || {
             op(false);
         };

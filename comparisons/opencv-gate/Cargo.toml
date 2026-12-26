@@ -7,13 +7,16 @@ publish = false
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+oxipix-core = { path = "../../crates/oxipix-core" }
 oxipix-imgproc = { path = "../../crates/oxipix-imgproc", default-features = false, features = ["parallel"] }
+oxipix-mosaic = { path = "../../crates/oxipix-mosaic", default-features = false, features = ["parallel"] }
+oxipix-vectorize = { path = "../../crates/oxipix-vectorize" }
 rayon = "1"
 cpu-time = "1"
 
 [features]
 default = ["apple-pool"]
-apple-pool = ["oxipix-imgproc/apple-pool"]
+apple-pool = ["oxipix-imgproc/apple-pool", "oxipix-mosaic/apple-pool"]
 # One feature per kernel family: `run.sh` leaves out a family that does not compile against the measured ref.
 arith = []
 contours = []
@@ -40,6 +43,11 @@ pyrup = []
 distance = []
 fast = []
 circles = []
+# Whole A4 pages and 12 MP photos, with the parameters of a document pipeline.
+page = []
+pageresize = []
+mosaic = []
+vectorize = []
 
 # Same profile as a plain `cargo build --release`; the empty table keeps this package out of the root workspace.
 [workspace]

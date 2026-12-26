@@ -2,9 +2,12 @@
 from fnmatch import fnmatchcase
 
 S, T, V, TUT, HD, UHD, SQ = "256x256", "451x300", "640x480", "868x600", "1920x1080", "3840x2160", "384x303"
+# A4 at 150 and 300 dpi, and a 12 MP photo.
+A4, A4_300, PHOTO = "1240x1754", "2480x3508", "4000x3000"
 STD = [S, T, V, HD, UHD]
 SMALL = [T, HD]
 WIDE = [SQ, T, V, HD, UHD]
+PAGES = [A4, A4_300, PHOTO]
 
 
 def _morph():
@@ -36,6 +39,17 @@ TABLE = [
     (STD + ["320x240"], ["in_range_hsv"]),
     ([S, SQ, T, V, HD, UHD], ["distance_coins", "distance_blobs"]),
     (SMALL, ["sobel_x", "pyrup_c3", "clahe", "unsharp", "laplaciansharpen", "fast", "undistort"]),
+    # Single planes and RGBA pictures with the parameters of a document pipeline.
+    (PAGES, ["page_gray", "page_otsu", "page_otsu_level", "page_otsu_vectorize", "page_planes"]),
+    (PAGES, ["page_box15", "page_clahe", "page_median3", "page_open1", "page_close1", "page_unsharp",
+             "page_laplacian"]),
+    (PAGES, ["page_components4", "page_components8", "page_contours", "page_measures", "page_hough"]),
+    (PAGES, ["page_skew", "page_undistort", "page_unwarp", "page_crop", "page_dewarp", "page_resize_1_2"]),
+    # A photo is not enlarged.
+    ([A4, A4_300], ["page_resize_2_1", "page_resize_3_2"]),
+    (PAGES, ["page_phash", "page_dhash", "page_overlap", "page_drift", "page_stitch_down", "page_stitch_across",
+             "page_stitch_frames", "page_panorama",
+             "page_panorama_scene", "page_vectorize"]),
 ]
 
 
@@ -74,10 +88,13 @@ def rounds_for(kernel, size, base):
     return max(base, 15) if kernel.startswith(("median", "remap")) else base
 
 
+DIRECT = ("gaussian", "canny", "hough_lines", "warp", "remap", "median", "page_")
+
+
 def modes_for(kernel, size):
     """`direct` (outside any pool) everywhere at two sizes, and at every size for the pool-sensitive kernels."""
     modes = ["one", "all"]
-    if size in SMALL or kernel.startswith(("gaussian", "canny", "hough_lines", "warp", "remap", "median")):
+    if size in SMALL or kernel.startswith(DIRECT):
         modes.append("direct")
     if kernel.startswith(("median", "remap")):
         modes += ["spaced", "spacedall"]
