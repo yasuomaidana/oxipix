@@ -5,6 +5,9 @@ S, T, V, TUT, HD, UHD, SQ = "256x256", "451x300", "640x480", "868x600", "1920x10
 STD = [S, T, V, HD, UHD]
 SMALL = [T, HD]
 WIDE = [SQ, T, V, HD, UHD]
+# `kernel size` pairs a platform leaves out (run.sh passes them as --skip): OpenCV needs over 20 s per call for the
+# 4K dense-noise tree on the hosted Mac.
+SKIP = {"macos-arm64": ("contours_dense 3840x2160",)}
 
 
 def _morph():

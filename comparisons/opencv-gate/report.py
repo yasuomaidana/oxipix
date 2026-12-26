@@ -9,7 +9,8 @@ import re
 import sys
 from pathlib import Path
 
-BAR = 1.05
+from verdict import BAR, confirmed, failure, ratio, shown
+
 # Under the 1 MiB limit of a job summary.
 LIMIT = 900_000
 
@@ -30,15 +31,6 @@ def read(root):
     return found, env
 
 
-def ratios(runs):
-    """The ratios to OpenCV of the first run and of the re-run."""
-    return [x.get("r") if x else None for x in runs]
-
-
-def repeats(values):
-    return all(v is not None and v > BAR for v in values)
-
-
 def against_base(sides):
     """oxipix head / oxipix base of both runs."""
     head, base = sides.get("head", [None, None]), sides.get("base", [None, None])
@@ -46,40 +38,42 @@ def against_base(sides):
 
 
 def cell(sides):
-    """The text of one table cell, and whether it is above the bar twice, and whether it is a repeated slowdown."""
+    """The text of one table cell and its flags: `above` (above the bar, and the re-run does not contradict it),
+    `once` (above the bar only in the first run) and `slower` (slower than the merge base, same rule)."""
     first, again = sides.get("head", [None, None])
     if first is None:
-        return "", False, False
-    if "error" in first:
-        return ("n/a" if "unavailable" in first["error"] else "error"), False, False
-    above, slower = repeats(ratios([first, again])), repeats(against_base(sides))
-    text = f"**{first['r']:.2f}** ❗" if above else f"{first['r']:.2f}"
-    if again and again.get("r") is not None:
-        text += f" ({again['r']:.2f})"
-    delta = against_base(sides)[0]
-    if delta is not None:
-        text += f" ×{delta:.2f}" + (" 🐢" if slower else "")
-    if not first["parity"]:
-        text += " ≠"
-    return text, above, slower
+        return "", set()
+    # A parity mismatch keeps its ratio here and gets a mark below.
+    state = failure(dict(first, parity=True))
+    if state:
+        return state, set()
+    r, second, deltas = ratio(first), ratio(again), against_base(sides)
+    flags = {"above" if confirmed(r, second) else "once"} if r > BAR else set()
+    flags |= {"slower"} if confirmed(*deltas) else set()
+    text = f"**{shown(r)}** ❗" if "above" in flags else shown(r)
+    if second is not None:
+        text += f" ({shown(second)})"
+    if deltas[0] is not None:
+        text += f" ×{deltas[0]:.2f}" + (" 🐢" if "slower" in flags else "")
+    return text + ("" if first.get("parity", True) else " ≠"), flags
 
 
 def table(found):
+    """The head line, the line of every row, and the rows that carry each flag (`blank`: a column without a cell)."""
     columns = sorted({k[:2] for k in found})
-    rows, marked, slowed = {}, set(), set()
+    rows, flagged = {}, {"above": set(), "once": set(), "slower": set(), "blank": set()}
     for key, sides in found.items():
         column, row = key[:2], key[2:]
-        text, above, slower = cell(sides)
+        text, flags = cell(sides)
         rows.setdefault(row, {})[column] = text
-        if above:
-            marked.add(row)
-        if slower:
-            slowed.add(row)
+        for flag in flags:
+            flagged[flag].add(row)
+    flagged["blank"] = {row for row, by in rows.items() if any(not by.get(c) for c in columns)}
     head = "| kernel | size | mode | " + " | ".join(" ".join(c) for c in columns) + " |\n"
     head += "|---|---|---|" + "---:|" * len(columns) + "\n"
     line = {row: "| " + " | ".join(row) + " | " + " | ".join(by.get(c, "") for c in columns) + " |\n"
             for row, by in rows.items()}
-    return head, line, marked | slowed, len(marked), len(slowed)
+    return head, line, flagged
 
 
 def environment(env):
@@ -88,21 +82,24 @@ def environment(env):
 
 def missing(found):
     """Expected platforms without a single ratio."""
-    have = {k[0] for k, sides in found.items() if any(x is not None for x in ratios(sides.get("head", [None])))}
+    have = {k[0] for k, sides in found.items() if any(ratio(x) is not None for x in sides.get("head", [None]))}
     return sorted(set(filter(None, os.environ.get("PLATFORMS", "").split(","))) - have)
 
 
 def render(found, env):
-    head, line, flagged, above, slower = table(found)
+    head, line, flagged = table(found)
     text = (f"## oxipix / OpenCV\n\n{environment(env)}\n"
-            f"Ratio of lower quartiles; `(x)` is the in-job re-run; **❗** above {BAR} in both runs; "
-            f"`×y` is ref / merge base (🐢 above {BAR} in both runs); ≠ parity mismatch (different work); "
+            f"Ratio of lower quartiles; `(x)` is the in-job re-run; **❗** above {BAR} and not at or below it in the "
+            f"re-run; `×y` is ref / merge base (🐢 above {BAR}, same rule); ≠ parity mismatch (different work); "
             "n/a the ref lacks the API.\n\n"
-            f"Rows with a cell above {BAR}: {above}. Rows with a repeated slowdown: {slower}.\n\n")
+            f"Rows with a cell above {BAR}: {len(flagged['above'])}. "
+            f"Rows with a repeated slowdown: {len(flagged['slower'])}. "
+            f"Rows with a cell above {BAR} only in the first run (not marked): {len(flagged['once'])}. "
+            f"Rows with an empty cell (not measured on that column): {len(flagged['blank'])}.\n\n")
     body = "".join(line[row] for row in sorted(line))
     if len((text + body).encode()) > LIMIT:
         text += "The full table is too large for a summary: only flagged rows are shown (all rows: the artifacts).\n\n"
-        body = "".join(line[row] for row in sorted(flagged))
+        body = "".join(line[row] for row in sorted(flagged["above"] | flagged["slower"]))
     return (text + head + body).encode()[:LIMIT].decode(errors="ignore")
 
 
