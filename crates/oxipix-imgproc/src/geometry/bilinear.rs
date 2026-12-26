@@ -45,6 +45,32 @@ const LANES: [f32; CHUNK] = {
     lanes
 };
 
+/// A rounded position in fixed point as `u32`: negative values and NaN give 0.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn fixed(x: f32) -> u32 {
+    x as u32
+}
+
+/// A rounded position in fixed point as `u32`: negative values and NaN give 0.
+///
+/// x86_64 has no unsigned conversion before AVX-512 and the saturating cast is not vectorized there (16 conversions
+/// with their range checks for every eight pixels), so this one goes through `i32`, in two halves of the range. It
+/// differs from `x as u32` only from 2^32 up, a position no picture of fewer than a million rows has inside it.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn fixed(x: f32) -> u32 {
+    const HALF: f32 = 2_147_483_648.0;
+    /// The largest `f32` below 2^32.
+    const MOST: f32 = 4_294_967_040.0;
+    let x = x.max(0.0).min(MOST);
+    let high = x >= HALF;
+    let low = if high { x - HALF } else { x };
+    // SAFETY: `low` is not NaN (`max` drops it) and lies in `0.0..=MOST - HALF`, which `i32` holds.
+    let low = unsafe { low.to_int_unchecked::<i32>() };
+    low.cast_unsigned() | (u32::from(high) << 31)
+}
+
 /// The source picture as the sampler reads it.
 pub(crate) struct Source<'a, const C: usize> {
     pixels: &'a [[u8; C]],
@@ -185,7 +211,7 @@ impl<const C: usize> Taps<C> {
             // `&` rather than `&&`: no branches, so the loop stays on vectors.
             let inside =
                 INSIDE || (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
-            let (xi, yi) = ((u * sx).round() as u32, (v * sy).round() as u32);
+            let (xi, yi) = (fixed((u * sx).round()), fixed((v * sy).round()));
             let (x0, y0) = (
                 (xi >> X_BITS).min(source.last.0),
                 (yi >> Y_BITS).min(source.last.1),
@@ -359,6 +385,20 @@ mod tests {
                 assert_eq!(got, want, "{width}x{height}, chunk {k}, {n} pixels");
             }
         }
+    }
+
+    #[rstest]
+    #[case::not_a_number(f32::NAN)]
+    #[case::minus_infinity(f32::NEG_INFINITY)]
+    #[case::negative(-3.0)]
+    #[case::zero(0.0)]
+    #[case::small(4097.0)]
+    #[case::below_half(2_147_483_520.0)]
+    #[case::half(2_147_483_648.0)]
+    #[case::above_half(3_000_000_000.0)]
+    #[case::most(4_294_967_040.0)]
+    fn a_fixed_position_is_the_saturating_cast(#[case] x: f32) {
+        assert_eq!(fixed(x), x as u32);
     }
 
     #[test]
