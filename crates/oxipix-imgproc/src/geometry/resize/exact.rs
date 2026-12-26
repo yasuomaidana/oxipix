@@ -2,6 +2,8 @@
 //! and one rounding after the vertical blend. Unlike `INTER_LINEAR`, every build of OpenCV produces the same
 //! bytes; it is what `cv::ORB` builds its pyramid with.
 
+mod columns_first;
+
 use super::for_each_band;
 use super::simd::{self, OutBuf};
 use super::{Picture, Size};
@@ -183,43 +185,88 @@ pub(crate) fn horizontal_scalar<'a>(
     out.fill_chunks::<1>(|i, o| o[0] = element(v, columns, from + i))
 }
 
-/// What an exact resize of one size needs besides the pixels: the columns and the taps of the rows.
+/// What an exact resize of one size needs besides the pixels: the columns, per element for the table gather and
+/// per pixel for the other order, and the taps of the rows.
 pub(crate) struct Setup {
     columns: Columns,
+    across: Vec<Tap>,
     rows: Vec<Tap>,
 }
 
 impl Setup {
     /// The setup of a resize of `channels`-channel pictures from `s` to `d`.
     pub(crate) fn new(channels: usize, s: Size, d: Size) -> Self {
+        let across = taps(s.width, d.width);
         Self {
-            columns: Columns::new(&taps(s.width, d.width), channels),
+            columns: Columns::new(&across, channels),
+            across,
             rows: taps(s.height, d.height),
         }
     }
 }
 
+/// What every band of one exact resize reads.
+struct Job<'s> {
+    source: Picture<'s>,
+    setup: &'s Setup,
+    /// Bytes of an output row and of a source row.
+    row_len: usize,
+    stride: usize,
+}
+
+impl Job<'_> {
+    /// Source row `i`.
+    fn line(&self, i: usize) -> &[u8] {
+        &self.source.data[i * self.stride..][..self.stride]
+    }
+}
+
+/// Writes the output rows of a band, the first of which is row `first` of the picture.
+type BandKernel = for<'a> fn(&Job, usize, OutBuf<'a>) -> &'a mut [u8];
+
+/// The rows first and then a table gather over the blended row: the order for NEON.
+fn rows_first<'a>(job: &Job, first: usize, band: OutBuf<'a>) -> &'a mut [u8] {
+    let columns = &job.setup.columns;
+    let mut blended = vec![0u16; columns.reach().max(job.stride)];
+    band.write_rows(job.row_len, |k, row| {
+        let tap = job.setup.rows[first + k];
+        simd::exact_vertical(
+            job.line(tap.first),
+            job.line(tap.second),
+            tap.weight,
+            &mut blended[..job.stride],
+        );
+        simd::exact_horizontal(&blended, columns, row)
+    })
+}
+
 /// Resizes `source` into `out` like `cv::resize(..., INTER_LINEAR_EXACT)`.
 pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
-    let channels = source.channels;
-    let setup = super::cache::exact(channels, source.size, target);
-    let (columns, rows) = (&setup.columns, &setup.rows);
-    let row_len = target.width * channels;
-    let stride = source.size.width * channels;
-    for_each_band(out, row_len, |first, band| {
-        let mut blended = vec![0u16; columns.reach().max(stride)];
-        band.write_rows(row_len, |k, row| {
-            let tap = rows[first + k];
-            let line = |i: usize| &source.data[i * stride..][..stride];
-            simd::exact_vertical(
-                line(tap.first),
-                line(tap.second),
-                tap.weight,
-                &mut blended[..stride],
-            );
-            simd::exact_horizontal(&blended, columns, row)
-        })
-    })
+    // Both orders give the same bytes; without the NEON gather the columns first are the faster one.
+    let kernels: [BandKernel; 2] = [columns_first::band, rows_first];
+    resize_with(
+        kernels[usize::from(cfg!(target_arch = "aarch64"))],
+        source,
+        out,
+        target,
+    )
+}
+
+/// [`resize_into`] with a chosen order of the two passes.
+fn resize_with<'a>(
+    kernel: BandKernel,
+    source: Picture,
+    out: OutBuf<'a>,
+    target: Size,
+) -> &'a mut [u8] {
+    let setup = super::cache::exact(source.channels, source.size, target);
+    let job = Job {
+        source,
+        setup: &setup,
+        row_len: target.width * source.channels,
+        stride: source.size.width * source.channels,
+    };
+    for_each_band(out, job.row_len, |first, band| kernel(&job, first, band))
 }
 
 #[cfg(test)]
@@ -251,7 +298,7 @@ mod tests {
     }
 
     /// OpenCV's order: the columns first (kept in 16 bits), then the rows, one rounding at the end.
-    fn columns_first(
+    fn reference(
         data: &[u8],
         channels: usize,
         (sw, sh): (usize, usize),
@@ -277,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_first_gives_the_bytes_of_columns_first() {
+    fn both_orders_give_the_bytes_of_columns_first() {
         for channels in 1..=4usize {
             for (s, d) in [
                 ((9, 7), (5, 11)),
@@ -296,21 +343,18 @@ mod tests {
                     },
                     channels,
                 };
-                let got = simd::filled(d.0 * d.1 * channels, |buf| {
-                    resize_into(
-                        picture,
-                        buf,
-                        Size {
-                            width: d.0,
-                            height: d.1,
-                        },
-                    )
-                });
-                assert_eq!(
-                    got,
-                    columns_first(&data, channels, s, d),
-                    "{channels} channels {s:?} -> {d:?}"
-                );
+                let target = Size {
+                    width: d.0,
+                    height: d.1,
+                };
+                let want = reference(&data, channels, s, d);
+                let orders: [BandKernel; 2] = [rows_first, super::columns_first::band];
+                for kernel in orders {
+                    let got = simd::filled(d.0 * d.1 * channels, |buf| {
+                        resize_with(kernel, picture, buf, target)
+                    });
+                    assert_eq!(got, want, "{channels} channels {s:?} -> {d:?}");
+                }
             }
         }
     }

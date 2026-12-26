@@ -34,7 +34,7 @@ use simd::OutBuf;
 
 /// Output elements below which a resize runs on the calling thread. The kernels take tens of microseconds for a
 /// small picture, so the pool that spins (Apple) pays from 16 K elements. A rayon pool has to wake its threads:
-/// that pays from 128 K elements on Apple targets and from 64 K elsewhere.
+/// that pays from 128 K elements on Apple targets and from 32 K elsewhere.
 #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
 const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
     feature = "apple-pool",
@@ -45,7 +45,7 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
 } else if cfg!(target_vendor = "apple") {
     1 << 17
 } else {
-    1 << 16
+    1 << 15
 };
 
 /// Output elements below which a resize outside Apple targets is split in one band per thread: a short call does
@@ -53,8 +53,9 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
 #[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
 const STRIPES_FROM: usize = 1 << 18;
 
-/// The bands of the resize kernels. On the Apple pool they are stripes of about 32 KB; on the rayon pool too, with
-/// the calling thread taking part, except that outside Apple targets a small picture gets one band per thread.
+/// The bands of the resize kernels. On the Apple pool they are stripes of about 32 KB; on the rayon pool too on
+/// Apple targets, with the calling thread taking part. Outside them a small picture gets one band per thread and a
+/// larger one eight.
 pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
@@ -65,13 +66,11 @@ where
         return crate::bands::for_each_short_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
         #[cfg(not(all(feature = "apple-pool", target_vendor = "apple")))]
         {
+            #[cfg(target_vendor = "apple")]
             let stripes = (out.len() >> 15).clamp(1, 128);
             #[cfg(not(target_vendor = "apple"))]
-            let stripes = if out.len() < STRIPES_FROM {
-                rayon::current_num_threads()
-            } else {
-                stripes
-            };
+            let stripes =
+                rayon::current_num_threads() * if out.len() < STRIPES_FROM { 1 } else { 8 };
             return out.spread(PARALLEL_MIN_ELEMENTS, row_len, stripes, &work);
         }
     }
