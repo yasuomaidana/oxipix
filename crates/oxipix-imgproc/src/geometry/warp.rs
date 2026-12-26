@@ -107,9 +107,11 @@ fn fill_band<'b, const C: usize>(
     width: usize,
     (first, band): (usize, OutBuf<'b>),
 ) -> &'b mut [u8] {
-    band.write_rows((width * C).max(1), |k, row| {
-        let y = first + k;
-        let mut out = row.writer();
+    // A plain loop: in a closure given to a function that is not inlined, the work would be compiled outside the
+    // AVX2 build of this function, and without AVX2.
+    let rows = band.len() / (width * C).max(1);
+    let mut out = band.writer();
+    for y in first..first + rows {
         match positions {
             Positions::Rows(row_map) => {
                 fill_row::<C>(source, &mut out, width, &row_map(y as f32));
@@ -118,8 +120,8 @@ fn fill_band<'b, const C: usize>(
                 remap_row::<C>(source, &mut out, &map[y * width..][..width]);
             }
         }
-        out.finish()
-    })
+    }
+    out.finish()
 }
 
 /// [`fill_band`] and its AVX2 build.

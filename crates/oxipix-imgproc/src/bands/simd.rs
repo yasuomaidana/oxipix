@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex, OnceLock, PoisonError, TryLockError};
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::{any::Any, cell::Cell, time::Duration, time::Instant};
 
+#[inline(always)]
 fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
     let (ptr, len) = (slice.as_ptr().cast::<u8>(), slice.len());
     let done = fill(OutBuf(slice));
@@ -667,7 +668,7 @@ mod writer_tests {
     fn a_writer_cannot_write_past_the_end() {
         filled(2, |out| {
             let mut writer = out.writer();
-            writer.with(3, |out| out.fill_zeroed(|_| {}));
+            writer.zeros(3);
             writer.finish()
         });
     }
