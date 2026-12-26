@@ -1,6 +1,6 @@
 //! Threshold against the mean of the window around each pixel.
 
-use crate::rows::{clamp_row, for_each_band, pad_row};
+use crate::rows::{clamp_row, for_each_band};
 use image::GrayImage;
 
 /// Largest radius whose window sums, times a grey level and an offset, fit 32 bits.
@@ -44,11 +44,59 @@ pub fn adaptive_threshold(image: &GrayImage, radius: u32, offset: f32) -> GrayIm
     if out.is_empty() {
         return out;
     }
-    let (row_len, radius) = (width as usize, radius as usize);
+    let radius = radius as usize;
     // A difference of two grey levels is never beyond 255, so a larger offset changes nothing.
-    let offset = offset.ceil().clamp(-256.0, 256.0) as i32;
-    for_each_band(&mut out, row_len, |first, band| {
-        let mut window = Window::new(image.as_raw(), row_len, radius, first);
+    let offset = offset.ceil().clamp(-256.0, 256.0) as i16;
+    if radius <= NARROW_RADIUS {
+        threshold::<u16>(image, radius, offset, &mut out);
+    } else {
+        threshold::<i32>(image, radius, offset, &mut out);
+    }
+    out
+}
+
+/// Largest radius whose window area fits an `i16` (and so its column sums a `u16`): twice the lanes for the sums, and
+/// a multiplication that every target has in vectors.
+const NARROW_RADIUS: usize = 90;
+
+/// A number that holds the sum of a column of the window.
+trait Column: Copy + Default + Send {
+    /// The sum after one pixel entered the column and one left it.
+    fn slide(self, enters: u8, leaves: u8) -> Self;
+    fn wide(self) -> i32;
+    /// `area * level`, for an area whose column sums fit the type.
+    fn product(area: i32, level: i16) -> i32;
+}
+
+impl Column for u16 {
+    fn slide(self, enters: u8, leaves: u8) -> Self {
+        self.wrapping_add(enters.into()).wrapping_sub(leaves.into())
+    }
+    fn wide(self) -> i32 {
+        self.into()
+    }
+    fn product(area: i32, level: i16) -> i32 {
+        i32::from(area as i16) * i32::from(level)
+    }
+}
+
+impl Column for i32 {
+    fn slide(self, enters: u8, leaves: u8) -> Self {
+        self + Self::from(enters) - Self::from(leaves)
+    }
+    fn wide(self) -> i32 {
+        self
+    }
+    fn product(area: i32, level: i16) -> i32 {
+        area * i32::from(level)
+    }
+}
+
+/// [`adaptive_threshold`] of a picture that is not empty, with column sums of type `T`.
+fn threshold<T: Column>(image: &GrayImage, radius: usize, offset: i16, out: &mut GrayImage) {
+    let row_len = image.width() as usize;
+    for_each_band(out, row_len, |first, band| {
+        let mut window = Window::<T>::new(image.as_raw(), row_len, radius, first);
         for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
             if k > 0 {
                 window.move_to(first + k);
@@ -56,35 +104,34 @@ pub fn adaptive_threshold(image: &GrayImage, radius: u32, offset: f32) -> GrayIm
             window.compare(first + k, offset, row);
         }
     });
-    out
 }
 
 /// The sums of the windows around the pixels of one row.
-struct Window<'a> {
+struct Window<'a, T> {
     data: &'a [u8],
     row_len: usize,
     radius: usize,
-    /// Sum of every column over the rows of the window.
-    columns: Vec<i32>,
-    /// `columns` with the edges repeated, and the window sums made from it.
-    padded: Vec<i32>,
+    /// Sum of every column over the rows of the window, with the first and the last one repeated `radius` times.
+    columns: Vec<T>,
+    /// Per pixel, what its window sum has more than the one before, and then the sum.
     sums: Vec<i32>,
 }
 
-impl<'a> Window<'a> {
+impl<'a, T: Column> Window<'a, T> {
     /// The windows around row `y`.
     fn new(data: &'a [u8], row_len: usize, radius: usize, y: usize) -> Self {
         let mut window = Self {
             data,
             row_len,
             radius,
-            columns: vec![0; row_len],
-            padded: Vec::with_capacity(row_len + 2 * radius),
+            columns: vec![T::default(); row_len + 2 * radius],
             sums: vec![0; row_len],
         };
         for dy in 0..=2 * radius {
             let row = window.source(y, dy as isize - radius as isize);
-            add(&mut window.columns, row);
+            for (sum, &pixel) in window.columns[radius..].iter_mut().zip(row) {
+                *sum = sum.slide(pixel, 0);
+            }
         }
         window
     }
@@ -99,36 +146,36 @@ impl<'a> Window<'a> {
     fn move_to(&mut self, y: usize) {
         let radius = self.radius as isize;
         let (enters, leaves) = (self.source(y, radius), self.source(y - 1, -radius));
-        for ((sum, &new), &old) in self.columns.iter_mut().zip(enters).zip(leaves) {
-            *sum += i32::from(new) - i32::from(old);
+        let columns = &mut self.columns[self.radius..][..self.row_len];
+        for ((sum, &new), &old) in columns.iter_mut().zip(enters).zip(leaves) {
+            *sum = sum.slide(new, old);
         }
     }
 
     /// Writes 255 where the pixel of row `y` is above its mean minus `offset`, 0 elsewhere.
-    fn compare(&mut self, y: usize, offset: i32, out: &mut [u8]) {
-        let side = 2 * self.radius + 1;
-        pad_row(&self.columns, 1, self.radius, &mut self.padded);
-        let mut sum: i32 = self.padded[..side - 1].iter().sum();
-        let ends = self.padded.iter().zip(&self.padded[side - 1..]);
-        for (total, (leaves, enters)) in self.sums.iter_mut().zip(ends) {
-            sum += enters;
-            *total = sum;
-            sum -= leaves;
+    fn compare(&mut self, y: usize, offset: i16, out: &mut [u8]) {
+        let (side, last) = (2 * self.radius + 1, self.radius + self.row_len - 1);
+        let edges = (self.columns[self.radius], self.columns[last]);
+        self.columns[..self.radius].fill(edges.0);
+        self.columns[last + 1..].fill(edges.1);
+        // The differences do not depend on each other, so only the running sum below is one pixel at a time.
+        let (enters, leaves) = (&self.columns[side..], &self.columns[..self.row_len - 1]);
+        for ((step, enters), leaves) in self.sums[1..].iter_mut().zip(enters).zip(leaves) {
+            *step = enters.wide() - leaves.wide();
+        }
+        self.sums[0] = self.columns[..side].iter().map(|sum| sum.wide()).sum();
+        let mut sum = 0;
+        for step in &mut self.sums {
+            sum += *step;
+            *step = sum;
         }
         // `mean = (sum + half) / area` is below `level = pixel + offset` exactly when `sum + half < area * level`.
         let area = (side * side) as i32;
         let half = area / 2;
         for ((byte, &pixel), &sum) in out.iter_mut().zip(self.source(y, 0)).zip(&self.sums) {
-            let above = area * (i32::from(pixel) + offset) > sum + half;
+            let above = T::product(area, i16::from(pixel) + offset) > sum + half;
             *byte = if above { 255 } else { 0 };
         }
-    }
-}
-
-/// Adds a row of pixels to the column sums.
-fn add(columns: &mut [i32], row: &[u8]) {
-    for (sum, &pixel) in columns.iter_mut().zip(row) {
-        *sum += i32::from(pixel);
     }
 }
 
@@ -161,7 +208,7 @@ mod tests {
     #[rstest]
     fn the_mask_equals_the_per_pixel_definition(
         #[values((1, 1), (1, 9), (9, 1), (31, 17))] size: (u32, u32),
-        #[values(1, 2, 12, 40)] radius: u32,
+        #[values(1, 2, 12, 90, 91)] radius: u32,
         #[values((0.0, 0), (1.0, 1), (2.5, 3), (-2.5, -2), (1e9, 256), (-1e9, -256))] offset: (
             f32,
             i64,
