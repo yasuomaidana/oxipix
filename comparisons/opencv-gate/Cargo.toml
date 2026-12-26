@@ -1,0 +1,45 @@
+# The oxipix side of the OpenCV gate. `run.sh` copies this package into a checkout of the measured ref.
+[package]
+name = "cvg-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+oxipix-imgproc = { path = "../../crates/oxipix-imgproc", default-features = false, features = ["parallel"] }
+rayon = "1"
+cpu-time = "1"
+
+[features]
+default = ["apple-pool"]
+apple-pool = ["oxipix-imgproc/apple-pool"]
+# One feature per kernel family: `run.sh` leaves out a family that does not compile against the measured ref.
+arith = []
+contours = []
+blur = []
+canny = []
+hough = []
+warp = []
+equalize = []
+template = []
+threshold = []
+hsv = []
+clahe = []
+sharpen = []
+filter2d = []
+sobel = []
+bilateral = []
+median = []
+morph = []
+ssim = []
+resize = []
+undistort = []
+pyrdown = []
+pyrup = []
+distance = []
+fast = []
+circles = []
+
+# Same profile as a plain `cargo build --release`; the empty table keeps this package out of the root workspace.
+[workspace]
