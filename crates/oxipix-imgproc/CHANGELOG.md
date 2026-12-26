@@ -18,7 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   positions on vectors and blend 3- and 4-channel pixels eight at a time. Every output byte is unchanged (OXI-189).
 - `geometry::warp`: `remap` and the warps write a new picture once, without clearing it first. Every output byte is
   unchanged (OXI-189).
-- Without the Apple worker pool, a caller outside a rayon pool takes bands of a `gaussian_blur` with up to 9 taps
+- On x86_64 without the Apple worker pool, a caller outside a rayon pool takes bands of a `gaussian_blur` with up to 9 taps
   itself instead of handing the whole picture to the pool and sleeping (OXI-189).
 - `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
   `remap`), and a new picture is cleared by the threads that fill it (OXI-170).

@@ -80,15 +80,29 @@ fn windowed<'a, const N: usize>(
 }
 
 /// Runs `work` on bands of `unit`-byte units of `out`. A thread of a rayon pool hands them to its peers. Any other
-/// caller takes bands itself: handing them all over and sleeping costs more than a small blur when the pool has
-/// just finished a shorter kernel. Not generic, so that coverage sees both ways in one function.
-#[cfg(not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")))]
+/// caller takes bands itself: on hosted x86_64 runners, handing them all over and sleeping cost more than a small
+/// blur when the pool had just finished a shorter kernel.
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "parallel",
+    not(all(feature = "apple-pool", target_vendor = "apple"))
+))]
 fn hand_out(out: &mut [u8], unit: usize, work: &(dyn Fn(usize, &mut [u8]) + Sync)) {
     if crate::rows::on_pool_thread() {
         crate::rows::for_each_band(out, unit, work);
     } else {
         crate::rows::for_each_shared_band(crate::rows::PARALLEL_MIN_ELEMENTS, out, unit, work);
     }
+}
+
+/// [`crate::rows::for_each_band`]: without `parallel` there is nothing to hand out, and off x86_64 a caller outside
+/// a pool that takes bands itself was slower.
+#[cfg(not(any(
+    all(target_arch = "x86_64", feature = "parallel"),
+    all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")
+)))]
+fn hand_out(out: &mut [u8], unit: usize, work: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+    crate::rows::for_each_band(out, unit, work);
 }
 
 /// The rows of one band, which starts at row `unit * BAND_ROWS`.
