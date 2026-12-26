@@ -36,5 +36,5 @@ fn every_golden_case_of_x86_64_is_reproduced_exactly() {
     let differs = |line: &&str| !line.ends_with(&hashes(line));
     let different: Vec<&str> = GOLDEN.lines().filter(differs).collect();
     assert!(different.is_empty(), "{different:#?}");
-    assert_eq!(GOLDEN.lines().count(), 128);
+    assert_eq!(GOLDEN.lines().count(), 144);
 }

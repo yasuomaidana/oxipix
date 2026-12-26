@@ -143,6 +143,10 @@ pub fn resize_into<P>(
 /// bytes in 1000 in what was measured, at a ratio of 3/10), and when a two-channel picture is halved, where they
 /// round halves up instead of to even (one byte in eight).
 ///
+/// One case differs on purpose: when both ratios are whole and a block has more than 8 421 504 pixels (about
+/// 2900x2900 averaged into one pixel), the 32-bit sum of OpenCV can overflow and give a wrong level. This function
+/// returns the mean.
+///
 /// # Panics
 ///
 /// If the source or the destination has a zero side, or the pixel type has more than 4 channels.

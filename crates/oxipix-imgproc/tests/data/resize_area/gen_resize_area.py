@@ -28,6 +28,13 @@ SIZES = [
     # The same size.
     (33, 21, 33, 21),
 ]
+# Resized with 1 and 4 channels only.
+LONG = [
+    # Spans that cover less than a thousandth of their first or last pixel, which OpenCV leaves out.
+    (20011, 1, 10003, 1), (1, 20011, 1, 10003), (200003, 1, 100001, 1), (4007, 1201, 2003, 1200),
+    # Spans long enough for the rounding errors of the f32 sums to show.
+    (349945, 1, 2, 1), (1, 349945, 1, 2), (1199993, 1, 5, 1), (3001, 701, 2, 2),
+]
 
 
 def noise(count, seed):
@@ -47,6 +54,7 @@ def fnv(data):
 def cases():
     """Every case as its columns, source and output."""
     every = [(channels, *size) for channels in (1, 2, 3, 4) for size in SIZES]
+    every += [(channels, *size) for channels in (1, 4) for size in LONG]
     for seed, (channels, sw, sh, dw, dh) in enumerate(every, start=3000):
         source = noise(sw * sh * channels, seed).reshape(sh, sw, channels)
         yield (channels, sw, sh, dw, dh, seed), source, cv2.resize(source, (dw, dh), interpolation=cv2.INTER_AREA)
