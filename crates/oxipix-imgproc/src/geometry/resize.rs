@@ -26,21 +26,60 @@ mod simd;
 
 #[doc(hidden)]
 pub use exact::exact_axis;
+#[doc(hidden)]
+pub use generic::portable_axis;
 
 use image::{ImageBuffer, Pixel};
 use simd::OutBuf;
 
-/// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
-/// microseconds for a megapixel), but a picture of this size already takes OpenCV's threads a fraction of
-/// the time it takes one.
-const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
+/// Output elements below which a resize runs on the calling thread. The kernels take tens of microseconds for a
+/// small picture, so the pool that spins (Apple) pays from 16 K elements. A rayon pool has to wake its threads:
+/// that pays from 128 K elements on Apple targets and from 32 K elsewhere.
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))]
+const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple"
+)) {
+    1 << 14
+} else if cfg!(target_vendor = "apple") {
+    1 << 17
+} else {
+    1 << 15
+};
 
-/// [`crate::bands::for_each_band`] for the resize kernels.
-pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+/// Output elements below which a resize outside Apple targets is split in one band per thread: a short call does
+/// not amortise more, and with fewer bands than threads it stays far behind a pool whose threads are spinning.
+#[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
+const STRIPES_FROM: usize = 1 << 18;
+
+/// The bands of the resize kernels. On the Apple pool they are stripes of about 32 KB; on the rayon pool too on
+/// Apple targets, with the calling thread taking part. Outside them a small picture gets one band per thread and a
+/// larger one eight.
+pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work)
+    #[cfg(feature = "parallel")]
+    if rayon::current_num_threads() > 1 {
+        #[cfg(all(feature = "apple-pool", target_vendor = "apple"))]
+        return crate::bands::for_each_short_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+        #[cfg(not(all(feature = "apple-pool", target_vendor = "apple")))]
+        {
+            #[cfg(target_vendor = "apple")]
+            let stripes = (out.len() >> 15).clamp(1, 128);
+            #[cfg(not(target_vendor = "apple"))]
+            let stripes =
+                rayon::current_num_threads() * if out.len() < STRIPES_FROM { 1 } else { 8 };
+            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, stripes, &work);
+        }
+    }
+    // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
+    let _ = row_len;
+    let (start, len) = (out.as_mut_ptr().cast_const(), out.len());
+    let done = work(0, out);
+    assert!(done.as_ptr() == start && done.len() == len);
+    done
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
@@ -228,11 +267,9 @@ fn average_2x2<'a>(source: Picture, out: OutBuf<'a>) -> &'a mut [u8] {
     let row_len = source.size.width / 2 * source.channels;
     let stride = source.size.width * source.channels;
     for_each_band(out, row_len, |first, band| {
-        band.write_rows(row_len, |k, row| {
-            let top = &source.data[2 * (first + k) * stride..][..stride];
-            let bottom = &source.data[(2 * (first + k) + 1) * stride..][..stride];
-            simd::average_rows(top, bottom, source.channels, row)
-        })
+        let rows = band.len() / row_len;
+        let src = &source.data[2 * first * stride..][..2 * rows * stride];
+        simd::average_band(src, stride, source.channels, band)
     })
 }
 

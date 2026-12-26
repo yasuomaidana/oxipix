@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `Filter2d` chain operation (with `imgproc`): `filter2d::filter2d` of resident grey and RGBA pictures for kernels with
   an integer form (`IntegerKernel`), byte-equal to the CPU twin (OXI-182).
+- `Resize` chain operation (with `imgproc`): `INTER_LINEAR` of OpenCV's generic code on resident grey and RGBA
+  pictures, byte-equal to `resize` with `ResizeCompat::Portable` (OXI-187).
 - `EqualizeHist` chain operation (with `imgproc`): histogram, table and lookup on the device, so a grey picture stays
   resident; byte-equal to `equalize::equalize_hist` (OXI-180).
 - `Threshold` chain operation (with `imgproc`): `THRESH_BINARY` of a resident grey picture with a fixed level or with

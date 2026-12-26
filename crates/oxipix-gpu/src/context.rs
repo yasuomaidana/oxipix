@@ -60,6 +60,8 @@ pub struct GpuContext {
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
+    resize_linear: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
     gaussian: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
     filter2d: wgpu::ComputePipeline,
@@ -173,6 +175,8 @@ impl GpuContext {
         let filter2d = pipeline("oxipix filter2d", crate::ops::filter2d::WGSL);
         #[cfg(feature = "imgproc")]
         let pyr_down = pipeline("oxipix pyr down", crate::ops::pyr_down::WGSL);
+        #[cfg(feature = "imgproc")]
+        let resize_linear = pipeline("oxipix linear resize", crate::ops::resize::WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -181,6 +185,8 @@ impl GpuContext {
             filter2d,
             #[cfg(feature = "imgproc")]
             pyr_down,
+            #[cfg(feature = "imgproc")]
+            resize_linear,
             #[cfg(feature = "imgproc")]
             laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -364,7 +370,9 @@ impl GpuContext {
             | KernelId::DistanceColumns
             | KernelId::DistanceRows => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur | KernelId::PyrDown => self.filter_pipeline(kernel),
+            KernelId::GaussianBlur | KernelId::PyrDown | KernelId::ResizeLinear => {
+                self.filter_pipeline(kernel)
+            }
             #[cfg(feature = "imgproc")]
             KernelId::Filter2d => &self.filter2d,
             #[cfg(feature = "imgproc")]
@@ -405,10 +413,10 @@ impl GpuContext {
     /// The pipeline of a filter of the `imgproc` feature that is not the Laplacian.
     #[cfg(feature = "imgproc")]
     fn filter_pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
-        if matches!(kernel, KernelId::PyrDown) {
-            &self.pyr_down
-        } else {
-            &self.gaussian
+        match kernel {
+            KernelId::PyrDown => &self.pyr_down,
+            KernelId::ResizeLinear => &self.resize_linear,
+            _ => &self.gaussian,
         }
     }
 

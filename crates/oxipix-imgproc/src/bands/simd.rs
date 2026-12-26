@@ -24,6 +24,13 @@ fn check_slice(slice: &mut [MaybeUninit<u8>], fill: impl FnOnce(OutBuf<'_>) -> &
 /// hand over a verified SIMD-written prefix and scalar tail.
 pub(crate) struct OutBuf<'a>(&'a mut [MaybeUninit<u8>]);
 
+mod pairs;
+#[cfg(all(
+    feature = "parallel",
+    not(all(feature = "apple-pool", target_vendor = "apple"))
+))]
+mod spread;
+
 impl<'a> OutBuf<'a> {
     /// Creates an [`OutBuf`] over `ptr[..len]`.
     ///
