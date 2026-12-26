@@ -19,7 +19,7 @@ const MAX_RADIUS: u32 = 1023;
 ///
 /// # Panics
 ///
-/// Panics when `radius` is 0 (OpenCV refuses that window too) or larger than 1023.
+/// Panics when `radius` is 0 (OpenCV refuses that window too) or larger than 1023, or when `offset` is NaN.
 ///
 /// # Examples
 ///
@@ -38,6 +38,7 @@ pub fn adaptive_threshold(image: &GrayImage, radius: u32, offset: f32) -> GrayIm
         (1..=MAX_RADIUS).contains(&radius),
         "the radius must be 1 to {MAX_RADIUS}"
     );
+    assert!(!offset.is_nan(), "the offset must be a number");
     let (width, height) = image.dimensions();
     let mut out = GrayImage::new(width, height);
     if out.is_empty() {
@@ -196,5 +197,11 @@ mod tests {
     #[should_panic(expected = "the radius must be 1 to 1023")]
     fn a_window_that_opencv_or_the_sums_cannot_take_is_refused(#[case] radius: u32) {
         let _ = adaptive_threshold(&GrayImage::new(4, 4), radius, 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the offset must be a number")]
+    fn an_offset_that_is_not_a_number_is_refused() {
+        let _ = adaptive_threshold(&GrayImage::new(4, 4), 1, f32::NAN);
     }
 }
