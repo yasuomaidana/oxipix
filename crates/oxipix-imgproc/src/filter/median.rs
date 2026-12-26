@@ -50,6 +50,9 @@ pub(super) struct Rows<'a> {
     pub(super) row_len: usize,
     height: usize,
     channels: usize,
+    /// Whether the bands may take the lanes that need a run-time check of the CPU. Only x86_64 has such lanes.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(super) wide: bool,
 }
 
 impl<'a> Rows<'a> {
@@ -88,19 +91,9 @@ type Band = for<'a> fn(Rows<'_>, usize, OutBuf<'a>) -> &'a mut [u8];
 /// The band function for `radius` 1 or 2 and the 1 to 4 channels of an `image` pixel.
 fn band_for(radius: usize, channels: usize) -> Band {
     let bands: [Band; 4] = if radius == 1 {
-        [
-            band3::<1, true>,
-            band3::<2, true>,
-            band3::<3, true>,
-            band3::<4, true>,
-        ]
+        [band3::<1>, band3::<2>, band3::<3>, band3::<4>]
     } else {
-        [
-            band5::<1, true>,
-            band5::<2, true>,
-            band5::<3, true>,
-            band5::<4, true>,
-        ]
+        [band5::<1>, band5::<2>, band5::<3>, band5::<4>]
     };
     bands[channels - 1]
 }
@@ -134,6 +127,7 @@ fn network_median(
             row_len,
             height,
             channels,
+            wide: true,
         };
         return network_rows(rows, radius);
     }
@@ -149,6 +143,7 @@ fn network_median(
         row_len: wide,
         height,
         channels,
+        wide: true,
     };
     network_rows(rows, radius)
         .chunks_exact(wide)
@@ -260,19 +255,23 @@ mod tests {
     #[case(12, 5)]
     fn the_wide_and_the_portable_lanes_agree(#[case] width: usize, #[case] height: usize) {
         let picture = seeded(width as u32 * 3, height as u32, 7).into_raw();
-        let rows = Rows {
+        let rows = |wide: bool| Rows {
             data: &picture,
             row_len: width * 3,
             height,
             channels: 3,
+            wide,
         };
-        let bands: [[Band; 2]; 2] = [
-            [median3::band3::<3, true>, median3::band3::<3, false>],
-            [median5::band5::<3, true>, median5::band5::<3, false>],
-        ];
-        for pair in bands {
-            let [wide, portable] = pair.map(|band| filled(picture.len(), |out| band(rows, 0, out)));
-            assert_eq!(wide, portable);
+        let bands: [Band; 2] = [median3::band3::<3>, median5::band5::<3>];
+        for (band, radius) in bands.into_iter().zip([1, 2]) {
+            let [wide, portable] =
+                [true, false].map(|wide| filled(picture.len(), |out| band(rows(wide), 0, out)));
+            let size = (width, height, 3);
+            let want: Vec<u8> = (0..picture.len())
+                .map(|at| naive_byte(&picture, size, at, radius))
+                .collect();
+            assert_eq!(portable, want);
+            assert_eq!(wide, want);
         }
     }
 
