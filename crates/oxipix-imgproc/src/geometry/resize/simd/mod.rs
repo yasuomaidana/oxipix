@@ -15,6 +15,10 @@ pub(crate) use crate::bands::{OutBuf, filled};
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(target_arch = "aarch64")]
+mod neon_area;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use neon_area::quarter_band;
+#[cfg(target_arch = "aarch64")]
 mod neon_gather;
 #[cfg(target_arch = "aarch64")]
 use neon as arch;
@@ -137,6 +141,23 @@ pub(crate) fn average_rows<'a>(
     out: OutBuf<'a>,
 ) -> &'a mut [u8] {
     arch::average_rows(top, bottom, channels, out)
+}
+
+/// The rows of `out` (each half the `stride` bytes of a source row) shrunk by two from the `2 * rows` source rows
+/// of `src`: [`average_rows`] on each pair, without the checks of a row at a time.
+pub(crate) fn average_band<'a>(
+    src: &[u8],
+    stride: usize,
+    channels: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    #[cfg(target_arch = "aarch64")]
+    return arch::average_band(src, stride, channels, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    out.write_rows(stride / 2, |y, row| {
+        let pair = &src[2 * y * stride..][..2 * stride];
+        arch::average_rows(&pair[..stride], &pair[stride..], channels, row)
+    })
 }
 
 /// One row of an exact 2x or 4x enlargement from the row of vertical blends `v` (see

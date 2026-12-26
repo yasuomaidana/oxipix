@@ -25,6 +25,27 @@ pub(crate) fn average_rows<'a>(
     }
 }
 
+/// NEON [`super::average_band`].
+pub(crate) fn average_band<'a>(
+    src: &[u8],
+    stride: usize,
+    channels: usize,
+    mut out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let row_len = stride / 2;
+    let rows = out.len() / row_len;
+    assert!(out.len() == rows * row_len && src.len() >= 2 * rows * stride);
+    let op = out.as_mut_ptr();
+    for (y, pair) in src.chunks_exact(2 * stride).take(rows).enumerate() {
+        // SAFETY: the row `y` is the `row_len` bytes at `y * row_len` of `out`, which `rows` keeps within it, and
+        // no other reference to them exists while `average_rows` writes them.
+        let row = unsafe { OutBuf::from_raw_parts_mut(op.add(y * row_len), row_len) };
+        average_rows(&pair[..stride], &pair[stride..], channels, row);
+    }
+    // SAFETY: every row of `out` was written by `average_rows`, which fills the whole row it is given.
+    unsafe { out.assume_init() }
+}
+
 /// Thirty-two output pixels per step from 64 source pixels of each row, `half` making eight of them from 16.
 ///
 /// Four loads per row in one instruction and four independent chains keep the memory system busier than
@@ -36,19 +57,21 @@ fn average_blocks<'a>(
     mut out: OutBuf<'a>,
     half: impl Fn(uint8x16_t, uint8x16_t) -> uint8x8_t,
 ) -> &'a mut [u8] {
-    let mut done = 0;
-    for (o, t, b) in super::blocks::<_, 64, 32>((top, bottom), &mut out) {
-        // SAFETY: `t` and `b` are 64 bytes and `o` points to 32 writable bytes within `out`.
+    let steps = (out.len() / 32).min(top.len() / 64).min(bottom.len() / 64);
+    let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
+    for i in 0..steps {
+        // SAFETY: `steps` bounds the 64 bytes read from each row and the 32 written within `out` (plain pointer
+        // arithmetic: the chunk iterators this replaces ran a third slower).
         unsafe {
-            let (t, b) = (vld1q_u8_x4(t.as_ptr()), vld1q_u8_x4(b.as_ptr()));
+            let (t, b) = (vld1q_u8_x4(tp.add(64 * i)), vld1q_u8_x4(bp.add(64 * i)));
             let (a, c) = (
                 vcombine_u8(half(t.0, b.0), half(t.1, b.1)),
                 vcombine_u8(half(t.2, b.2), half(t.3, b.3)),
             );
-            vst1q_u8_x2(o, uint8x16x2_t(a, c));
+            vst1q_u8_x2(op.add(32 * i), uint8x16x2_t(a, c));
         }
-        done += 32;
     }
+    let done = 32 * steps;
     // SAFETY: the loop above initialised the first `done` bytes of `out`.
     unsafe {
         out.assume_prefix_and_fill_tail(done, |rem| {

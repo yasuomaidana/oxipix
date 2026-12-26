@@ -67,35 +67,83 @@ fn blocks_into<'a>(
     target: Size,
     (x, y): (usize, usize),
 ) -> &'a mut [u8] {
-    let add = [add_row::<1>, add_row::<2>, add_row::<3>, add_row::<4>][source.channels - 1];
-    let row_len = target.width * source.channels;
-    let stride = source.size.width * source.channels;
-    let share = 1.0 / (x * y) as f32;
+    let channels = source.channels;
+    let row_len = target.width * channels;
+    let stride = source.size.width * channels;
     for_each_band(out, row_len, |first, band| {
-        let mut sums = vec![0u64; row_len];
+        let src = &source.data[first * y * stride..][..band.len() / row_len * y * stride];
+        let mut blocks = Blocks::new(channels, stride, (x, y));
+        #[cfg(target_arch = "aarch64")]
+        if (x, y) == (4, 4) && matches!(channels, 1 | 4) {
+            return simd::quarter_band(src, stride, channels, band, |lines, done, rest| {
+                blocks.average(lines, done, rest)
+            });
+        }
         band.write_rows(row_len, |k, row| {
-            sums.fill(0);
-            let lines = &source.data[(first + k) * y * stride..][..y * stride];
-            for line in lines.chunks_exact(stride) {
-                add(line, x, &mut sums);
-            }
-            row.fill_chunks::<1>(|i, byte| byte[0] = round(sums[i] as f32 * share))
+            blocks.average(&src[k * y * stride..][..y * stride], 0, row)
         })
     })
 }
 
-/// Adds every run of `x` pixels of a source row to the sum of its block.
-fn add_row<const C: usize>(line: &[u8], x: usize, sums: &mut [u64]) {
-    let runs = line.as_chunks::<C>().0.chunks_exact(x);
-    for (sum, run) in sums.as_chunks_mut::<C>().0.iter_mut().zip(runs) {
-        let mut part = [0u32; C];
-        for pixel in run {
-            for (total, &value) in part.iter_mut().zip(pixel) {
-                *total += u32::from(value);
-            }
+/// Source rows whose bytes add up in 16 bits.
+const ROWS_IN_U16: usize = 257;
+
+/// Averages rows of blocks: the source rows are added first, as many bytes at a time as a vector holds, and then the
+/// columns of each block.
+struct Blocks {
+    channels: usize,
+    stride: usize,
+    x: usize,
+    share: f32,
+    columns: Vec<u16>,
+    sums: Vec<u64>,
+}
+
+impl Blocks {
+    fn new(channels: usize, stride: usize, (x, y): (usize, usize)) -> Self {
+        Self {
+            channels,
+            stride,
+            x,
+            share: 1.0 / (x * y) as f32,
+            columns: vec![0; stride],
+            sums: vec![0; stride / x],
         }
-        for (total, value) in sum.iter_mut().zip(part) {
-            *total += u64::from(value);
+    }
+
+    /// The bytes of an output row from byte `done` on, from the source rows `lines` of its blocks.
+    fn average<'a>(&mut self, lines: &[u8], done: usize, out: OutBuf<'a>) -> &'a mut [u8] {
+        let add = [
+            add_columns::<1>,
+            add_columns::<2>,
+            add_columns::<3>,
+            add_columns::<4>,
+        ][self.channels - 1];
+        let sums = &mut self.sums[..out.len()];
+        let from = done * self.x;
+        sums.fill(0);
+        for group in lines.chunks(ROWS_IN_U16 * self.stride) {
+            let columns = &mut self.columns[..self.stride - from];
+            columns.fill(0);
+            for line in group.chunks_exact(self.stride) {
+                for (sum, &value) in columns.iter_mut().zip(&line[from..]) {
+                    *sum += u16::from(value);
+                }
+            }
+            add(columns, self.x, sums);
+        }
+        out.fill_chunks::<1>(|i, byte| byte[0] = round(sums[i] as f32 * self.share))
+    }
+}
+
+/// Adds every run of `x` pixels to the sum of its block.
+fn add_columns<const C: usize>(columns: &[u16], x: usize, sums: &mut [u64]) {
+    let runs = columns.as_chunks::<C>().0.chunks_exact(x);
+    for (sum, run) in sums.as_chunks_mut::<C>().0.iter_mut().zip(runs) {
+        for pixel in run {
+            for (total, &value) in sum.iter_mut().zip(pixel) {
+                *total += u64::from(value);
+            }
         }
     }
 }

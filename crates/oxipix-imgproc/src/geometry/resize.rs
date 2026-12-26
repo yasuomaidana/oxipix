@@ -38,11 +38,20 @@ use simd::OutBuf;
 const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
 
 /// [`crate::bands::for_each_band`] for the resize kernels.
-pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work)
+    #[cfg(feature = "parallel")]
+    if rayon::current_num_threads() > 1 {
+        return crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+    }
+    // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
+    let _ = (PARALLEL_MIN_ELEMENTS, row_len);
+    let (start, len) = (out.as_mut_ptr().cast_const(), out.len());
+    let done = work(0, out);
+    assert!(done.as_ptr() == start && done.len() == len);
+    done
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
@@ -304,11 +313,9 @@ fn average_2x2<'a>(source: Picture, out: OutBuf<'a>) -> &'a mut [u8] {
     let row_len = source.size.width / 2 * source.channels;
     let stride = source.size.width * source.channels;
     for_each_band(out, row_len, |first, band| {
-        band.write_rows(row_len, |k, row| {
-            let top = &source.data[2 * (first + k) * stride..][..stride];
-            let bottom = &source.data[(2 * (first + k) + 1) * stride..][..stride];
-            simd::average_rows(top, bottom, source.channels, row)
-        })
+        let rows = band.len() / row_len;
+        let src = &source.data[2 * first * stride..][..2 * rows * stride];
+        simd::average_band(src, stride, source.channels, band)
     })
 }
 
