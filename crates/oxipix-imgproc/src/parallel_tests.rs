@@ -1,6 +1,6 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
-use super::geometry::resize::{ResizeCompat, resize as resized};
+use super::geometry::resize::{ResizeCompat, resize as resized, resize_area};
 use super::threshold::{HsvRange, adaptive_threshold, in_range_hsv};
 use super::undistort::{Distortion, Intrinsics};
 use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
@@ -120,6 +120,19 @@ fn exact_up(image: &RgbImage) -> Vec<u8> {
     resized(image, 150, 90, ResizeCompat::Exact).into_raw()
 }
 
+fn area_whole(image: &RgbImage) -> Vec<u8> {
+    let page = image::imageops::crop_imm(image, 0, 0, 96, 60).to_image();
+    resize_area(&page, 32, 15).into_raw()
+}
+
+fn area_fractional(image: &RgbImage) -> Vec<u8> {
+    resize_area(image, 70, 43).into_raw()
+}
+
+fn area_up(image: &RgbImage) -> Vec<u8> {
+    resize_area(image, 70, 90).into_raw()
+}
+
 fn carotene_down(image: &RgbImage) -> Vec<u8> {
     let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
     resized(&grey, 30, 20, ResizeCompat::KleidiCv).into_raw()
@@ -158,6 +171,9 @@ fn adaptive(image: &RgbImage) -> Vec<u8> {
 #[case(portable_up)]
 #[case(exact_down)]
 #[case(exact_up)]
+#[case(area_whole)]
+#[case(area_fractional)]
+#[case(area_up)]
 #[case(carotene_down)]
 #[case(unsharp)]
 #[case(laplacian)]

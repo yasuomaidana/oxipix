@@ -1,4 +1,5 @@
-//! `resize` with `INTER_LINEAR` on 8-bit pictures of 1 to 4 channels, bit-exact with OpenCV 5.1.
+//! `resize` with `INTER_LINEAR` on 8-bit pictures of 1 to 4 channels, bit-exact with OpenCV 5.1, and
+//! [`resize_area`] with `INTER_AREA`, the one to shrink with.
 //!
 //! OpenCV does not run one algorithm: which one it picks depends on the build and on the picture. The
 //! [`ResizeCompat`] modes name the behaviours worth reproducing byte for byte:
@@ -16,6 +17,7 @@
 //!
 //! All modes share the same entry points; only the bytes differ.
 
+mod area;
 mod cache;
 mod carotene;
 mod exact;
@@ -125,6 +127,76 @@ pub fn resize_into<P>(
 {
     let (source, target) = checked(image, (out.width(), out.height()));
     simd::write_into(out, |buf| resize_raw(source, buf, target, compat));
+}
+
+/// Resizes `image` to `width x height` by averaging the source area under each pixel, like
+/// `cv::resize(..., INTER_AREA)`.
+///
+/// Use it to shrink: [`resize`] reads at most four source pixels per output pixel, so fine detail aliases or gets
+/// lost once a picture shrinks by more than two. Any ratio is accepted, also a different one per axis. Where an axis
+/// grows, `INTER_AREA` blends only the pixels that straddle two source pixels, which looks blocky; prefer
+/// [`resize`] there.
+///
+/// The output equals OpenCV 5.1 on x86_64 byte for byte, whatever platform this runs on and with any number of
+/// threads. OpenCV's own arm64 builds differ from its x86_64 one, and so from this function, by at most one level:
+/// at fractional ratios, where they fuse multiply and add, so a mean next to a half can round the other way (up to 2
+/// bytes in 1000 in what was measured, at a ratio of 3/10), and when a two-channel picture is halved, where they
+/// round halves up instead of to even (one byte in eight).
+///
+/// # Panics
+///
+/// If the source or the destination has a zero side, or the pixel type has more than 4 channels.
+///
+/// # Examples
+///
+/// ```
+/// use image::{GrayImage, Luma};
+/// use oxipix_imgproc::geometry::resize::resize_area;
+///
+/// // One bright column in five keeps its share of the light at any size.
+/// let image = GrayImage::from_fn(20, 10, |x, _| Luma([if x % 5 == 0 { 250 } else { 0 }]));
+/// let small = resize_area(&image, 4, 2);
+/// assert!(small.pixels().all(|p| p.0 == [50]));
+/// ```
+#[must_use]
+pub fn resize_area<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    width: u32,
+    height: u32,
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let (source, target) = checked(image, (width, height));
+    let data = simd::filled(target.width * target.height * source.channels, |out| {
+        area::resize_into(source, out, target)
+    });
+    ImageBuffer::from_raw(width, height, data).expect("the buffer holds width * height pixels")
+}
+
+/// [`resize_area`] into every pixel of an existing picture, whose size is the destination size.
+///
+/// # Panics
+///
+/// If the source or `out` has a zero side, or the pixel type has more than 4 channels.
+///
+/// # Examples
+///
+/// ```
+/// use image::{Rgba, RgbaImage};
+/// use oxipix_imgproc::geometry::resize::resize_area_into;
+///
+/// let page = RgbaImage::from_pixel(50, 40, Rgba([250, 240, 230, 255]));
+/// let mut thumbnail = RgbaImage::new(17, 13);
+/// resize_area_into(&page, &mut thumbnail);
+/// assert!(thumbnail.pixels().all(|p| p.0 == [250, 240, 230, 255]));
+/// ```
+pub fn resize_area_into<P>(image: &ImageBuffer<P, Vec<u8>>, out: &mut ImageBuffer<P, Vec<u8>>)
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let (source, target) = checked(image, (out.width(), out.height()));
+    simd::write_into(out, |buf| area::resize_into(source, buf, target));
 }
 
 /// The source picture and the destination size, after the checks of the entry points.

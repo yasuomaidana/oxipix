@@ -21,6 +21,17 @@ pub(crate) struct Tap {
     second: i32,
 }
 
+impl Tap {
+    /// The tap of source pixels `index` and `index + 1`, `fraction` of the way from the first to the second.
+    pub(crate) fn new(index: i32, fraction: f32) -> Self {
+        Self {
+            index,
+            first: ((1.0 - fraction) * SCALE).round_ties_even() as i32,
+            second: (fraction * SCALE).round_ties_even() as i32,
+        }
+    }
+}
+
 /// The taps of an axis resized from `source` to `target` pixels. `edge` clamps positions to the picture
 /// (columns); rows keep their out-of-range index and are clamped when read.
 pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
@@ -36,11 +47,7 @@ pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
             if edge && index >= source as i32 - 1 {
                 (index, fraction) = (source as i32 - 1, 0.0);
             }
-            Tap {
-                index,
-                first: ((1.0 - fraction) * SCALE).round_ties_even() as i32,
-                second: (fraction * SCALE).round_ties_even() as i32,
-            }
+            Tap::new(index, fraction)
         })
         .collect()
 }
@@ -80,16 +87,25 @@ impl Columns {
 
 /// Resizes `source` into `out` with OpenCV's generic code.
 pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
-    let columns = Columns::new(
-        &taps(source.size.width, target.width, true),
-        source.size.width,
-    );
+    let columns = taps(source.size.width, target.width, true);
     let rows = taps(source.size.height, target.height, false);
-    let (channels, row_len) = (source.channels, target.width * source.channels);
+    // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
+    let doubling = target.width == 2 * source.size.width && source.channels > 2;
+    resample_into(source, out, (&columns, &rows), doubling)
+}
+
+/// Resamples `source` into `out` at the taps of the destination columns and rows. The taps of the columns stay inside
+/// the picture; `doubling` says that they are those of an exact doubling by [`taps`], of 3 or 4 channels.
+pub(crate) fn resample_into<'a>(
+    source: Picture,
+    out: OutBuf<'a>,
+    (columns, rows): (&[Tap], &[Tap]),
+    doubling: bool,
+) -> &'a mut [u8] {
+    let columns = Columns::new(columns, source.size.width);
+    let (channels, row_len) = (source.channels, columns.index.len() * source.channels);
     let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
-    // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
-    let doubling = target.width == 2 * source.size.width && channels > 2;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
         band.write_rows(row_len, |k, row| {

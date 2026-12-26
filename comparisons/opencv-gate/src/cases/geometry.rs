@@ -14,6 +14,8 @@ pub const FAMILIES: &[Family] = &[
     undistort,
     #[cfg(feature = "resize")]
     resized,
+    #[cfg(feature = "area")]
+    area,
     #[cfg(feature = "pyrdown")]
     pyrdown,
     #[cfg(feature = "pyrup")]
@@ -106,6 +108,23 @@ fn resized(i: &Inputs, kernel: &str) -> Option<Op> {
     } else {
         let s = i.rgb("rgb");
         img(move || resize(&s, w, h, compat))
+    })
+}
+
+#[cfg(feature = "area")]
+fn area(i: &Inputs, kernel: &str) -> Option<Op> {
+    use image::RgbaImage;
+    use oxipix_imgproc::geometry::resize::resize_area;
+    // `area_<num>_<den>_c<1|4>`.
+    let parts: Vec<&str> = kernel.strip_prefix("area_")?.split('_').collect();
+    let (n, d): (u32, u32) = (parts[0].parse().ok()?, parts[1].parse().ok()?);
+    let (w, h) = (i.w * n / d, i.h * n / d);
+    Some(if parts[2] == "c1" {
+        let s = i.gray("gray");
+        img(move || resize_area(&s, w, h))
+    } else {
+        let s = RgbaImage::from_raw(i.w, i.h, i.raw("rgba")).expect("size");
+        img(move || resize_area(&s, w, h))
     })
 }
 
