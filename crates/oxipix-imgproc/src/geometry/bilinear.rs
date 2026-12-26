@@ -98,32 +98,6 @@ impl<'a, const C: usize> Source<'a, C> {
         }
     }
 
-    /// Fills the pixels of `out` from their source `positions` in one vector pass, if there is such a kernel for
-    /// `C` channels and this processor, and says whether there was. `black`: `out` is zeros already.
-    #[cfg(target_arch = "x86_64")]
-    #[inline(always)]
-    pub(crate) fn remap_vector(
-        &self,
-        positions: &[(f32, f32)],
-        out: &mut [u8],
-        black: bool,
-    ) -> bool {
-        (C == 3 || C == 4) && {
-            let bounds = simd::Bounds {
-                limit: self.limit,
-                last: self.last,
-            };
-            simd::remap::<C>(self.picture(), bounds, positions, out, black)
-        }
-    }
-
-    /// There is no such kernel for this target.
-    #[cfg(not(target_arch = "x86_64"))]
-    #[inline(always)]
-    pub(crate) fn remap_vector(&self, _: &[(f32, f32)], _: &mut [u8], _: bool) -> bool {
-        false
-    }
-
     /// The picture as the vector kernels read it.
     #[cfg(any(
         target_arch = "x86_64",
@@ -258,6 +232,43 @@ impl<const C: usize> Taps<C> {
             *fx = xi.wrapping_sub(x0 << X_BITS);
             *fy = yi.wrapping_sub(y0 << Y_BITS);
         }
+    }
+
+    /// Locates a chunk of pixels at the source `positions` of a map, and says whether any is inside the source;
+    /// where none is, nothing need be located or blended.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn locate_map(&mut self, source: &Source<C>, positions: &[(f32, f32)]) -> bool {
+        let bounds = simd::Bounds {
+            limit: source.limit,
+            last: source.last,
+        };
+        let located = simd::LocatedMut {
+            column: &mut self.column,
+            row: &mut self.row,
+            fx: &mut self.fx,
+            fy: &mut self.fy,
+        };
+        let bytes = source.pixels.len() * C;
+        // The fallback on one line: it is compiled, and not run, where the vector kernel takes the picture.
+        let found = simd::locate(bytes, bounds, positions, located);
+        found.unwrap_or_else(|| self.locate_each(source, positions))
+    }
+
+    /// Locates a chunk of pixels at the source `positions` of a map, and says whether any is inside the source.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(crate) fn locate_map(&mut self, source: &Source<C>, positions: &[(f32, f32)]) -> bool {
+        self.locate_each(source, positions)
+    }
+
+    /// [`Taps::locate_map`] in plain Rust.
+    #[inline(always)]
+    fn locate_each(&mut self, source: &Source<C>, positions: &[(f32, f32)]) -> bool {
+        // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.
+        let any = source.reads_any(positions);
+        any.then(|| self.locate::<false>(source, positions.len(), |i, _| positions[i]));
+        any
     }
 
     /// Whether any of the first `n` located pixels is inside the source; where none is, there is nothing to blend.
@@ -431,6 +442,61 @@ mod tests {
     #[case::most(4_294_967_040.0)]
     fn a_fixed_position_is_the_saturating_cast(#[case] x: f32) {
         assert_eq!(fixed(x), x as u32);
+    }
+
+    /// What the two ways of locating a chunk make of `positions`: whether any reads the source, and each pixel
+    /// that does.
+    fn both_locates(size: (usize, usize), positions: &[(f32, f32)]) {
+        let data = vec![0u8; size.0 * size.1 * 3];
+        let source = Source::<3>::new(&data, size);
+        let (mut got, mut want) = (Taps::<3>::new(), Taps::<3>::new());
+        let any = want.locate_each(&source, positions);
+        assert_eq!(got.locate_map(&source, positions), any, "{positions:?}");
+        let read = |taps: &Taps<3>, i: usize| {
+            (taps.row[i] != OUTSIDE).then(|| (taps.column[i], taps.row[i], taps.fx[i], taps.fy[i]))
+        };
+        for (i, position) in positions.iter().enumerate() {
+            let wanted = any.then(|| read(&want, i)).flatten();
+            assert_eq!(any.then(|| read(&got, i)).flatten(), wanted, "{position:?}");
+        }
+    }
+
+    #[rstest]
+    #[case((1, 1))]
+    #[case((1, 7))]
+    #[case((7, 1))]
+    #[case((19, 11))]
+    fn a_map_is_located_as_in_plain_rust(#[case] (width, height): (usize, usize)) {
+        let odd = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            1e30,
+            -0.0,
+            -1e-9,
+        ];
+        let (right, bottom) = ((width - 1) as f32, (height - 1) as f32);
+        // Steps of half a fixed-point unit, where rounding is at a tie.
+        let positions: Vec<(f32, f32)> = (0..600)
+            .map(|i| {
+                let step = (i % 9) as f32 - 4.0;
+                match i % 7 {
+                    0 => (odd[i / 7 % odd.len()], 0.0),
+                    1 => (0.0, odd[i / 7 % odd.len()]),
+                    2 => (right + step / 512.0, bottom),
+                    3 => (right, bottom + step / 8192.0),
+                    4 => (step / 512.0, step / 8192.0),
+                    _ => (
+                        (i % (width * 512 + 1)) as f32 / 512.0,
+                        (i * 31 % (height * 8192 + 1)) as f32 / 8192.0,
+                    ),
+                }
+            })
+            .collect();
+        for chunk in positions.chunks(CHUNK).chain(positions.chunks(13)) {
+            both_locates((width, height), chunk);
+        }
+        both_locates((width, height), &[(-1.0, -1.0); 20]);
     }
 
     #[test]

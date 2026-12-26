@@ -87,30 +87,37 @@ pub(crate) struct Bounds {
     pub(crate) last: (u32, u32),
 }
 
-/// Whether the AVX2 kernels, which hold offsets and fixed-point positions in 32-bit signed lanes, take this
-/// picture.
+/// The lanes [`locate`] writes, those [`Located`] reads.
 #[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn fits(picture: Picture, height: usize) -> bool {
-    (picture.bytes.len() <= i32::MAX as usize) & (picture.width <= 1 << 22) & (height <= 1 << 18)
+pub(crate) struct LocatedMut<'a> {
+    pub(crate) column: &'a mut [u32; CHUNK],
+    pub(crate) row: &'a mut [u32; CHUNK],
+    pub(crate) fx: &'a mut [u32; CHUNK],
+    pub(crate) fy: &'a mut [u32; CHUNK],
 }
 
-/// Fills the `C`-channel pixels of `out` from their source positions if the processor has a vector kernel, and
-/// says whether it had; `C` is 3 or 4.
+/// Whether the AVX2 kernels, which hold offsets and fixed-point positions in 32-bit signed lanes, take a picture
+/// of `bytes` bytes.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub(crate) fn remap<const C: usize>(
-    picture: Picture,
+fn fits(bytes: usize, (width, height): (usize, usize)) -> bool {
+    (bytes <= i32::MAX as usize) & (width <= 1 << 22) & (height <= 1 << 18)
+}
+
+/// Locates up to a chunk of source positions on vectors if the processor and the size of the source (`bytes`
+/// long, `bounds`) allow it, and then says whether any of them is inside the source.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn locate(
+    bytes: usize,
     bounds: Bounds,
     positions: &[(f32, f32)],
-    out: &mut [u8],
-    black: bool,
-) -> bool {
-    let found =
-        std::arch::is_x86_feature_detected!("avx2") && fits(picture, bounds.limit.1 as usize + 1);
+    located: LocatedMut,
+) -> Option<bool> {
+    let size = (bounds.limit.0 as usize + 1, bounds.limit.1 as usize + 1);
+    let found = std::arch::is_x86_feature_detected!("avx2") && fits(bytes, size);
     // SAFETY: AVX2 was detected.
-    found.then(|| unsafe { avx2::remap::<C>(picture, bounds, positions, out, black) });
-    found
+    found.then(|| unsafe { avx2::locate(bounds, positions, located) })
 }
 
 /// Blends the first `out.len() / C` located pixels into `out` if the processor has a vector kernel, and says
@@ -119,7 +126,8 @@ pub(crate) fn remap<const C: usize>(
 #[inline(always)]
 pub(crate) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) -> bool {
     let height = picture.bytes.len() / (picture.width * C);
-    let found = std::arch::is_x86_feature_detected!("avx2") && fits(picture, height);
+    let found = std::arch::is_x86_feature_detected!("avx2")
+        && fits(picture.bytes.len(), (picture.width, height));
     // SAFETY: AVX2 was detected.
     found.then(|| unsafe { avx2::blend::<C>(picture, located, out) });
     found
