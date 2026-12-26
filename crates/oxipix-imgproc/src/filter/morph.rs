@@ -4,20 +4,21 @@
 //! the extreme of the shifted copies of that row (across). Radii up to 15 fold all their slices at once, eight vectors side
 //! by side; larger ones use a doubling table: after `j` rounds `cur[x]` holds the extreme of `x..x + 2^j`, and one more
 //! combination of two entries covers any window length, `O(log window)` passes. Each fold works on one vector of
-//! 16 pixels at a time. Pixels outside the picture do not take part (OpenCV's default border for `erode` and
+//! 16 pixels at a time. Up to radius 7 two output rows are folded down the columns together, reading the rows their
+//! windows share once. Pixels outside the picture do not take part (OpenCV's default border for `erode` and
 //! `dilate`). With the `parallel` feature large pictures are filtered in bands of rows.
 //!
-//! For radii up to 15 on one thread, opening, closing, the hats and the gradient keep no whole intermediate
-//! picture: stripe by stripe, one filter writes its rows into a small buffer. A larger radius would make the
-//! stripes filter too many rows twice, and so would the bands of several threads: then the first filter writes the
-//! whole picture. The difference with the source is always taken in place.
+//! For radii up to 15, opening, closing, the hats and the gradient keep no whole intermediate picture: stripe by
+//! stripe, one filter writes its rows into a small buffer, in every band of a large picture. A larger radius would
+//! make the stripes filter too many rows twice: then the first filter writes the whole picture. The difference with
+//! the source is always taken in place. A thread of a rayon pool keeps its bands on that pool.
 
 use image::GrayImage;
 
 use super::simd::morph::{
-    fold, fold_into, fold_strided, fold_strided_into, fold_strided_tail_into,
+    fold, fold_into, fold_pair, fold_strided, fold_strided_into, fold_strided_tail_into,
 };
-use crate::bands::{OutBuf, extend_filled, filled, for_each_band, splits};
+use crate::bands::{OutBuf, extend_filled, filled, for_each_pool_bound_band};
 
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
 /// (dilation, `MAX`) from 0.
@@ -84,6 +85,26 @@ impl Plane<'_> {
             self.width,
             last - first + 1,
             out,
+        );
+    }
+
+    /// [`Plane::down_dyn`] for row `y` and the row below it, which must exist: the rows that both windows hold are
+    /// read once. Needs `ry > 0`.
+    fn down_pair<const MAX: bool>(&self, y: usize, outs: [&mut [u8]; 2]) {
+        let (first, last) = (
+            (y + 1).saturating_sub(self.ry),
+            (y + self.ry).min(self.height - 1),
+        );
+        // A window that the edge cuts short has no row of its own: a shared one does not change it.
+        let above = y.checked_sub(self.ry).unwrap_or(first);
+        let below = y + self.ry + 1;
+        let below = if below < self.height { below } else { first };
+        fold_pair::<MAX>(
+            &self.data[first * self.width..],
+            self.width,
+            last - first + 1,
+            [self.row(above), self.row(below)],
+            outs,
         );
     }
 
@@ -196,29 +217,34 @@ fn filter_band<'a, const MAX: bool>(plane: &Plane, first: usize, band: OutBuf<'a
     let (width, rx, ry) = (plane.width, plane.rx, plane.ry);
     let count = band.len() / width;
     let columns = (ry > FOLD_RADIUS).then(|| plane.table::<MAX>(first, count));
-    let mut line = vec![neutral::<MAX>(); width + 2 * rx];
+    // The rows folded down the columns: of this output row and, where two are folded together, of the next.
+    let mut lines = [(); 2].map(|()| vec![neutral::<MAX>(); width + 2 * rx]);
     let mut table = Table::default();
     let (mut herk, chunk) = (Herk::default(), 4 * ry.max(1));
     let use_herk = (HERK_RADIUS..=FOLD_RADIUS).contains(&ry);
+    let paired = (1..HERK_RADIUS).contains(&ry);
     band.write_rows(width, |k, dst| {
         let y = first + k;
-        let middle = &mut line[rx..rx + width];
+        let [this, next] = &mut lines;
+        let middle = &mut this[rx..rx + width];
         if use_herk {
             if k % chunk == 0 {
                 herk.build::<MAX>(plane, y, chunk.min(count - k));
             }
             herk.row::<MAX>(ry, width, k % chunk, middle);
-            return across::<MAX>(&line, rx, &mut table, dst);
+        } else if paired && k % 2 == 1 {
+            return across::<MAX>(next, rx, &mut table, dst);
+        } else if paired && k + 1 < count {
+            plane.down_pair::<MAX>(y, [middle, &mut next[rx..rx + width]]);
+        } else if let Some((down, span)) = &columns {
+            let lower = (k + 2 * ry + 1 - span) * width;
+            fold::<MAX, 2>([&down.cur[k * width..], &down.cur[lower..]], middle);
+        } else if ry == 0 {
+            middle.copy_from_slice(plane.row(y));
+        } else {
+            plane.down_dyn::<MAX>(y, middle);
         }
-        match (&columns, ry) {
-            (Some((down, span)), _) => {
-                let lower = (k + 2 * ry + 1 - span) * width;
-                fold::<MAX, 2>([&down.cur[k * width..], &down.cur[lower..]], middle);
-            }
-            (None, 0) => middle.copy_from_slice(plane.row(y)),
-            (None, _) => plane.down_dyn::<MAX>(y, middle),
-        }
-        across::<MAX>(&line, rx, &mut table, dst)
+        across::<MAX>(this, rx, &mut table, dst)
     })
 }
 
@@ -251,7 +277,7 @@ where
     };
     let block = block(&plane);
     let out = filled(width * height, |out| {
-        for_each_band(PARALLEL_MIN, out, width * block, |first, band| {
+        for_each_pool_bound_band(PARALLEL_MIN, out, width * block, |first, band| {
             work(&plane, first * block, band)
         })
     });
@@ -326,8 +352,7 @@ fn compose<const FIRST: bool, const SECOND: bool>(
 ) -> GrayImage {
     let source = &image.as_raw()[..];
     let against = |offset: usize, done: &mut [u8]| finish(&source[offset..][..done.len()], done);
-    let pixels = image.width() as usize * image.height() as usize;
-    if ry as usize > FOLD_RADIUS || splits(PARALLEL_MIN, pixels) {
+    if ry as usize > FOLD_RADIUS {
         let whole = filter::<FIRST>(image, rx, ry);
         return filter_then::<SECOND>(&whole, rx, ry, against);
     }
@@ -521,6 +546,18 @@ mod tests {
             (erode(&image, rx, ry), dilate(&image, rx, ry))
         });
         assert_eq!(banded, (erode(&image, rx, ry), dilate(&image, rx, ry)));
+    }
+
+    /// A thread of a rayon pool keeps its bands on that pool; the result is the same as from outside any pool.
+    #[rstest]
+    fn a_pool_thread_filters_the_same(#[values(1, 3)] threads: usize) {
+        let image = noise(700, 500);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a rayon pool");
+        let inside = pool.install(|| (erode(&image, 5, 5), top_hat(&image, 3, 9)));
+        assert_eq!(inside, (erode(&image, 5, 5), top_hat(&image, 3, 9)));
     }
 
     #[test]

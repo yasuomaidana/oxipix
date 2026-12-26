@@ -60,6 +60,28 @@ where
     split(effective(threshold), out, row_len, work)
 }
 
+/// [`for_each_band`] for a kernel that leaves a rayon pool its say: a thread of a pool stays on it, which bounds
+/// the threads it asked for (one, for a pool of one), and only a caller outside any pool takes the Apple pool.
+#[inline(always)]
+pub(crate) fn for_each_pool_bound_band<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), pool_threads());
+    if crate::rows::on_pool_thread() {
+        let rows = row_len * per_band;
+        return simd::run_rows(out, effective(threshold), rows, &|first, band| {
+            work(first * per_band, band)
+        });
+    }
+    split(effective(threshold), per_band, out, row_len, work)
+}
+
 /// [`for_each_band`] for a kernel that takes a few times longer than the ones the macOS floor was chosen for:
 /// `threshold` holds on every platform, and the portable path makes the shared bands of
 /// [`crate::rows::for_each_shared_band`]. They are cut once: splitting each of them again made 640x480

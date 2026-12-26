@@ -263,6 +263,81 @@ unsafe fn strided_vectors<const MAX: bool, const V: usize>(
     }
 }
 
+/// `V` vectors from `at` of [`fold_pair`].
+///
+/// # Safety
+/// The `V * LANES` bytes from `at` must be readable in the `count` slices and in both `ends`, and writable in both
+/// `outs`.
+#[inline(always)]
+unsafe fn pair_vectors<const MAX: bool, const V: usize>(
+    base: *const u8,
+    stride: usize,
+    count: usize,
+    ends: [*const u8; 2],
+    outs: [*mut u8; 2],
+    at: usize,
+) {
+    // SAFETY: the caller's contract covers every load and store.
+    unsafe {
+        let first = base.add(at);
+        let mut acc = std::array::from_fn::<_, V, _>(|k| vector::load(first.add(k * LANES)));
+        for j in 1..count {
+            let from = first.add(j * stride);
+            for (k, a) in acc.iter_mut().enumerate() {
+                *a = vector::pick::<MAX>(*a, vector::load(from.add(k * LANES)));
+            }
+        }
+        for (end, out) in ends.into_iter().zip(outs) {
+            for (k, &a) in acc.iter().enumerate() {
+                let last = vector::load(end.add(at + k * LANES));
+                vector::store(out.add(at + k * LANES), vector::pick::<MAX>(a, last));
+            }
+        }
+    }
+}
+
+/// Two windows that share all but one slice each: with `common` the extreme of the `count` slices that start at
+/// `base`, `stride` bytes apart, `outs[i]` becomes the extreme of `common` and `ends[i]`. The shared slices are read
+/// once.
+///
+/// # Panics
+///
+/// Panics when `count` is 0, the two outputs differ in length, or `base` or an end is shorter than the slices.
+#[inline(always)]
+pub(in super::super) fn fold_pair<const MAX: bool>(
+    base: &[u8],
+    stride: usize,
+    count: usize,
+    ends: [&[u8]; 2],
+    outs: [&mut [u8]; 2],
+) {
+    let len = outs[0].len();
+    assert!(count > 0 && base.len() >= (count - 1) * stride + len);
+    assert!(outs[1].len() == len && ends.iter().all(|end| end.len() >= len));
+    if len < LANES {
+        for (end, out) in ends.into_iter().zip(outs) {
+            for (i, o) in out.iter_mut().enumerate() {
+                let common = (0..count).map(|j| base[j * stride + i]);
+                *o = common.fold(end[i], byte::<MAX>);
+            }
+        }
+        return;
+    }
+    let (base, ends) = (base.as_ptr(), ends.map(<[u8]>::as_ptr));
+    let outs = outs.map(<[u8]>::as_mut_ptr);
+    let mut at = 0;
+    while at + WIDE * LANES <= len {
+        // SAFETY: `at + WIDE * LANES <= len`, and every slice holds `len` bytes (asserted).
+        unsafe { pair_vectors::<MAX, WIDE>(base, stride, count, ends, outs, at) };
+        at += WIDE * LANES;
+    }
+    while at < len {
+        // SAFETY: as above; the last block is moved back to end at `len` and recombines bytes harmlessly.
+        unsafe { pair_vectors::<MAX, 1>(base, stride, count, ends, outs, at.min(len - LANES)) };
+        at += LANES;
+    }
+}
+
 /// The extreme of the `count` slices of `out.len()` bytes that start at `base`, `stride` bytes apart.
 ///
 /// # Panics
@@ -388,6 +463,20 @@ mod tests {
         let out = unsafe { OutBuf::from_raw_parts_mut(b.as_mut_ptr(), len) };
         fold_strided_tail_into::<false>(&base, 7, 3, 19, out);
         assert_eq!(a, b);
+    }
+
+    #[rstest]
+    fn a_pair_equals_two_folds(#[values(5, 16, 127, 128, 130, 300)] len: usize) {
+        let base = source(3, 5 * 400 + len);
+        let shared: [&[u8]; 3] = std::array::from_fn(|k| &base[k * 400..]);
+        let ends = [&base[1200..], &base[1600..]];
+        let (mut a, mut b) = (vec![0; len], vec![0; len]);
+        fold_pair::<true>(&base, 400, 3, ends, [&mut a, &mut b]);
+        for (end, got) in ends.into_iter().zip([a, b]) {
+            let mut expected = vec![0; len];
+            fold::<true, 4>([shared[0], shared[1], shared[2], end], &mut expected);
+            assert_eq!(got, expected);
+        }
     }
 
     #[test]
