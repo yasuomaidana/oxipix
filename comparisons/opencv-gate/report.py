@@ -37,22 +37,24 @@ def against_base(sides):
     return [h["ox_ms"] / b["ox_ms"] if h and b and "ox_ms" in h and "ox_ms" in b else None for h, b in zip(head, base)]
 
 
+def flags_of(r, second, deltas):
+    """`above` (above the bar, and the re-run does not contradict it), `once` (above the bar only in the first
+    run) and `slower` (slower than the merge base, same rule)."""
+    flags = {"above" if confirmed(r, second) else "once"} if r > BAR else set()
+    return flags | ({"slower"} if confirmed(*deltas) else set())
+
+
 def cell(sides):
-    """The text of one table cell and its flags: `above` (above the bar, and the re-run does not contradict it),
-    `once` (above the bar only in the first run) and `slower` (slower than the merge base, same rule)."""
+    """The text of one table cell and its flags (see `flags_of`)."""
     first, again = sides.get("head", [None, None])
-    if first is None:
-        return "", set()
     # A parity mismatch keeps its ratio here and gets a mark below.
-    state = failure(dict(first, parity=True))
-    if state:
+    state = failure(dict(first, parity=True)) if first else ""
+    if state is not None:
         return state, set()
     r, second, deltas = ratio(first), ratio(again), against_base(sides)
-    flags = {"above" if confirmed(r, second) else "once"} if r > BAR else set()
-    flags |= {"slower"} if confirmed(*deltas) else set()
+    flags = flags_of(r, second, deltas)
     text = f"**{shown(r)}** ❗" if "above" in flags else shown(r)
-    if second is not None:
-        text += f" ({shown(second)})"
+    text += f" ({shown(second)})" if second is not None else ""
     if deltas[0] is not None:
         text += f" ×{deltas[0]:.2f}" + (" 🐢" if "slower" in flags else "")
     return text + ("" if first.get("parity", True) else " ≠"), flags

@@ -28,6 +28,7 @@ COLUMNS = {("macos-arm64", "pool"): "macOS arm64, `apple-pool`", ("macos-arm64",
            ("linux-arm64", "parallel"): "Linux arm64", ("linux-x86_64", "parallel"): "Linux x86_64"}
 THREADS = {"1T": "1 thread", "all": "all threads"}
 MEASURED = ("ox_ms", "ocv_ms", "load_max", "rounds", "parity", "error")
+MARKS = {"slower": "**{}**", "unconfirmed": "{} ?", "mismatch": "{} ≠"}
 RUNS = "https://github.com/yasuomaidana/oxipix/actions/runs"
 
 
@@ -71,23 +72,35 @@ def platform_of(envs):
                 cpu=[f"{name} ({n} of {len(envs)} jobs)" for name, n in sorted(cpus.items())], jobs=len(envs))
 
 
-def collect(root, run, date=None):
-    """The lines of RESULTS: the description of the run, then one line per measured cell, sorted."""
+def gather(root, date):
+    """The environments of every platform's jobs, and the rows of every cell as {"first": ..., "again": ...}."""
     by_platform, found = {}, {}
     for platform, env, rows in jobs(root):
         by_platform.setdefault(platform, []).append(dict(env, **({"measured": date} if date else {})))
         for x in rows:
             key = (platform, x["build"].split("-", 1)[1], x["kernel"], x["size"], x["mode"])
             found.setdefault(key, {})["again" if x.get("rerun") else "first"] = {k: x[k] for k in MEASURED if k in x}
+    return by_platform, found
+
+
+def one_ref(by_platform):
+    """The commit every job measured. Stops when they do not agree."""
     refs = {e.get("ref") for envs in by_platform.values() for e in envs}
     if len(refs) != 1 or None in refs:
         raise SystemExit(f"the jobs do not measure one commit: {sorted(map(str, refs))}")
+    return refs.pop()
+
+
+def collect(root, run, date=None):
+    """The lines of RESULTS: the description of the run, then one line per measured cell, sorted."""
+    by_platform, found = gather(root, date)
+    ref = one_ref(by_platform)
     for platform, envs in by_platform.items():
         whole(platform, envs)
-    meta = dict(schema=1, run=run, ref=refs.pop(), platforms={p: platform_of(e) for p, e in by_platform.items()})
+    meta = dict(schema=1, run=run, ref=ref, platforms={p: platform_of(e) for p, e in by_platform.items()})
     names = ("platform", "variant", "kernel", "size", "mode")
-    return [json.dumps(meta, sort_keys=True)] + [json.dumps(dict(zip(names, key), **found[key]), sort_keys=True)
-                                                  for key in sorted(found)]
+    lines = [json.dumps(dict(zip(names, key), **found[key]), sort_keys=True) for key in sorted(found)]
+    return [json.dumps(meta, sort_keys=True)] + lines
 
 
 def load(path):
@@ -100,8 +113,7 @@ def load(path):
 
 def expected(columns):
     """Every cell a whole run measures on `columns`."""
-    return {(p, v, k, s, m) for p, v in columns for k, s in cells.pairs(skip=cells.SKIP.get(p, ()))
-            for m in cells.modes_for(k, s)}
+    return {(p, v, k, s, m) for p, v in columns for k, s in cells.pairs() for m in cells.modes_for(k, s)}
 
 
 def complete(found):
@@ -115,15 +127,24 @@ def threads(mode):
     return "1T" if mode == "one" else "all"
 
 
-def group_text(runs):
-    """One cell of the kernel table: the worst ratio of `runs` (a list of (first, again)), marked by its verdict."""
+def worst_ratio(runs):
+    """The worst verdict of `runs` (a list of (first, again)) and the largest ratio among the cells that have it."""
     verdicts = [verdict(*run) for run in runs]
     state = worst(verdicts)
-    ratios = [ratio(first) for (first, _), v in zip(runs, verdicts) if v == state and ratio(first) is not None]
-    if not ratios:
-        return "" if not runs else state
-    text = shown(max(ratios))
-    return {"slower": f"**{text}**", "unconfirmed": f"{text} ?", "mismatch": f"{text} ≠"}.get(state, text)
+    ratios = [ratio(run[0]) for run, v in zip(runs, verdicts) if v == state]
+    return state, max((r for r in ratios if r is not None), default=None)
+
+
+def group_text(runs):
+    """One cell of the kernel table: the worst ratio of `runs`, marked by its verdict, and how many of the cells
+    have no row."""
+    measured = [run for run in runs if run[0] is not None]
+    absent = len(runs) - len(measured)
+    state, r = worst_ratio(measured)
+    text = MARKS.get(state, "{}").format(shown(r)) if r is not None else state * bool(measured)
+    if not absent:
+        return text
+    return f"{text} ({absent} missing)" if text else f"{absent} missing"
 
 
 def kernel_verdict(runs):
@@ -133,27 +154,34 @@ def kernel_verdict(runs):
     return state if state in WITHIN + ("n/a",) else f"{state}: {verdicts.count(state)} of {len(verdicts)} cells"
 
 
+def group(found, column, name):
+    """The cells of one platform column and thread setting."""
+    return [run for k, run in found.items() if k[:2] == column and threads(k[4]) == name]
+
+
 def kernel_rows(columns, found):
     """The lines of the kernel table."""
-    kernels = sorted({k[2] for k in found})
-    for kernel in kernels:
-        mine = {k: run for k, run in found.items() if k[2] == kernel}
-        texts = [group_text([run for k, run in mine.items() if k[:2] == c and threads(k[4]) == t])
-                 for c in columns for t in THREADS]
+    by_kernel = {}
+    for key, run in found.items():
+        by_kernel.setdefault(key[2], {})[key] = run
+    for kernel, mine in sorted(by_kernel.items()):
+        texts = [group_text(group(mine, c, name)) for c in columns for name in THREADS]
         sizes = len({k[3] for k in mine})
         yield f"| `{kernel}` | {sizes} | " + " | ".join(texts) + f" | {kernel_verdict(list(mine.values()))} |\n"
+
+
+def within(runs):
+    """`n of m`: how many of `runs` are within the bar."""
+    return f"{sum(verdict(*run) in WITHIN for run in runs)} of {len(runs)}"
 
 
 def count_rows(columns, found):
     """One line per column: how many of its cells are within the bar, per thread setting, and the other verdicts."""
     for column in columns:
-        mine = [(threads(k[4]), verdict(*run)) for k, run in found.items() if k[:2] == column]
-        within = [f"{sum(v in WITHIN for t, v in mine if t == name)} of {sum(t == name for t, _ in mine)}"
-                  for name in THREADS]
-        others = Counter(v for _, v in mine if v not in WITHIN)
-        rest = ", ".join(f"{n} {v}" for v, n in sorted(others.items()) if v not in ("slower", "unconfirmed")) or "0"
-        yield (f"| {COLUMNS[column]} | {within[0]} | {within[1]} | {others['slower']} | {others['unconfirmed']} | "
-               f"{rest} |\n")
+        others = Counter(verdict(*run) for k, run in found.items() if k[:2] == column)
+        rest = [f"{n} {v}" for v, n in sorted(others.items()) if v not in WITHIN + ("slower", "unconfirmed")]
+        yield (f"| {COLUMNS[column]} | {within(group(found, column, '1T'))} | {within(group(found, column, 'all'))} | "
+               f"{others['slower']} | {others['unconfirmed']} | {', '.join(rest) or '0'} |\n")
 
 
 def kernel_counts(found):
