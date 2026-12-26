@@ -224,6 +224,13 @@ fn sample_into<P>(
     });
 }
 
+/// Whether a new picture of `len` bytes is cleared, band by band, before it is filled. On hosted arm64 runners a
+/// 451x300 affine warp was 5 to 13 percent slower without, and large ones were faster without; x86_64 is faster
+/// without at every size.
+fn cleared_first(len: usize) -> bool {
+    !cfg!(target_arch = "x86_64") && len < 1 << 20
+}
+
 /// [`sample_into`] a new `width` x `height` picture. Its memory is not cleared up front, as a new
 /// [`ImageBuffer`] would be, but band by band on the threads that fill it.
 fn sample_new<P>(
@@ -240,7 +247,12 @@ where
         .expect("the size of the picture overflows usize");
     let mut data = Vec::new();
     sample_raw(raw_source(image), width as usize, positions, &mut |work| {
-        data = filled(len, |out| out.fine_bands(row.max(1), work));
+        data = filled(len, |out| {
+            out.fine_bands(row.max(1), &|first, mut band| {
+                band.clear_if(cleared_first(len));
+                work(first, band)
+            })
+        });
     });
     ImageBuffer::from_raw(width, height, data).expect("the buffer has the size of the picture")
 }

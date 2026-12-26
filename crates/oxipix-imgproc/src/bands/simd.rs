@@ -48,6 +48,16 @@ impl<'a> OutBuf<'a> {
         self.0
     }
 
+    /// Writes zeros to the whole buffer if `yes`; a kernel may still write any byte afterwards.
+    pub(crate) fn clear_if(&mut self, yes: bool) {
+        for slot in &mut self.0[..] {
+            if !yes {
+                return;
+            }
+            slot.write(0);
+        }
+    }
+
     pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
@@ -652,6 +662,15 @@ mod writer_tests {
             writer.finish()
         });
         assert_eq!(out, [0, 0, 5, 6, 7, 0, 8]);
+    }
+
+    #[rstest]
+    #[case::cleared(true)]
+    #[case::left_alone(false)]
+    fn a_buffer_is_cleared_only_on_request(#[case] yes: bool) {
+        let mut bytes = [7u8; 3];
+        OutBuf::over(&mut bytes).clear_if(yes);
+        assert_eq!(bytes, [if yes { 0 } else { 7 }; 3]);
     }
 
     #[rstest]
