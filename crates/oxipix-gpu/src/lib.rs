@@ -72,6 +72,8 @@ pub use ops::hough::hough_lines_async;
 pub use ops::laplacian::Laplacian;
 #[cfg(feature = "imgproc")]
 pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
+#[cfg(feature = "imgproc")]
+pub use ops::pyr_down::PyrDown;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub use ops::ssim::ssim;
 #[cfg(feature = "imgproc")]
