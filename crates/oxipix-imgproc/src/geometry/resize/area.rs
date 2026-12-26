@@ -1,0 +1,296 @@
+//! `INTER_AREA` of 8-bit pictures: every destination pixel is the mean of the source area under it.
+//!
+//! OpenCV has three algorithms behind the flag, picked by the ratio of the sizes. Whole ratios on both axes sum
+//! blocks in integers. Any other shrink weighs the partly covered pixels at the ends of a span in `f32`, along the
+//! rows and then down the columns, and rounds once. When an axis grows, both axes blend two source pixels with the
+//! 11-bit weights of the generic bilinear code, at positions of their own.
+
+use super::generic::{self, Tap};
+use super::simd::{self, OutBuf};
+use super::{Picture, Size, average_2x2, for_each_band};
+use std::ops::Range;
+
+/// Resizes `source` into `out` like `cv::resize(..., INTER_AREA)`.
+pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
+    if source.size == target {
+        return simd::copy_from_slice(out, source.data);
+    }
+    let x = scale(source.size.width, target.width);
+    let y = scale(source.size.height, target.height);
+    if x < 1.0 || y < 1.0 {
+        let columns = taps(source.size.width, target.width);
+        let rows = taps(source.size.height, target.height);
+        generic::resample_into(source, out, (&columns, &rows), false)
+    } else if x.fract() != 0.0 || y.fract() != 0.0 {
+        spans_into(source, out, target)
+    } else if (x, y) == (2.0, 2.0) && source.channels != 2 {
+        average_2x2(source, out)
+    } else {
+        blocks_into(source, out, target, (x as usize, y as usize))
+    }
+}
+
+/// Source pixels per destination pixel, with the rounding of OpenCV (which can miss a whole ratio by one bit, and
+/// then takes the path of the fractional ones).
+fn scale(source: usize, target: usize) -> f64 {
+    1.0 / (target as f64 / source as f64)
+}
+
+/// The two source pixels of every destination position when an axis grows. A destination pixel that lies inside
+/// one source pixel copies it; one that straddles two blends them by the parts it covers.
+fn taps(source: usize, target: usize) -> Vec<Tap> {
+    let (scale, inverse) = (scale(source, target), target as f64 / source as f64);
+    (0..target)
+        .map(|d| {
+            let index = (d as f64 * scale).floor();
+            let covered = ((d + 1) as f64 - (index + 1.0) * inverse) as f32;
+            if covered <= 0.0 || index as usize >= source - 1 {
+                Tap::new((index as usize).min(source - 1) as i32, 0.0)
+            } else {
+                Tap::new(index as i32, covered.fract())
+            }
+        })
+        .collect()
+}
+
+/// The nearest whole number of a mean of bytes, halves to even: adding 1.5 * 2^23 leaves it in the low bits of the
+/// `f32`, which vectorises on every target.
+fn round(mean: f32) -> u8 {
+    (mean + 12_582_912.0).to_bits() as u8
+}
+
+/// Averages blocks of `x` by `y` source pixels.
+fn blocks_into<'a>(
+    source: Picture,
+    out: OutBuf<'a>,
+    target: Size,
+    (x, y): (usize, usize),
+) -> &'a mut [u8] {
+    let add = [add_row::<1>, add_row::<2>, add_row::<3>, add_row::<4>][source.channels - 1];
+    let row_len = target.width * source.channels;
+    let stride = source.size.width * source.channels;
+    let share = 1.0 / (x * y) as f32;
+    for_each_band(out, row_len, |first, band| {
+        let mut sums = vec![0u64; row_len];
+        band.write_rows(row_len, |k, row| {
+            sums.fill(0);
+            let lines = &source.data[(first + k) * y * stride..][..y * stride];
+            for line in lines.chunks_exact(stride) {
+                add(line, x, &mut sums);
+            }
+            row.fill_chunks::<1>(|i, byte| byte[0] = round(sums[i] as f32 * share))
+        })
+    })
+}
+
+/// Adds every run of `x` pixels of a source row to the sum of its block.
+fn add_row<const C: usize>(line: &[u8], x: usize, sums: &mut [u64]) {
+    let runs = line.as_chunks::<C>().0.chunks_exact(x);
+    for (sum, run) in sums.as_chunks_mut::<C>().0.iter_mut().zip(runs) {
+        let mut part = [0u32; C];
+        for pixel in run {
+            for (total, &value) in part.iter_mut().zip(pixel) {
+                *total += u32::from(value);
+            }
+        }
+        for (total, value) in sum.iter_mut().zip(part) {
+            *total += u64::from(value);
+        }
+    }
+}
+
+/// The source pixels under every destination pixel of a shrunk axis.
+struct Spans {
+    /// The first source pixel, and where the weights of the span are in `weights`.
+    spans: Vec<(usize, Range<usize>)>,
+    weights: Vec<f32>,
+}
+
+impl Spans {
+    /// The spans of an axis shrunk from `source` to `target` pixels.
+    fn new(source: usize, target: usize) -> Self {
+        let scale = scale(source, target);
+        let mut all = Self {
+            spans: Vec::with_capacity(target),
+            weights: Vec::with_capacity(source + 2 * target),
+        };
+        for d in 0..target {
+            let begin = d as f64 * scale;
+            all.push(begin, begin + scale, source);
+        }
+        all
+    }
+
+    /// Adds the span from `begin` to `end`. OpenCV leaves out a partly covered pixel of less than a thousandth.
+    fn push(&mut self, begin: f64, end: f64, source: usize) {
+        let length = (end - begin).min(source as f64 - begin);
+        let last = (end.floor() as usize).min(source - 1);
+        let whole = (begin.ceil() as usize).min(last);
+        let (head, tail) = (whole as f64 - begin, end - last as f64);
+        let from = self.weights.len();
+        let mut first = whole;
+        if head > 1e-3 {
+            first -= 1;
+            self.weights.push((head / length) as f32);
+        }
+        let inside = std::iter::repeat_n((1.0 / length) as f32, last - whole);
+        self.weights.extend(inside);
+        if tail > 1e-3 {
+            self.weights
+                .push((tail.min(1.0).min(length) / length) as f32);
+        }
+        self.spans.push((first, from..self.weights.len()));
+    }
+
+    /// The first source pixel of span `d` and the weights from there on.
+    fn get(&self, d: usize) -> (usize, &[f32]) {
+        let (first, range) = &self.spans[d];
+        (*first, &self.weights[range.clone()])
+    }
+}
+
+/// Averages spans whose ends cover source pixels partly.
+fn spans_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
+    let shrink = [
+        shrink_row::<1>,
+        shrink_row::<2>,
+        shrink_row::<3>,
+        shrink_row::<4>,
+    ][source.channels - 1];
+    let columns = Spans::new(source.size.width, target.width);
+    let rows = Spans::new(source.size.height, target.height);
+    let row_len = target.width * source.channels;
+    let stride = source.size.width * source.channels;
+    for_each_band(out, row_len, |first, band| {
+        let (mut sums, mut shrunk) = (vec![0f32; row_len], vec![0f32; row_len]);
+        // The source row in `shrunk`: the last one of a span is often the first one of the next.
+        let mut held = usize::MAX;
+        band.write_rows(row_len, |k, row| {
+            sums.fill(0.0);
+            let (top, weights) = rows.get(first + k);
+            for (y, &weight) in (top..).zip(weights) {
+                if held != y {
+                    shrink(&source.data[y * stride..][..stride], &columns, &mut shrunk);
+                    held = y;
+                }
+                for (sum, &value) in sums.iter_mut().zip(&shrunk) {
+                    *sum += value * weight;
+                }
+            }
+            row.fill_chunks::<1>(|i, byte| byte[0] = round(sums[i]))
+        })
+    })
+}
+
+/// The weighted mean of every span of a source row.
+fn shrink_row<const C: usize>(line: &[u8], columns: &Spans, out: &mut [f32]) {
+    let pixels = line.as_chunks::<C>().0;
+    for (d, mean) in out.as_chunks_mut::<C>().0.iter_mut().enumerate() {
+        let (first, weights) = columns.get(d);
+        *mean = [0.0; C];
+        for (pixel, &weight) in pixels[first..].iter().zip(weights) {
+            for (sum, &value) in mean.iter_mut().zip(pixel) {
+                *sum += f32::from(value) * weight;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{resize_area, resize_area_into};
+    use super::*;
+    use crate::testing::noise;
+    use image::{GrayImage, Luma, RgbaImage};
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(0.0, 0)]
+    #[case(0.5, 0)]
+    #[case(1.5, 2)]
+    #[case(2.5, 2)]
+    #[case(254.49, 254)]
+    #[case(255.4, 255)]
+    fn means_round_to_the_nearest_with_halves_to_even(#[case] mean: f32, #[case] want: u8) {
+        assert_eq!(round(mean), want);
+    }
+
+    #[rstest]
+    #[case::fractional(5, 2, [vec![0.4, 0.4, 0.2], vec![0.2, 0.4, 0.4]])]
+    #[case::whole_but_for_one_bit(98, 2, [vec![1.0 / 49.0; 49], vec![1.0 / 49.0; 49]])]
+    fn spans_weigh_the_pixels_they_cover(
+        #[case] source: usize,
+        #[case] target: usize,
+        #[case] want: [Vec<f32>; 2],
+    ) {
+        let spans = Spans::new(source, target);
+        for (d, want) in want.iter().enumerate() {
+            let (first, got) = spans.get(d);
+            assert_eq!((first, got.len()), (d * source / 2, want.len()));
+            let close = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-6;
+            assert!(got.iter().zip(want).all(close), "{got:?}");
+        }
+    }
+
+    /// Every span is inside the axis, starts where the previous one ends and has weights that add up to one.
+    #[test]
+    fn spans_cover_the_axis_in_order() {
+        for (source, target) in (1..90).flat_map(|s| (1..=s).map(move |t| (s, t))) {
+            let spans = Spans::new(source, target);
+            let mut end = 0;
+            for d in 0..target {
+                let (first, weights) = spans.get(d);
+                assert!(first == end || first + 1 == end, "{source} -> {target}");
+                assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1e-3);
+                end = first + weights.len();
+            }
+            assert_eq!(end, source, "{source} -> {target}");
+        }
+    }
+
+    #[test]
+    fn an_enlarged_pixel_blends_only_where_it_straddles_two() {
+        // Three pixels over two: the middle one covers half of each.
+        let image = GrayImage::from_raw(2, 1, vec![0, 200]).expect("two pixels");
+        assert_eq!(resize_area(&image, 3, 1).into_raw(), [0, 100, 200]);
+        assert_eq!(
+            resize_area(&image, 4, 2).into_raw(),
+            [0, 0, 200, 200].repeat(2)
+        );
+    }
+
+    #[test]
+    fn a_block_sum_past_32_bits_is_still_the_mean() {
+        let white = GrayImage::from_pixel(4200, 4200, Luma([255]));
+        assert_eq!(resize_area(&white, 1, 1).into_raw(), [255]);
+    }
+
+    #[test]
+    fn every_pixel_of_an_existing_picture_is_overwritten() {
+        let image = noise(60, 40, 6);
+        for (width, height) in [(20, 10), (37, 23), (75, 13), (60, 40)] {
+            let mut out = GrayImage::from_pixel(width, height, Luma([77]));
+            resize_area_into(&image, &mut out);
+            assert_eq!(out, resize_area(&image, width, height));
+        }
+    }
+
+    /// The channels do not mix: every plane of a picture resizes as it does alone.
+    #[rstest]
+    #[case::whole(20, 10)]
+    #[case::halved(30, 20)]
+    #[case::fractional(37, 23)]
+    #[case::one_axis_grows(75, 13)]
+    #[case::same(60, 40)]
+    fn every_channel_equals_its_own_grey_picture(#[case] width: u32, #[case] height: u32) {
+        let planes = [1, 2, 3, 4].map(|seed| noise(60, 40, seed));
+        let data = (0..60 * 40).flat_map(|i| planes.each_ref().map(|p| p.as_raw()[i]));
+        let image = RgbaImage::from_raw(60, 40, data.collect()).expect("four planes");
+        let out = resize_area(&image, width, height);
+        for (c, plane) in planes.iter().enumerate() {
+            let alone = resize_area(plane, width, height);
+            let channel = out.iter().skip(c).step_by(4);
+            assert!(alone.iter().eq(channel), "channel {c}");
+        }
+    }
+}

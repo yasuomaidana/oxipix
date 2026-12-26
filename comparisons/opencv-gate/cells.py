@@ -20,6 +20,10 @@ def _resize():
     return [f"resize_{m}_{s}_c{c}" for m, s in scales for c in (1, 3)]
 
 
+def _area():
+    return [f"area_{s}_c{c}" for s in ("1_2", "1_4", "3_4", "9_20") for c in (1, 4)]
+
+
 # (sizes, kernels)
 TABLE = [
     (STD, ["add_weighted_general", "add_weighted_37", "add_weighted_half"]),
@@ -29,7 +33,7 @@ TABLE = [
     (STD + [TUT], ["gaussian14_gray", "gaussian10_rgb", "gaussian11r2_rgb", "canny", "hough_lines", "canny_hough",
                    "equalize_hist", "ssim"]),
     ([T, HD, UHD], ["warp_affine", "warp_perspective", "warp_blur"]),
-    ([T, V, HD, UHD], ["remap", "median3_rgb", "median5_rgb", "pyrdown_c1", "pyrdown_c3"] + _resize()),
+    ([T, V, HD, UHD], ["remap", "median3_rgb", "median5_rgb", "pyrdown_c1", "pyrdown_c3"] + _resize() + _area()),
     (WIDE, ["hough_circles", "otsu"] + _morph()),
     (STD, ["match_t40", "match_t128", "filter2d_box_rgb", "filter2d_box_gray", "filter2d_sharpen_rgb",
            "bilateral_rgb", "bilateral_gray"]),
