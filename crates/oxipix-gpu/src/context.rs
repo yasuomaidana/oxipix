@@ -359,10 +359,10 @@ impl GpuContext {
             KernelId::Canny | KernelId::Equalize | KernelId::Threshold => {
                 unreachable!("these kernels record their own passes")
             }
-            KernelId::Convolve3x3 => &self.convolve,
-            KernelId::Bilateral => &self.bilateral,
-            KernelId::Median3x3 => &self.median[0],
-            KernelId::Median5x5 => &self.median[1],
+            KernelId::Convolve3x3
+            | KernelId::Bilateral
+            | KernelId::Median3x3
+            | KernelId::Median5x5 => self.neighbourhood_pipeline_of(kernel),
             KernelId::WarpPerspective
             | KernelId::WarpAffine
             | KernelId::WarpHomography
@@ -382,6 +382,16 @@ impl GpuContext {
             | KernelId::Morph
             | KernelId::InRangeHsv
             | KernelId::Subtract => self.pointwise_pipeline_of(kernel),
+        }
+    }
+
+    /// The pipeline of a kernel that reads the neighbourhood of a pixel.
+    fn neighbourhood_pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            KernelId::Convolve3x3 => &self.convolve,
+            KernelId::Bilateral => &self.bilateral,
+            KernelId::Median3x3 => &self.median[0],
+            _ => &self.median[1],
         }
     }
 
