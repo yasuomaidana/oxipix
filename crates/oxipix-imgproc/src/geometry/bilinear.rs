@@ -19,8 +19,13 @@
 //! less than 1/16. The total stays under 0.6 of a level, so every channel is within one level of the same
 //! bilinear blend computed in `f32`.
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 use super::simd;
+use crate::bands::OutBuf;
+use std::mem::MaybeUninit;
 use std::ops::Range;
 
 /// Fractional bits of a source column: 1/256 pixel.
@@ -41,6 +46,36 @@ const LANES: [f32; CHUNK] = {
     }
     lanes
 };
+
+/// A position in fixed point rounded to the nearest step, as `u32`: negative values and NaN give 0.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn fixed(x: f32) -> u32 {
+    x.round() as u32
+}
+
+/// A position in fixed point rounded to the nearest step, as `u32`: negative values and NaN give 0.
+///
+/// The same values as `x.round() as u32` in fewer vector instructions. The sum of `x` and the largest number below
+/// one half, truncated, is `x` rounded. x86_64 has no unsigned conversion before AVX-512 and the saturating cast
+/// is not vectorized there (16 conversions with their range checks for every eight pixels), so this one goes
+/// through `i32`, in two halves of the range. It differs from the cast only from 2^32 up, a position no picture of
+/// fewer than a million rows has inside it.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn fixed(x: f32) -> u32 {
+    const HALF: f32 = 2_147_483_648.0;
+    /// The largest `f32` below 2^32.
+    const MOST: f32 = 4_294_967_040.0;
+    let x = x + 0.499_999_97;
+    // Not `clamp`, which would keep NaN.
+    let x = if x > 0.0 { x.min(MOST) } else { 0.0 };
+    let high = x >= HALF;
+    let low = if high { x - HALF } else { x };
+    // SAFETY: `low` is not NaN and lies in `0.0..=MOST - HALF`, which `i32` holds.
+    let low = unsafe { low.to_int_unchecked::<i32>() };
+    low.cast_unsigned() | (u32::from(high) << 31)
+}
 
 /// The source picture as the sampler reads it.
 pub(crate) struct Source<'a, const C: usize> {
@@ -69,6 +104,7 @@ impl<'a, const C: usize> Source<'a, C> {
     }
 
     /// Whether every one of `positions` lies at least one pixel inside the picture.
+    #[inline(always)]
     pub(crate) fn well_inside(&self, positions: [(f32, f32); 2]) -> bool {
         let (right, bottom) = (self.limit.0 - 1.0, self.limit.1 - 1.0);
         positions
@@ -77,6 +113,7 @@ impl<'a, const C: usize> Source<'a, C> {
     }
 
     /// Whether any of `positions` is inside the picture.
+    #[inline(always)]
     pub(crate) fn reads_any(&self, positions: &[(f32, f32)]) -> bool {
         let (right, bottom) = self.limit;
         // `&` and `|` without short cuts, so that the loop runs on vectors.
@@ -180,7 +217,7 @@ impl<const C: usize> Taps<C> {
             // `&` rather than `&&`: no branches, so the loop stays on vectors.
             let inside =
                 INSIDE || (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
-            let (xi, yi) = ((u * sx).round() as u32, (v * sy).round() as u32);
+            let (xi, yi) = (fixed(u * sx), fixed(v * sy));
             let (x0, y0) = (
                 (xi >> X_BITS).min(source.last.0),
                 (yi >> Y_BITS).min(source.last.1),
@@ -223,17 +260,24 @@ impl<const C: usize> Taps<C> {
     /// Blends the located pixels into `out` (`C` bytes per pixel, as many pixels as were located). Colour
     /// pictures take the vector kernel where there is one; it equals [`Taps::blend_portable`] on every byte.
     #[inline(always)]
-    pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [u8]) {
+    pub(crate) fn blend<'o>(&mut self, source: &Source<C>, mut out: OutBuf<'o>) -> &'o mut [u8] {
+        assert_eq!(out.len() % C, 0, "whole pixels");
+        // SAFETY: the kernels only store pixel values and zeros.
+        let slots = unsafe { out.slots() };
         // One line each: coverage counts a generic function by its best instantiation, not by their union.
-        (!self.blend_vector(source, out)).then(|| self.blend_portable(source, out));
+        (!self.blend_vector(source, slots)).then(|| self.blend_portable(source, slots));
+        // SAFETY: either kernel writes every byte of every pixel, and `out` holds whole pixels.
+        unsafe { out.assume_init() }
     }
 
     /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
     #[inline(always)]
-    fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
-        let colour = C == 3 || C == 4;
-        colour.then(|| {
+    fn blend_vector(&self, source: &Source<C>, out: &mut [MaybeUninit<u8>]) -> bool {
+        (C == 3 || C == 4) && {
             let picture = simd::Picture::new(
                 source.pixels.as_flattened(),
                 source.width,
@@ -245,21 +289,23 @@ impl<const C: usize> Taps<C> {
                 fx: &self.fx,
                 fy: &self.fy,
             };
-            simd::blend::<C>(picture, located, out);
-        });
-        colour
+            simd::blend::<C>(picture, located, out)
+        }
     }
 
     /// There is no vector kernel for this target.
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     #[inline(always)]
-    fn blend_vector(&self, _: &Source<C>, _: &mut [u8]) -> bool {
+    fn blend_vector(&self, _: &Source<C>, _: &mut [MaybeUninit<u8>]) -> bool {
         false
     }
 
     /// [`Taps::blend`] in plain Rust.
     #[inline(always)]
-    fn blend_portable(&mut self, source: &Source<C>, out: &mut [u8]) {
+    fn blend_portable(&mut self, source: &Source<C>, out: &mut [MaybeUninit<u8>]) {
         self.gather(source, out.len() / C);
         let [c00, c10, c01, c11] = &self.corners;
         let pixels = out.as_chunks_mut::<C>().0.iter_mut();
@@ -277,7 +323,7 @@ impl<const C: usize> Taps<C> {
                 };
                 let (top, bottom) = (lerp(p00[c], p10[c]), lerp(p01[c], p11[c]));
                 let value = (u32::from(top) * gy + u32::from(bottom) * fy) >> 16;
-                pixel[c] = ((value as u16 + 8) >> 4) as u8;
+                pixel[c].write(((value as u16 + 8) >> 4) as u8);
             }
         }
     }
@@ -345,11 +391,49 @@ mod tests {
             for n in [chunk.len(), k % chunk.len() + 1] {
                 taps.locate::<false>(&source, n, |i, _| chunk[i]);
                 let (mut got, mut want) = (vec![1u8; n * C], vec![2u8; n * C]);
-                taps.blend(&source, &mut got);
-                taps.blend_portable(&source, &mut want);
+                taps.blend(&source, OutBuf::over(&mut got));
+                let mut portable = OutBuf::over(&mut want);
+                // SAFETY: the kernel only stores pixel values and zeros.
+                taps.blend_portable(&source, unsafe { portable.slots() });
                 assert_eq!(got, want, "{width}x{height}, chunk {k}, {n} pixels");
             }
         }
+    }
+
+    #[rstest]
+    #[case::not_a_number(f32::NAN)]
+    #[case::minus_infinity(f32::NEG_INFINITY)]
+    #[case::negative(-3.0)]
+    #[case::zero(0.0)]
+    #[case::below_a_tie(0.499_999_97)]
+    #[case::tie(0.5)]
+    #[case::odd_tie(1.5)]
+    #[case::even_tie(2.5)]
+    #[case::just_below_zero(-0.25)]
+    #[case::last_tie(8_388_607.5)]
+    #[case::small(4097.0)]
+    #[case::below_half(2_147_483_520.0)]
+    #[case::half(2_147_483_648.0)]
+    #[case::above_half(3_000_000_000.0)]
+    #[case::most(4_294_967_040.0)]
+    fn a_fixed_position_is_the_rounded_saturating_cast(#[case] x: f32) {
+        assert_eq!(fixed(x), x.round() as u32);
+    }
+
+    #[test]
+    fn colour_chunks_take_the_vector_kernel_where_the_cpu_has_one() {
+        #[cfg(target_arch = "x86_64")]
+        let wanted = std::arch::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let wanted = cfg!(all(target_arch = "aarch64", target_feature = "neon"));
+        let data = [7u8; 4 * 4 * 4];
+        let source = Source::<4>::new(&data, (4, 4));
+        let mut taps = Taps::<4>::new();
+        taps.locate::<false>(&source, 4, |_, x| (x, 1.0));
+        assert_eq!(
+            taps.blend_vector(&source, &mut [MaybeUninit::new(0); 16]),
+            wanted
+        );
     }
 
     #[rstest]

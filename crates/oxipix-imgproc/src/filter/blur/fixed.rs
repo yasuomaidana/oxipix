@@ -73,11 +73,36 @@ fn windowed<'a, const N: usize>(
 ) -> &'a mut [u8] {
     let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
     let height = out.len() / row_len;
-    out.fill_zeroed(|out| {
-        crate::rows::for_each_band(out, row_len * BAND_ROWS, |unit, band| {
-            filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
-        });
-    })
+    let rows_of = |unit: usize, band: &mut [u8]| {
+        filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
+    };
+    out.fill_zeroed(|out| hand_out(out, row_len * BAND_ROWS, &rows_of))
+}
+
+/// Runs `work` on bands of `unit`-byte units of `out`. A thread of a rayon pool hands them to its peers. Any other
+/// caller takes bands itself: on hosted x86_64 runners, handing them all over and sleeping cost more than a small
+/// blur when the pool had just finished a shorter kernel.
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "parallel",
+    not(all(feature = "apple-pool", target_vendor = "apple"))
+))]
+fn hand_out(out: &mut [u8], unit: usize, work: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+    if crate::rows::on_pool_thread() {
+        crate::rows::for_each_band(out, unit, work);
+    } else {
+        crate::rows::for_each_shared_band(crate::rows::PARALLEL_MIN_ELEMENTS, out, unit, work);
+    }
+}
+
+/// [`crate::rows::for_each_band`]: without `parallel` there is nothing to hand out, and off x86_64 a caller outside
+/// a pool that takes bands itself was slower.
+#[cfg(not(any(
+    all(target_arch = "x86_64", feature = "parallel"),
+    all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")
+)))]
+fn hand_out(out: &mut [u8], unit: usize, work: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+    crate::rows::for_each_band(out, unit, work);
 }
 
 /// The rows of one band, which starts at row `unit * BAND_ROWS`.
