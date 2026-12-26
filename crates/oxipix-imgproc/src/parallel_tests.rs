@@ -1,7 +1,7 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
 use super::geometry::resize::{ResizeCompat, resize as resized};
-use super::threshold::{HsvRange, in_range_hsv};
+use super::threshold::{HsvRange, adaptive_threshold, in_range_hsv};
 use super::undistort::{Distortion, Intrinsics};
 use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
 use crate::rows::with_min_elements;
@@ -134,6 +134,11 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
     sharpen::laplacian_sharpen(&grey, 1.0).into_raw()
 }
 
+fn adaptive(image: &RgbImage) -> Vec<u8> {
+    let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
+    adaptive_threshold(&grey, 7, 2.0).into_raw()
+}
+
 #[rstest]
 #[case(gaussian)]
 #[case(boxed)]
@@ -157,6 +162,7 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(unsharp)]
 #[case(laplacian)]
 #[case(hsv_range)]
+#[case(adaptive)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
     let image = picture();
     let sequential = with_min_elements(usize::MAX, || kernel(&image));

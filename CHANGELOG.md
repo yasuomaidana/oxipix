@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 - `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
   of a resident grey mask, bit for bit equal to the CPU (OXI-160).
 - `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
+- `imgproc::threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact
+  with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
 
 ### Changed
 
