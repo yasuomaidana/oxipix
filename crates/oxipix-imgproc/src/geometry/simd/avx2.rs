@@ -3,17 +3,15 @@
 //! The two neighbours of a row are one 8-byte load, as in the NEON kernel; four such loads fill a register. The
 //! loads are scalar ones: gathers are slower on the processors this was measured on.
 
-use super::{Bounds, Located, LocatedMut, Picture, rows};
+use super::{Located, Picture, rows};
 use std::arch::x86_64::{
-    __m256i, _CMP_GE_OQ, _CMP_LE_OQ, _mm_loadl_epi64, _mm_loadu_si128, _mm_storeu_si128,
-    _mm_unpacklo_epi64, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_ps, _mm256_and_ps,
-    _mm256_and_si256, _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi256_si128,
-    _mm256_cmp_ps, _mm256_cmpeq_epi32, _mm256_cmpgt_epi32, _mm256_cvtepi32_epi64,
-    _mm256_cvttps_epi32, _mm256_extracti128_si256, _mm256_loadu_ps, _mm256_loadu_si256,
-    _mm256_madd_epi16, _mm256_min_epu32, _mm256_mul_ps, _mm256_mullo_epi16, _mm256_mullo_epi32,
-    _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute4x64_epi64,
-    _mm256_set_epi64x, _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_set1_ps,
-    _mm256_setzero_ps, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
+    __m256i, _mm_loadl_epi64, _mm_loadu_si128, _mm_storeu_si128, _mm_unpacklo_epi64,
+    _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_broadcastsi128_si256,
+    _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cmpgt_epi32, _mm256_cvtepi32_epi64,
+    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mullo_epi16,
+    _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16,
+    _mm256_permute4x64_epi64, _mm256_set_epi64x, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
     _mm256_slli_epi16, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256, _mm256_sub_epi16,
     _mm256_sub_epi32, _mm256_testc_si256, _mm256_testz_si256, _mm256_unpackhi_epi16,
     _mm256_unpacklo_epi16, _mm256_xor_si256,
@@ -250,78 +248,4 @@ pub(super) fn blend<const C: usize>(picture: Picture, located: Located, out: &mu
         let pixels = group::<C>(picture, located, i);
         store::<C>(&mut out[i * C..], pixels);
     }
-}
-
-/// The last positions of a row, filled up to eight with one outside every picture.
-#[cold]
-#[inline(never)]
-fn padded(positions: &[(f32, f32)]) -> [(f32, f32); LANES] {
-    let mut eight = [(-1.0, -1.0); LANES];
-    eight[..positions.len()].copy_from_slice(positions);
-    eight
-}
-
-/// Locates up to a chunk of source `positions` eight at a time, into the lanes of `located`: the top-left
-/// neighbour (the row of a position outside the source, or of a lane past the last position, is `u32::MAX`) and
-/// the weights. Says whether any position is inside the source.
-///
-/// The rounding is `f32::round` for the positions inside the picture, none of which is negative: the addition of
-/// the largest number below one half and a truncation.
-#[target_feature(enable = "avx2")]
-pub(super) fn locate(bounds: Bounds, positions: &[(f32, f32)], located: LocatedMut) -> bool {
-    let zero = _mm256_setzero_ps();
-    let (right, bottom) = (
-        _mm256_set1_ps(bounds.limit.0),
-        _mm256_set1_ps(bounds.limit.1),
-    );
-    let (sx, sy) = (_mm256_set1_ps(256.0), _mm256_set1_ps(4096.0));
-    let half = _mm256_set1_ps(0.499_999_97);
-    let (last_x, last_y) = (
-        _mm256_set1_epi32(bounds.last.0 as i32),
-        _mm256_set1_epi32(bounds.last.1 as i32),
-    );
-    let mut any = _mm256_setzero_si256();
-    let lanes = located
-        .column
-        .as_chunks_mut::<LANES>()
-        .0
-        .iter_mut()
-        .zip(located.row.as_chunks_mut::<LANES>().0)
-        .zip(located.fx.as_chunks_mut::<LANES>().0)
-        .zip(located.fy.as_chunks_mut::<LANES>().0);
-    for (group, (((column, row), fx), fy)) in positions.chunks(LANES).zip(lanes) {
-        let group: [(f32, f32); LANES] = group.try_into().unwrap_or_else(|_| padded(group));
-        let (us, vs) = (group.map(|p| p.0), group.map(|p| p.1));
-        // SAFETY: eight `f32` to read from each.
-        let (u, v) = unsafe { (_mm256_loadu_ps(us.as_ptr()), _mm256_loadu_ps(vs.as_ptr())) };
-        // Ordered comparisons, false for NaN.
-        let across = _mm256_and_ps(
-            _mm256_cmp_ps::<_CMP_GE_OQ>(u, zero),
-            _mm256_cmp_ps::<_CMP_LE_OQ>(u, right),
-        );
-        let down = _mm256_and_ps(
-            _mm256_cmp_ps::<_CMP_GE_OQ>(v, zero),
-            _mm256_cmp_ps::<_CMP_LE_OQ>(v, bottom),
-        );
-        let inside = _mm256_castps_si256(_mm256_and_ps(across, down));
-        any = _mm256_or_si256(any, inside);
-        // What the conversion makes of a position outside the source is not used.
-        let fixed = |at, scale| _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(at, scale), half));
-        let (xi, yi) = (fixed(u, sx), fixed(v, sy));
-        let x0 = _mm256_min_epu32(_mm256_srli_epi32::<8>(xi), last_x);
-        let y0 = _mm256_min_epu32(_mm256_srli_epi32::<12>(yi), last_y);
-        let put = |to: &mut [u32; LANES], lanes: __m256i| {
-            // SAFETY: eight `u32` to write.
-            unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), lanes) };
-        };
-        put(column, x0);
-        // `u32::MAX`, all ones, marks a position outside.
-        put(
-            row,
-            _mm256_or_si256(y0, _mm256_xor_si256(inside, _mm256_set1_epi32(-1))),
-        );
-        put(fx, _mm256_sub_epi32(xi, _mm256_slli_epi32::<8>(x0)));
-        put(fy, _mm256_sub_epi32(yi, _mm256_slli_epi32::<12>(y0)));
-    }
-    _mm256_testz_si256(any, any) == 0
 }

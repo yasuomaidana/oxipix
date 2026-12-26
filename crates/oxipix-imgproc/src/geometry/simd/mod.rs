@@ -79,45 +79,12 @@ pub(crate) fn blend<const C: usize>(picture: Picture, located: Located, out: &mu
     true
 }
 
-/// The positions of a source picture: the largest inside it, and the largest top-left neighbour.
-#[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
-pub(crate) struct Bounds {
-    pub(crate) limit: (f32, f32),
-    pub(crate) last: (u32, u32),
-}
-
-/// The lanes [`locate`] writes, those [`Located`] reads.
-#[cfg(target_arch = "x86_64")]
-pub(crate) struct LocatedMut<'a> {
-    pub(crate) column: &'a mut [u32; CHUNK],
-    pub(crate) row: &'a mut [u32; CHUNK],
-    pub(crate) fx: &'a mut [u32; CHUNK],
-    pub(crate) fy: &'a mut [u32; CHUNK],
-}
-
-/// Whether the AVX2 kernels, which hold offsets and fixed-point positions in 32-bit signed lanes, take a picture
+/// Whether the AVX2 kernels, which hold offsets in 32-bit signed lanes, take a picture
 /// of `bytes` bytes.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn fits(bytes: usize, (width, height): (usize, usize)) -> bool {
     (bytes <= i32::MAX as usize) & (width <= 1 << 22) & (height <= 1 << 18)
-}
-
-/// Locates up to a chunk of source positions on vectors if the processor and the size of the source (`bytes`
-/// long, `bounds`) allow it, and then says whether any of them is inside the source.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(crate) fn locate(
-    bytes: usize,
-    bounds: Bounds,
-    positions: &[(f32, f32)],
-    located: LocatedMut,
-) -> Option<bool> {
-    let size = (bounds.limit.0 as usize + 1, bounds.limit.1 as usize + 1);
-    let found = std::arch::is_x86_feature_detected!("avx2") && fits(bytes, size);
-    // SAFETY: AVX2 was detected.
-    found.then(|| unsafe { avx2::locate(bounds, positions, located) })
 }
 
 /// Blends the first `out.len() / C` located pixels into `out` if the processor has a vector kernel, and says

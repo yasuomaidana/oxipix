@@ -340,7 +340,9 @@ fn remap_row<const C: usize>(
 ) {
     let mut taps = Taps::<C>::new();
     for (chunk, positions) in row.chunks_mut(CHUNK * C).zip(positions.chunks(CHUNK)) {
-        if taps.locate_map(source, positions) {
+        // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.
+        if source.reads_any(positions) {
+            taps.locate::<false>(source, positions.len(), |i, _| positions[i]);
             taps.blend(source, chunk);
         } else if !black {
             chunk.fill(0);

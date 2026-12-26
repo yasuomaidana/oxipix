@@ -45,24 +45,27 @@ const LANES: [f32; CHUNK] = {
     lanes
 };
 
-/// A rounded position in fixed point as `u32`: negative values and NaN give 0.
+/// A position in fixed point rounded to the nearest step, as `u32`: negative values and NaN give 0.
 #[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn fixed(x: f32) -> u32 {
-    x as u32
+    x.round() as u32
 }
 
-/// A rounded position in fixed point as `u32`: negative values and NaN give 0.
+/// A position in fixed point rounded to the nearest step, as `u32`: negative values and NaN give 0.
 ///
-/// x86_64 has no unsigned conversion before AVX-512 and the saturating cast is not vectorized there (16 conversions
-/// with their range checks for every eight pixels), so this one goes through `i32`, in two halves of the range. It
-/// differs from `x as u32` only from 2^32 up, a position no picture of fewer than a million rows has inside it.
+/// The same values as `x.round() as u32` in fewer vector instructions. The sum of `x` and the largest number below
+/// one half, truncated, is `x` rounded. x86_64 has no unsigned conversion before AVX-512 and the saturating cast
+/// is not vectorized there (16 conversions with their range checks for every eight pixels), so this one goes
+/// through `i32`, in two halves of the range. It differs from the cast only from 2^32 up, a position no picture of
+/// fewer than a million rows has inside it.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn fixed(x: f32) -> u32 {
     const HALF: f32 = 2_147_483_648.0;
     /// The largest `f32` below 2^32.
     const MOST: f32 = 4_294_967_040.0;
+    let x = x + 0.499_999_97;
     // Not `clamp`, which would keep NaN.
     let x = if x > 0.0 { x.min(MOST) } else { 0.0 };
     let high = x >= HALF;
@@ -96,16 +99,6 @@ impl<'a, const C: usize> Source<'a, C> {
             last: ((width - 1 - right) as u32, (height - 1 - down) as u32),
             step: (right, down * width),
         }
-    }
-
-    /// The picture as the vector kernels read it.
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
-    #[inline(always)]
-    fn picture(&self) -> simd::Picture<'a> {
-        simd::Picture::new(self.pixels.as_flattened(), self.width, self.step.1 * C)
     }
 
     /// Whether every one of `positions` lies at least one pixel inside the picture.
@@ -222,7 +215,7 @@ impl<const C: usize> Taps<C> {
             // `&` rather than `&&`: no branches, so the loop stays on vectors.
             let inside =
                 INSIDE || (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
-            let (xi, yi) = (fixed((u * sx).round()), fixed((v * sy).round()));
+            let (xi, yi) = (fixed(u * sx), fixed(v * sy));
             let (x0, y0) = (
                 (xi >> X_BITS).min(source.last.0),
                 (yi >> Y_BITS).min(source.last.1),
@@ -232,43 +225,6 @@ impl<const C: usize> Taps<C> {
             *fx = xi.wrapping_sub(x0 << X_BITS);
             *fy = yi.wrapping_sub(y0 << Y_BITS);
         }
-    }
-
-    /// Locates a chunk of pixels at the source `positions` of a map, and says whether any is inside the source;
-    /// where none is, nothing need be located or blended.
-    #[cfg(target_arch = "x86_64")]
-    #[inline(always)]
-    pub(crate) fn locate_map(&mut self, source: &Source<C>, positions: &[(f32, f32)]) -> bool {
-        let bounds = simd::Bounds {
-            limit: source.limit,
-            last: source.last,
-        };
-        let located = simd::LocatedMut {
-            column: &mut self.column,
-            row: &mut self.row,
-            fx: &mut self.fx,
-            fy: &mut self.fy,
-        };
-        let bytes = source.pixels.len() * C;
-        // The fallback on one line: it is compiled, and not run, where the vector kernel takes the picture.
-        let found = simd::locate(bytes, bounds, positions, located);
-        found.unwrap_or_else(|| self.locate_each(source, positions))
-    }
-
-    /// Locates a chunk of pixels at the source `positions` of a map, and says whether any is inside the source.
-    #[cfg(not(target_arch = "x86_64"))]
-    #[inline(always)]
-    pub(crate) fn locate_map(&mut self, source: &Source<C>, positions: &[(f32, f32)]) -> bool {
-        self.locate_each(source, positions)
-    }
-
-    /// [`Taps::locate_map`] in plain Rust.
-    #[inline(always)]
-    fn locate_each(&mut self, source: &Source<C>, positions: &[(f32, f32)]) -> bool {
-        // Telling that a chunk reads nothing takes four comparisons a pixel, locating it several times that.
-        let any = source.reads_any(positions);
-        any.then(|| self.locate::<false>(source, positions.len(), |i, _| positions[i]));
-        any
     }
 
     /// Whether any of the first `n` located pixels is inside the source; where none is, there is nothing to blend.
@@ -315,13 +271,18 @@ impl<const C: usize> Taps<C> {
     #[inline(always)]
     fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
         (C == 3 || C == 4) && {
+            let picture = simd::Picture::new(
+                source.pixels.as_flattened(),
+                source.width,
+                source.step.1 * C,
+            );
             let located = simd::Located {
                 column: &self.column,
                 row: &self.row,
                 fx: &self.fx,
                 fy: &self.fy,
             };
-            simd::blend::<C>(source.picture(), located, out)
+            simd::blend::<C>(picture, located, out)
         }
     }
 
@@ -435,68 +396,19 @@ mod tests {
     #[case::minus_infinity(f32::NEG_INFINITY)]
     #[case::negative(-3.0)]
     #[case::zero(0.0)]
+    #[case::below_a_tie(0.499_999_97)]
+    #[case::tie(0.5)]
+    #[case::odd_tie(1.5)]
+    #[case::even_tie(2.5)]
+    #[case::just_below_zero(-0.25)]
+    #[case::last_tie(8_388_607.5)]
     #[case::small(4097.0)]
     #[case::below_half(2_147_483_520.0)]
     #[case::half(2_147_483_648.0)]
     #[case::above_half(3_000_000_000.0)]
     #[case::most(4_294_967_040.0)]
-    fn a_fixed_position_is_the_saturating_cast(#[case] x: f32) {
-        assert_eq!(fixed(x), x as u32);
-    }
-
-    /// What the two ways of locating a chunk make of `positions`: whether any reads the source, and each pixel
-    /// that does.
-    fn both_locates(size: (usize, usize), positions: &[(f32, f32)]) {
-        let data = vec![0u8; size.0 * size.1 * 3];
-        let source = Source::<3>::new(&data, size);
-        let (mut got, mut want) = (Taps::<3>::new(), Taps::<3>::new());
-        let any = want.locate_each(&source, positions);
-        assert_eq!(got.locate_map(&source, positions), any, "{positions:?}");
-        let read = |taps: &Taps<3>, i: usize| {
-            (taps.row[i] != OUTSIDE).then(|| (taps.column[i], taps.row[i], taps.fx[i], taps.fy[i]))
-        };
-        for (i, position) in positions.iter().enumerate() {
-            let wanted = any.then(|| read(&want, i)).flatten();
-            assert_eq!(any.then(|| read(&got, i)).flatten(), wanted, "{position:?}");
-        }
-    }
-
-    #[rstest]
-    #[case((1, 1))]
-    #[case((1, 7))]
-    #[case((7, 1))]
-    #[case((19, 11))]
-    fn a_map_is_located_as_in_plain_rust(#[case] (width, height): (usize, usize)) {
-        let odd = [
-            f32::NAN,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            1e30,
-            -0.0,
-            -1e-9,
-        ];
-        let (right, bottom) = ((width - 1) as f32, (height - 1) as f32);
-        // Steps of half a fixed-point unit, where rounding is at a tie.
-        let positions: Vec<(f32, f32)> = (0..600)
-            .map(|i| {
-                let step = (i % 9) as f32 - 4.0;
-                match i % 7 {
-                    0 => (odd[i / 7 % odd.len()], 0.0),
-                    1 => (0.0, odd[i / 7 % odd.len()]),
-                    2 => (right + step / 512.0, bottom),
-                    3 => (right, bottom + step / 8192.0),
-                    4 => (step / 512.0, step / 8192.0),
-                    _ => (
-                        (i % (width * 512 + 1)) as f32 / 512.0,
-                        (i * 31 % (height * 8192 + 1)) as f32 / 8192.0,
-                    ),
-                }
-            })
-            .collect();
-        for chunk in positions.chunks(CHUNK).chain(positions.chunks(13)) {
-            both_locates((width, height), chunk);
-        }
-        both_locates((width, height), &[(-1.0, -1.0); 20]);
+    fn a_fixed_position_is_the_rounded_saturating_cast(#[case] x: f32) {
+        assert_eq!(fixed(x), x.round() as u32);
     }
 
     #[test]
