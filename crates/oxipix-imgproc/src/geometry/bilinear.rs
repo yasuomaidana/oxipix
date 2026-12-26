@@ -24,6 +24,8 @@
     all(target_arch = "aarch64", target_feature = "neon")
 ))]
 use super::simd;
+use crate::bands::OutBuf;
+use std::mem::MaybeUninit;
 use std::ops::Range;
 
 /// Fractional bits of a source column: 1/256 pixel.
@@ -258,9 +260,14 @@ impl<const C: usize> Taps<C> {
     /// Blends the located pixels into `out` (`C` bytes per pixel, as many pixels as were located). Colour
     /// pictures take the vector kernel where there is one; it equals [`Taps::blend_portable`] on every byte.
     #[inline(always)]
-    pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [u8]) {
+    pub(crate) fn blend<'o>(&mut self, source: &Source<C>, mut out: OutBuf<'o>) -> &'o mut [u8] {
+        assert_eq!(out.len() % C, 0, "whole pixels");
+        // SAFETY: the kernels only store pixel values and zeros.
+        let slots = unsafe { out.slots() };
         // One line each: coverage counts a generic function by its best instantiation, not by their union.
-        (!self.blend_vector(source, out)).then(|| self.blend_portable(source, out));
+        (!self.blend_vector(source, slots)).then(|| self.blend_portable(source, slots));
+        // SAFETY: either kernel writes every byte of every pixel, and `out` holds whole pixels.
+        unsafe { out.assume_init() }
     }
 
     /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
@@ -269,7 +276,7 @@ impl<const C: usize> Taps<C> {
         all(target_arch = "aarch64", target_feature = "neon")
     ))]
     #[inline(always)]
-    fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
+    fn blend_vector(&self, source: &Source<C>, out: &mut [MaybeUninit<u8>]) -> bool {
         (C == 3 || C == 4) && {
             let picture = simd::Picture::new(
                 source.pixels.as_flattened(),
@@ -292,13 +299,13 @@ impl<const C: usize> Taps<C> {
         all(target_arch = "aarch64", target_feature = "neon")
     )))]
     #[inline(always)]
-    fn blend_vector(&self, _: &Source<C>, _: &mut [u8]) -> bool {
+    fn blend_vector(&self, _: &Source<C>, _: &mut [MaybeUninit<u8>]) -> bool {
         false
     }
 
     /// [`Taps::blend`] in plain Rust.
     #[inline(always)]
-    fn blend_portable(&mut self, source: &Source<C>, out: &mut [u8]) {
+    fn blend_portable(&mut self, source: &Source<C>, out: &mut [MaybeUninit<u8>]) {
         self.gather(source, out.len() / C);
         let [c00, c10, c01, c11] = &self.corners;
         let pixels = out.as_chunks_mut::<C>().0.iter_mut();
@@ -316,7 +323,7 @@ impl<const C: usize> Taps<C> {
                 };
                 let (top, bottom) = (lerp(p00[c], p10[c]), lerp(p01[c], p11[c]));
                 let value = (u32::from(top) * gy + u32::from(bottom) * fy) >> 16;
-                pixel[c] = ((value as u16 + 8) >> 4) as u8;
+                pixel[c].write(((value as u16 + 8) >> 4) as u8);
             }
         }
     }
@@ -384,8 +391,10 @@ mod tests {
             for n in [chunk.len(), k % chunk.len() + 1] {
                 taps.locate::<false>(&source, n, |i, _| chunk[i]);
                 let (mut got, mut want) = (vec![1u8; n * C], vec![2u8; n * C]);
-                taps.blend(&source, &mut got);
-                taps.blend_portable(&source, &mut want);
+                taps.blend(&source, OutBuf::over(&mut got));
+                let mut portable = OutBuf::over(&mut want);
+                // SAFETY: the kernel only stores pixel values and zeros.
+                taps.blend_portable(&source, unsafe { portable.slots() });
                 assert_eq!(got, want, "{width}x{height}, chunk {k}, {n} pixels");
             }
         }
@@ -421,7 +430,10 @@ mod tests {
         let source = Source::<4>::new(&data, (4, 4));
         let mut taps = Taps::<4>::new();
         taps.locate::<false>(&source, 4, |_, x| (x, 1.0));
-        assert_eq!(taps.blend_vector(&source, &mut [0; 16]), wanted);
+        assert_eq!(
+            taps.blend_vector(&source, &mut [MaybeUninit::new(0); 16]),
+            wanted
+        );
     }
 
     #[rstest]

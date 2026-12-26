@@ -38,6 +38,15 @@ impl<'a> OutBuf<'a> {
         self.0.len()
     }
 
+    /// The bytes as they are, for a kernel that writes them and then calls [`OutBuf::assume_init`].
+    ///
+    /// # Safety
+    ///
+    /// The caller must not store an uninitialised value: the buffer may be one that was initialised already.
+    pub(crate) unsafe fn slots(&mut self) -> &mut [MaybeUninit<u8>] {
+        self.0
+    }
+
     pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
@@ -70,20 +79,30 @@ impl<'a> OutBuf<'a> {
         unsafe { self.assume_init() }
     }
 
-    /// Fills the buffer on bands of a few rows of `row_len` bytes ([`fine_bands`]): each
-    /// band is zeroed by the thread that takes it and then handed to `work` with the number of its first row.
-    pub(crate) fn zeroed_fine_bands(
+    /// Wraps an initialised slice, for code that writes every byte of a new or an existing buffer alike.
+    pub(crate) fn over(slice: &'a mut [u8]) -> Self {
+        let len = slice.len();
+        // SAFETY: `slice` is exclusively borrowed for `'a`; `OutBuf` only ever stores initialised bytes.
+        unsafe { Self::from_raw_parts_mut(slice.as_mut_ptr(), len) }
+    }
+
+    /// Fills the buffer on bands of a few rows of `row_len` bytes ([`fine_bands`]): `work` gets each band with
+    /// the number of its first row and returns it filled. Nothing is cleared beforehand.
+    pub(crate) fn fine_bands(
         self,
         row_len: usize,
-        work: &(dyn Fn(usize, &mut [u8]) + Sync),
+        work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
     ) -> &'a mut [u8] {
         fine_bands(&mut *self.0, row_len, &|first, band| {
-            band.fill(MaybeUninit::new(0));
-            // SAFETY: every byte of `band` has just been written.
-            work(first, unsafe { OutBuf(band).assume_init() });
+            check_slice(band, |band| work(first, band));
         });
-        // SAFETY: `fine_bands` hands every element to one band, and each band was zeroed above.
+        // SAFETY: `fine_bands` hands every element to one band, and each band was verified above.
         unsafe { self.assume_init() }
+    }
+
+    /// A writer that fills the buffer from its first byte on.
+    pub(crate) fn writer(self) -> Writer<'a> {
+        Writer { out: self, at: 0 }
     }
 
     /// Writes the buffer one `row_len`-byte chunk at a time, verifying every row's returned slice.
@@ -141,6 +160,54 @@ impl<'a> OutBuf<'a> {
         }
         // SAFETY: `rem` is empty and every element of every chunk was written via `MaybeUninit::write`.
         unsafe { self.assume_init() }
+    }
+}
+
+/// Fills an [`OutBuf`] from front to back, in pieces of any length, and checks at the end that none is left.
+pub(crate) struct Writer<'a> {
+    out: OutBuf<'a>,
+    at: usize,
+}
+
+impl<'a> Writer<'a> {
+    /// Hands the next `n` bytes to `fill`, which returns them written.
+    ///
+    /// # Panics
+    ///
+    /// If they do not fit, or if `fill` returns another slice.
+    #[inline(always)]
+    pub(crate) fn with(&mut self, n: usize, fill: impl FnOnce(OutBuf<'_>) -> &mut [u8]) {
+        check_slice(self.next(n), fill);
+    }
+
+    /// Appends `n` zeros.
+    ///
+    /// # Panics
+    ///
+    /// If they do not fit.
+    #[inline(always)]
+    pub(crate) fn zeros(&mut self, n: usize) {
+        for slot in self.next(n) {
+            slot.write(0);
+        }
+    }
+
+    #[inline(always)]
+    fn next(&mut self, n: usize) -> &mut [MaybeUninit<u8>] {
+        let from = self.at;
+        self.at += n;
+        &mut self.out.0[from..self.at]
+    }
+
+    /// The buffer, filled.
+    ///
+    /// # Panics
+    ///
+    /// If any byte has not been written.
+    pub(crate) fn finish(self) -> &'a mut [u8] {
+        assert_eq!(self.at, self.out.len(), "every byte must be written");
+        // SAFETY: `with` and `zeros` initialised `0..at`, which is the whole buffer.
+        unsafe { self.out.assume_init() }
     }
 }
 
@@ -564,4 +631,44 @@ pub(super) fn apply_bands<'a>(
     unsafe { Pool::run(ptr, len, per_band_rows * row_len, per_band_rows, &adapter) };
     // SAFETY: `Pool::run` completed all bands without unwinding, so `out` is initialised.
     unsafe { out.assume_init() }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    #[test]
+    fn a_writer_fills_a_buffer_from_the_front() {
+        let out = filled(7, |out| {
+            let mut writer = out.writer();
+            writer.zeros(2);
+            writer.with(3, |out| {
+                out.fill_zeroed(|out| out.copy_from_slice(&[5, 6, 7]))
+            });
+            writer.zeros(1);
+            writer.with(1, |out| out.fill_zeroed(|out| out[0] = 8));
+            writer.finish()
+        });
+        assert_eq!(out, [0, 0, 5, 6, 7, 0, 8]);
+    }
+
+    #[test]
+    #[should_panic(expected = "every byte")]
+    fn a_writer_that_stops_short_panics() {
+        filled(3, |out| {
+            let mut writer = out.writer();
+            writer.zeros(2);
+            writer.finish()
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn a_writer_cannot_write_past_the_end() {
+        filled(2, |out| {
+            let mut writer = out.writer();
+            writer.with(3, |out| out.fill_zeroed(|_| {}));
+            writer.finish()
+        });
+    }
 }

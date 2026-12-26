@@ -16,6 +16,7 @@ use std::arch::aarch64::{
     vrshrn_high_n_u16, vrshrn_n_u16, vshll_high_n_u8, vshll_n_u8, vshll_n_u16, vshlq_u64,
     vshrn_n_u32, vst1q_u8, vsub_u16, vsubl_high_u8, vsubl_u8, vuzp1q_u32, vuzp2q_u16,
 };
+use std::mem::MaybeUninit;
 
 /// What one destination pixel reads: the eight bytes at its top-left neighbour and at the one below, both
 /// zero outside the source, and its weights of the right and lower neighbours.
@@ -200,12 +201,12 @@ fn packed<const C: usize>(pixels: uint8x16_t) -> uint8x16_t {
 /// Writes the pixels of `bytes`, four channels each, as `C`-channel pixels from the start of `out`: eight bytes
 /// at once where there is room (the next pixels overwrite the excess), otherwise as many as `out` holds.
 #[inline(always)]
-fn store<const C: usize>(out: &mut [u8], bytes: u64) {
+fn store<const C: usize>(out: &mut [MaybeUninit<u8>], bytes: u64) {
     // The first `C` bytes of each half, side by side; all eight bytes for four channels.
     let kept = u64::MAX >> (64 - 8 * C);
     let packed = (bytes & kept) | (((bytes >> 32) & kept) << (8 * C));
     match out.first_chunk_mut::<8>() {
-        Some(slot) => *slot = packed.to_le_bytes(),
+        Some(slot) => *slot = packed.to_le_bytes().map(MaybeUninit::new),
         None => store_the_end(out, packed, 2 * C),
     }
 }
@@ -213,14 +214,19 @@ fn store<const C: usize>(out: &mut [u8], bytes: u64) {
 /// [`store`] for the last pixels of `out`: at most `len` bytes of `packed`.
 #[cold]
 #[inline(never)]
-fn store_the_end(out: &mut [u8], packed: u64, len: usize) {
-    let n = out.len().min(len);
-    out[..n].copy_from_slice(&packed.to_le_bytes()[..n]);
+fn store_the_end(out: &mut [MaybeUninit<u8>], packed: u64, len: usize) {
+    for (slot, byte) in out.iter_mut().zip(&packed.to_le_bytes()[..len]) {
+        slot.write(*byte);
+    }
 }
 
 /// Blends the first `out.len() / C` located pixels into `out`; `C` is 3 or 4.
 #[inline(always)]
-pub(super) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) {
+pub(super) fn blend<const C: usize>(
+    picture: Picture,
+    located: Located,
+    out: &mut [MaybeUninit<u8>],
+) {
     // SAFETY: this module is compiled only for targets built with NEON.
     unsafe { blend_lanes::<C>(picture, located, out) }
 }
@@ -228,7 +234,7 @@ pub(super) fn blend<const C: usize>(picture: Picture, located: Located, out: &mu
 /// [`blend`] with the lanes of NEON.
 #[inline]
 #[target_feature(enable = "neon")]
-fn blend_lanes<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) {
+fn blend_lanes<const C: usize>(picture: Picture, located: Located, out: &mut [MaybeUninit<u8>]) {
     let n = (out.len() / C).min(CHUNK);
     let mut i = 0;
     while i + 4 <= n {
@@ -253,13 +259,13 @@ fn blend_lanes<const C: usize>(picture: Picture, located: Located, out: &mut [u8
             // bytes.
             unsafe {
                 vst1q_u8(
-                    slot.as_mut_ptr(),
+                    slot.as_mut_ptr().cast(),
                     packed::<C>(quad::<C>(picture, at, &fx, &fy)),
                 );
             }
         } else if rows.into_iter().min() == Some(u32::MAX) {
             // Four pixels outside the source: black, and nothing to read.
-            *slot = [0; 16];
+            *slot = [MaybeUninit::new(0); 16];
         } else {
             for k in [i, i + 2] {
                 let first = tap::<C>(picture, located, k);

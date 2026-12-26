@@ -16,6 +16,7 @@ use std::arch::x86_64::{
     _mm256_sub_epi32, _mm256_testc_si256, _mm256_testz_si256, _mm256_unpackhi_epi16,
     _mm256_unpacklo_epi16, _mm256_xor_si256,
 };
+use std::mem::MaybeUninit;
 
 /// Pixels blended in one step.
 const LANES: usize = 8;
@@ -212,14 +213,14 @@ fn group<const C: usize>(picture: Picture, located: Located, i: usize) -> __m256
 /// holds: in whole registers where there is room (the next pixels overwrite the excess).
 #[inline]
 #[target_feature(enable = "avx2")]
-fn store<const C: usize>(out: &mut [u8], group: __m256i) {
+fn store<const C: usize>(out: &mut [MaybeUninit<u8>], group: __m256i) {
     // The first `C` bytes of each of the four pixels of a half, side by side.
     let kept: [u8; 16] = std::array::from_fn(|k| (k + k / C * (4 - C)) as u8);
     // The identity with four channels.
     let packed = _mm256_shuffle_epi8(group, twice(kept));
     // Where the second half goes, and the bytes a whole write of both covers.
     let (second, len) = (4 * C, 4 * C + 16);
-    let write = |to: &mut [u8]| {
+    let write = |to: &mut [MaybeUninit<u8>]| {
         assert!(to.len() >= len);
         // SAFETY: sixteen bytes at 0 and at `second`, the last of which ends at `len`.
         unsafe {
@@ -233,7 +234,7 @@ fn store<const C: usize>(out: &mut [u8], group: __m256i) {
     if out.len() >= len {
         write(out);
     } else {
-        let mut end = [0u8; 32];
+        let mut end = [MaybeUninit::new(0u8); 32];
         write(&mut end);
         let n = out.len().min(LANES * C);
         out[..n].copy_from_slice(&end[..n]);
@@ -242,7 +243,11 @@ fn store<const C: usize>(out: &mut [u8], group: __m256i) {
 
 /// Blends the first `out.len() / C` located pixels into `out`; `C` is 3 or 4.
 #[target_feature(enable = "avx2")]
-pub(super) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) {
+pub(super) fn blend<const C: usize>(
+    picture: Picture,
+    located: Located,
+    out: &mut [MaybeUninit<u8>],
+) {
     let n = out.len() / C;
     for i in (0..n).step_by(LANES) {
         let pixels = group::<C>(picture, located, i);

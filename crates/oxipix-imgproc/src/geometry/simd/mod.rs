@@ -10,6 +10,7 @@ mod avx2;
 mod neon;
 
 use super::bilinear::CHUNK;
+use std::mem::MaybeUninit;
 
 /// The source picture: interleaved bytes, `width` pixels per row, `down` bytes to the lower neighbour.
 #[derive(Clone, Copy)]
@@ -74,7 +75,11 @@ fn at_the_end(bytes: &[u8], at: usize) -> u64 {
 /// whether it had; `C` is 3 or 4.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
-pub(crate) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) -> bool {
+pub(crate) fn blend<const C: usize>(
+    picture: Picture,
+    located: Located,
+    out: &mut [MaybeUninit<u8>],
+) -> bool {
     neon::blend::<C>(picture, located, out);
     true
 }
@@ -91,7 +96,11 @@ fn fits(bytes: usize, (width, height): (usize, usize)) -> bool {
 /// whether it had; `C` is 3 or 4.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub(crate) fn blend<const C: usize>(picture: Picture, located: Located, out: &mut [u8]) -> bool {
+pub(crate) fn blend<const C: usize>(
+    picture: Picture,
+    located: Located,
+    out: &mut [MaybeUninit<u8>],
+) -> bool {
     let height = picture.bytes.len() / (picture.width * C);
     let found = std::arch::is_x86_feature_detected!("avx2")
         && fits(picture.bytes.len(), (picture.width, height));
