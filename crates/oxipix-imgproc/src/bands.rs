@@ -60,10 +60,10 @@ where
     split(effective(threshold), out, row_len, work)
 }
 
-/// [`for_each_band`] for a kernel that leaves a rayon pool its say: a thread of a pool stays on it, which bounds
-/// the threads it asked for (one, for a pool of one), and only a caller outside any pool takes the Apple pool.
+/// [`for_each_band`] for a kernel that stays on a rayon pool of one thread: the caller asked for one thread, so the
+/// Apple pool, which has its own, is left alone.
 #[inline(always)]
-pub(crate) fn for_each_pool_bound_band<'a, F>(
+pub(crate) fn for_each_band_unless_single<'a, F>(
     threshold: usize,
     out: OutBuf<'a>,
     row_len: usize,
@@ -72,7 +72,6 @@ pub(crate) fn for_each_pool_bound_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    let per_band = rows_per_band(out.len(), out.len() / row_len.max(1), pool_threads());
     // As for `fine_bands`, unit tests stay on rayon.
     #[cfg(all(
         feature = "apple-pool",
@@ -80,13 +79,10 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if crate::rows::on_pool_thread() {
-        let rows = row_len * per_band;
-        return simd::run_rows(out, effective(threshold), rows, &|first, band| {
-            work(first * per_band, band)
-        });
+    if crate::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
+        return simd::run_rows(out, effective(threshold), row_len, &work);
     }
-    split(effective(threshold), per_band, out, row_len, work)
+    for_each_band(threshold, out, row_len, work)
 }
 
 /// [`for_each_band`] for a kernel that takes a few times longer than the ones the macOS floor was chosen for:
@@ -107,7 +103,7 @@ where
 }
 
 /// Threads of the machine, read once.
-fn pool_threads() -> usize {
+pub(crate) fn pool_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }

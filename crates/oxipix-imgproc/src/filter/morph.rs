@@ -11,14 +11,12 @@
 //! For radii up to 15, opening, closing, the hats and the gradient keep no whole intermediate picture: stripe by
 //! stripe, one filter writes its rows into a small buffer, in every band of a large picture. A larger radius would
 //! make the stripes filter too many rows twice: then the first filter writes the whole picture. The difference with
-//! the source is always taken in place. A thread of a rayon pool keeps its bands on that pool.
+//! the source is always taken in place. In a rayon pool of one thread the filters stay on that thread.
 
 use image::GrayImage;
 
-use super::simd::morph::{
-    fold, fold_into, fold_pair, fold_strided, fold_strided_into, fold_strided_tail_into,
-};
-use crate::bands::{OutBuf, extend_filled, filled, for_each_pool_bound_band};
+use super::simd::morph::{fold, fold_into, fold_pair, fold_strided, fold_strided_tail_into};
+use crate::bands::{OutBuf, extend_filled, filled, for_each_band_unless_single, pool_threads};
 
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
 /// (dilation, `MAX`) from 0.
@@ -193,7 +191,9 @@ fn across<'a, const MAX: bool>(
 ) -> &'a mut [u8] {
     match rx {
         0 => out.zip_from(line, line, |a, _| a),
-        1..=3 => fold_strided_into::<MAX>(line, 1, 2 * rx + 1, out),
+        1 => fold_into::<MAX, 3>(std::array::from_fn(|k| &line[k..]), out),
+        2 => fold_into::<MAX, 5>(std::array::from_fn(|k| &line[k..]), out),
+        3 => fold_into::<MAX, 7>(std::array::from_fn(|k| &line[k..]), out),
         4..=FOLD_RADIUS => {
             // The extreme of every `GROUP` neighbours once, then of the groups that tile the window; the last
             // group overlaps the one before it, which does not change an extreme.
@@ -281,7 +281,7 @@ where
     };
     let block = block(&plane);
     let out = filled(width * height, |out| {
-        for_each_pool_bound_band(PARALLEL_MIN, out, width * block, |first, band| {
+        for_each_band_unless_single(PARALLEL_MIN, out, width * block, |first, band| {
             work(&plane, first * block, band)
         })
     });
@@ -326,6 +326,14 @@ fn stripe(plane: &Plane) -> usize {
     (STRIPE / plane.width).max(16 * plane.ry).max(1)
 }
 
+/// Rows of one band of a composite: the picture in equal parts, as many for every thread, each about a stripe or
+/// more. Bands of whole stripes would leave some threads with far more rows than others.
+fn share(plane: &Plane) -> usize {
+    let threads = pool_threads();
+    let each = (plane.height / (threads * stripe(plane))).max(1);
+    plane.height.div_ceil(threads * each)
+}
+
 /// The rows of the first filter that the current stripe of the second one reads.
 struct Rolling {
     data: Vec<u8>,
@@ -360,7 +368,7 @@ fn compose<const FIRST: bool, const SECOND: bool>(
         let whole = filter::<FIRST>(image, rx, ry);
         return filter_then::<SECOND>(&whole, rx, ry, against);
     }
-    banded(image, (rx, ry), stripe, |plane, first, band| {
+    banded(image, (rx, ry), share, |plane, first, band| {
         let (width, ry, rows) = (plane.width, plane.ry, stripe(plane));
         let mut rolling = Rolling {
             data: Vec::new(),

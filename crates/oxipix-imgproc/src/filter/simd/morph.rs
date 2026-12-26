@@ -338,32 +338,12 @@ pub(in super::super) fn fold_pair<const MAX: bool>(
     }
 }
 
-/// The extreme of the `count` slices of `out.len()` bytes that start at `base`, `stride` bytes apart.
+/// The extreme of the `count` slices of `out.len()` bytes that start at `base`, `stride` bytes apart, and of one
+/// more slice, the one that starts at `tail`.
 ///
 /// # Panics
 ///
 /// Panics when `count` is 0 or `base` is shorter than the slices.
-#[inline(always)]
-pub(in super::super) fn fold_strided_into<'a, const MAX: bool>(
-    base: &[u8],
-    stride: usize,
-    count: usize,
-    mut out: OutBuf<'a>,
-) -> &'a mut [u8] {
-    let len = out.len();
-    assert!(count > 0 && base.len() >= (count - 1) * stride + len);
-    // SAFETY: `base` covers the span (asserted), `out` is exclusively borrowed for `len` bytes and written whole.
-    unsafe {
-        fold_strided_raw::<MAX>(base.as_ptr(), stride, count, out.as_mut_ptr(), len, NO_TAIL);
-        out.assume_init()
-    }
-}
-
-/// [`fold_strided_into`] with one more source, the slice that starts at `tail`.
-///
-/// # Panics
-///
-/// As [`fold_strided_into`], and when `base` is shorter than `tail` plus the slices.
 #[inline(always)]
 pub(in super::super) fn fold_strided_tail_into<'a, const MAX: bool>(
     base: &[u8],
@@ -381,11 +361,11 @@ pub(in super::super) fn fold_strided_tail_into<'a, const MAX: bool>(
     }
 }
 
-/// [`fold_strided_into`] for a buffer that has been written already.
+/// [`fold_strided_tail_into`] without the extra slice, for a buffer that has been written already.
 ///
 /// # Panics
 ///
-/// As [`fold_strided_into`].
+/// As [`fold_strided_tail_into`].
 #[inline(always)]
 pub(in super::super) fn fold_strided<const MAX: bool>(
     base: &[u8],
@@ -394,7 +374,7 @@ pub(in super::super) fn fold_strided<const MAX: bool>(
     out: &mut [u8],
 ) {
     assert!(count > 0 && base.len() >= (count - 1) * stride + out.len());
-    // SAFETY: as in `fold_strided_into`.
+    // SAFETY: as in `fold_strided_tail_into`.
     unsafe {
         fold_strided_raw::<MAX>(
             base.as_ptr(),
