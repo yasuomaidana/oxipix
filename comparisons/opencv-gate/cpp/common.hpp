@@ -8,7 +8,8 @@
 #include <vector>
 #include <opencv2/opencv.hpp>
 
-struct Digest { double w, h, mean; };
+// Size and mean, and the whole output for the comparison (`gate_cpp ... dump`).
+struct Digest { double w, h, mean; cv::Mat out; };
 using Op = std::function<void(Digest*)>;
 using Factory = std::function<Op()>;
 using Registry = std::map<std::string, Factory>;
@@ -16,6 +17,8 @@ using Registry = std::map<std::string, Factory>;
 void add_analysis(Registry& r);
 void add_filters(Registry& r);
 void add_geometry(Registry& r);
+void add_mosaic(Registry& r);
+void add_page(Registry& r);
 void add_pixels(Registry& r);
 
 // The raw input picture `name` at the current size.
@@ -31,9 +34,15 @@ inline Digest of_image(const cv::Mat& m) {
     cv::Scalar s = cv::mean(m);
     double sum = 0.0;
     for (int c = 0; c < m.channels(); ++c) sum += s[c];
-    return {double(m.cols), double(m.rows), sum / m.channels()};
+    return {double(m.cols), double(m.rows), sum / m.channels(), m};
 }
-inline Digest of_count(size_t n) { return {double(n), 1.0, 0.0}; }
+inline Digest of_count(size_t n) { return {double(n), 1.0, 0.0, cv::Mat(1, 1, CV_64F, cv::Scalar(double(n)))}; }
+// Things found, one row of CV_64F each.
+inline Digest of_rows(const cv::Mat& m) { return {double(m.rows), 1.0, 0.0, m}; }
+inline Digest of_values(const std::vector<double>& v) {
+    cv::Mat m(v, true);
+    return {double(v.size()), 0.0, cv::mean(m)[0], m};
+}
 
 template <class Fn> Op image(Fn fn) {
     return [fn](Digest* d) { cv::Mat out; fn(out); if (d) *d = of_image(out); };

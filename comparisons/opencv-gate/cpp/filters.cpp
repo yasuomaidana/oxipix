@@ -70,7 +70,7 @@ static Op ssim() {
     cv::Mat a = gray(), b = load("gray2", 1);
     return [a, b](Digest* d) {
         double v = ssim_of(a, b);
-        if (d) *d = {0.0, 0.0, v};
+        if (d) *d = of_values({v});
     };
 }
 

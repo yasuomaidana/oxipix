@@ -6,14 +6,22 @@
 mod analysis;
 mod filters;
 mod geometry;
+mod mosaic;
+mod page;
 mod pixels;
 
+use crate::compare::Data;
 use crate::inputs::Inputs;
 use image::{ImageBuffer, Pixel};
 use std::hint::black_box;
 
 pub type Digest = (f64, f64, f64);
-pub type Op = Box<dyn FnMut(bool) -> Option<Digest> + Send>;
+/// What one call returned, in the form `compare` needs.
+pub struct Output {
+    pub digest: Digest,
+    pub data: Data,
+}
+pub type Op = Box<dyn FnMut(bool) -> Option<Output> + Send>;
 /// Builds the op of a kernel of one family, or `None` for a kernel of another family.
 type Family = fn(&Inputs, &str) -> Option<Op>;
 
@@ -22,6 +30,8 @@ pub fn build(i: &Inputs, kernel: &str) -> Option<Op> {
         analysis::FAMILIES,
         filters::FAMILIES,
         geometry::FAMILIES,
+        mosaic::FAMILIES,
+        page::FAMILIES,
         pixels::FAMILIES,
     ]
     .concat()
@@ -32,11 +42,11 @@ pub fn build(i: &Inputs, kernel: &str) -> Option<Op> {
 #[allow(dead_code)]
 fn op<T>(
     mut call: impl FnMut() -> T + Send + 'static,
-    digest: impl Fn(&T) -> Digest + Send + 'static,
+    output: impl Fn(&T) -> Output + Send + 'static,
 ) -> Op {
     Box::new(move |want| {
         let out = black_box(call());
-        want.then(|| digest(&out))
+        want.then(|| output(&out))
     })
 }
 
@@ -47,29 +57,63 @@ fn img<P: Pixel<Subpixel = u8> + 'static>(
 where
     ImageBuffer<P, Vec<u8>>: Send,
 {
-    op(call, |o| {
-        let raw = o.as_raw();
-        let sum: u64 = raw.iter().map(|&v| u64::from(v)).sum();
-        (
+    op(call, picture)
+}
+
+/// A picture with its mean.
+#[allow(dead_code)]
+fn picture<P: Pixel<Subpixel = u8>>(o: &ImageBuffer<P, Vec<u8>>) -> Output {
+    let raw = o.as_raw();
+    let sum: u64 = raw.iter().map(|&v| u64::from(v)).sum();
+    Output {
+        digest: (
             f64::from(o.width()),
             f64::from(o.height()),
             sum as f64 / raw.len() as f64,
-        )
-    })
+        ),
+        data: if P::CHANNEL_COUNT == 4 {
+            Data::Rgba(raw.clone())
+        } else {
+            Data::Bytes(raw.clone())
+        },
+    }
+}
+
+/// How many things were found.
+#[allow(dead_code)]
+fn count(n: usize) -> Output {
+    Output {
+        digest: (n as f64, 1.0, 0.0),
+        data: Data::Values(vec![n as f64]),
+    }
+}
+
+/// Things found, `N` numbers each, in any order.
+#[allow(dead_code)]
+fn rows<const N: usize>(found: impl Iterator<Item = [f64; N]>) -> Output {
+    let found: Vec<Vec<f64>> = found.map(Vec::from).collect();
+    Output {
+        digest: (found.len() as f64, 1.0, 0.0),
+        data: Data::Rows(found),
+    }
+}
+
+/// A few measured numbers.
+#[allow(dead_code)]
+fn values(v: &[f64]) -> Output {
+    Output {
+        digest: (v.len() as f64, 0.0, v.iter().sum::<f64>() / v.len() as f64),
+        data: Data::Values(v.to_vec()),
+    }
 }
 
 #[allow(dead_code)]
-fn count(n: usize) -> Digest {
-    (n as f64, 1.0, 0.0)
-}
-
-#[allow(dead_code)]
-fn floats(w: u32, h: u32, v: &[f32]) -> Digest {
-    (
-        f64::from(w),
-        f64::from(h),
-        v.iter().map(|&x| f64::from(x)).sum::<f64>() / v.len() as f64,
-    )
+fn floats(w: u32, h: u32, v: &[f32]) -> Output {
+    let mean = v.iter().map(|&x| f64::from(x)).sum::<f64>() / v.len() as f64;
+    Output {
+        digest: (f64::from(w), f64::from(h), mean),
+        data: Data::Floats(v.to_vec()),
+    }
 }
 
 /// The inverse rotation by 30 degrees and scale 0.6 about the centre.
