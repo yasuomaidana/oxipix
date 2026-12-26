@@ -4,6 +4,7 @@
 //! loads are scalar ones: gathers are slower on the processors this was measured on.
 
 use super::{Located, Picture, rows};
+use crate::geometry::bilinear::CHUNK;
 use std::arch::x86_64::{
     __m256i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi16, _mm256_add_epi32,
     _mm256_andnot_si256, _mm256_broadcastsi128_si256, _mm256_castsi256_si128, _mm256_cmpeq_epi32,
@@ -11,7 +12,7 @@ use std::arch::x86_64::{
     _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute4x64_epi64,
     _mm256_set_epi64x, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
     _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_epi16, _mm256_slli_epi32,
-    _mm256_srli_epi32, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_testc_si256,
+    _mm256_srli_epi32, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_testc_si256, _mm256_testz_si256,
     _mm256_unpackhi_epi16, _mm256_unpacklo_epi16, _mm256_xor_si256,
 };
 
@@ -85,6 +86,25 @@ fn between(top: __m256i, bottom: __m256i, weights: __m256i) -> __m256i {
     _mm256_packs_epi32(first, second)
 }
 
+/// The two rows of neighbours of a group that does not lie wholly inside the picture, or ends the chunk or the
+/// picture: zeros for the pixels outside and for those from `n` on.
+#[inline(never)]
+fn some_outside(
+    picture: Picture,
+    row: &[u32; CHUNK],
+    offsets: [usize; LANES],
+    i: usize,
+    n: usize,
+) -> ([u64; LANES], [u64; LANES]) {
+    let (mut top, mut bottom) = ([0; LANES], [0; LANES]);
+    for (k, at) in offsets.into_iter().enumerate() {
+        if i + k < n && row[i + k] != u32::MAX {
+            (top[k], bottom[k]) = rows(picture, at);
+        }
+    }
+    (top, bottom)
+}
+
 /// The eight blended pixels from `i` on, four bytes each; those from `n` on are of no use.
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -94,19 +114,30 @@ fn group<const C: usize>(picture: Picture, located: Located, i: usize, n: usize)
     if _mm256_testc_si256(outside, _mm256_set1_epi32(-1)) == 1 {
         return _mm256_setzero_si256();
     }
-    let taps: [(u64, u64); LANES] = std::array::from_fn(|k| {
-        let at = i + k;
-        if at >= n || located.row[at] == u32::MAX {
-            return (0, 0);
-        }
-        let pixel = located.row[at] as usize * picture.width + located.column[at] as usize;
-        rows(picture, pixel * C)
+    // Rows of pixels inside the source are below the height, so their offsets cannot wrap; an outside pixel (row
+    // `u32::MAX`) is told apart by its row, whatever its offset came to.
+    let offsets: [usize; LANES] = std::array::from_fn(|k| {
+        (located.row[i + k] as usize)
+            .wrapping_mul(picture.width)
+            .wrapping_add(located.column[i + k] as usize)
+            .wrapping_mul(C)
     });
+    let inside = _mm256_testz_si256(outside, outside) == 1;
+    let furthest = offsets.into_iter().fold(0, usize::max);
+    // Most groups lie wholly inside the picture: they load with no branch for each pixel.
+    let (top, bottom) = if inside && i + LANES <= n && furthest < picture.whole {
+        let start = picture.bytes.as_ptr();
+        // SAFETY: every offset is below `whole`, so eight bytes are inside the picture from it and from `down`
+        // bytes further on, see `Picture::new`; a `u64` is read without alignment.
+        let load = |at: usize| unsafe { start.add(at).cast::<u64>().read_unaligned() };
+        (offsets.map(load), offsets.map(|at| load(at + picture.down)))
+    } else {
+        some_outside(picture, located.row, offsets, i, n)
+    };
     let four =
         |a: u64, b: u64, c: u64, d: u64| _mm256_set_epi64x(d as i64, c as i64, b as i64, a as i64);
-    let [a, b, c, d, e, f, g, h] = taps;
-    let tops = [four(a.0, b.0, c.0, d.0), four(e.0, f.0, g.0, h.0)];
-    let bottoms = [four(a.1, b.1, c.1, d.1), four(e.1, f.1, g.1, h.1)];
+    let halves = |[a, b, c, d, e, f, g, h]: [u64; LANES]| [four(a, b, c, d), four(e, f, g, h)];
+    let (tops, bottoms) = (halves(top), halves(bottom));
 
     let fx = eight(located.fx, i);
     // Outside pixels read zeros, so only the weights that add up to 4096 matter for them.
