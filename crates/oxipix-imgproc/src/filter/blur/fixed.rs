@@ -74,9 +74,14 @@ fn windowed<'a, const N: usize>(
     let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
     let height = out.len() / row_len;
     out.fill_zeroed(|out| {
-        crate::rows::for_each_band(out, row_len * BAND_ROWS, |unit, band| {
-            filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
-        });
+        crate::rows::for_each_shared_band(
+            crate::rows::PARALLEL_MIN_ELEMENTS,
+            out,
+            row_len * BAND_ROWS,
+            |unit, band| {
+                filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
+            },
+        );
     })
 }
 
