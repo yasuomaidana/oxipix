@@ -17,7 +17,7 @@ mod neon;
 #[cfg(target_arch = "aarch64")]
 mod neon_area;
 #[cfg(target_arch = "aarch64")]
-pub(crate) use neon_area::quarter_band;
+pub(crate) use neon_area::{Picks, quarter_band, shrink_groups};
 #[cfg(target_arch = "aarch64")]
 mod neon_gather;
 #[cfg(target_arch = "aarch64")]

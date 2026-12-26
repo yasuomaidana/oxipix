@@ -232,11 +232,20 @@ fn spans_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8
 /// Destination pixels computed side by side by [`Even`].
 const LANES: usize = 4;
 
+/// [`LANES`] spans that follow each other, of `N` source pixels each.
+pub(super) struct Group<const N: usize> {
+    /// The first source pixel of every span.
+    pub(super) firsts: [usize; LANES],
+    /// The weights of all their first pixels, all their second ones...
+    pub(super) weights: [[f32; LANES]; N],
+}
+
 /// Spans of `N` source pixels each, the short ones filled up with weights of zero, which add nothing: a loop without
 /// a count of its own per span, and [`LANES`] spans in one vector.
 struct Even<const N: usize> {
-    /// The first source pixels of [`LANES`] spans, and the weights of all their first pixels, all their second ones...
-    groups: Vec<([u32; LANES], [[f32; LANES]; N])>,
+    groups: Vec<Group<N>>,
+    #[cfg(target_arch = "aarch64")]
+    picks: Vec<simd::Picks<N>>,
 }
 
 impl<const N: usize> Even<N> {
@@ -250,22 +259,30 @@ impl<const N: usize> Even<N> {
                 let (first, own) = spans.get((g * LANES + lane).min(last));
                 // A span at the end of the axis is filled up at its beginning.
                 let start = first.min(source - N);
-                firsts[lane] = start as u32;
+                firsts[lane] = start;
                 for (slot, &weight) in weights[first - start..].iter_mut().zip(own) {
                     slot[lane] = weight;
                 }
             }
-            (firsts, weights)
+            Group { firsts, weights }
         };
+        let groups: Vec<_> = (0..=last / LANES).map(group).collect();
         Self {
-            groups: (0..=last / LANES).map(group).collect(),
+            #[cfg(target_arch = "aarch64")]
+            picks: groups.iter().map(simd::Picks::new).collect(),
+            groups,
         }
     }
 
     /// [`shrink_row`] for these spans of a row of one channel.
     fn shrink(&self, line: &[u8], out: &mut [f32]) {
-        for (means, (firsts, weights)) in out.chunks_mut(LANES).zip(&self.groups) {
-            let runs = firsts.map(|first| line[first as usize..].first_chunk::<N>());
+        #[cfg(target_arch = "aarch64")]
+        let done = simd::shrink_groups(line, &self.groups, &self.picks, out);
+        #[cfg(not(target_arch = "aarch64"))]
+        let done = 0;
+        let rest = out[done * LANES..].chunks_mut(LANES);
+        for (means, Group { firsts, weights }) in rest.zip(&self.groups[done..]) {
+            let runs = firsts.map(|first| line[first..].first_chunk::<N>());
             let runs = runs.map(|run| run.expect("every span is inside the row"));
             let mut sums = [0f32; LANES];
             for (k, weights) in weights.iter().enumerate() {
@@ -324,12 +341,14 @@ fn shrink_row<const C: usize>(line: &[u8], columns: &Spans, out: &mut [f32]) {
     let pixels = line.as_chunks::<C>().0;
     for (d, mean) in out.as_chunks_mut::<C>().0.iter_mut().enumerate() {
         let (first, weights) = columns.get(d);
-        *mean = [0.0; C];
+        // Not summed in `out`, where every addition would wait for the one before to reach the memory.
+        let mut sums = [0f32; C];
         for (pixel, &weight) in pixels[first..].iter().zip(weights) {
-            for (sum, &value) in mean.iter_mut().zip(pixel) {
+            for (sum, &value) in sums.iter_mut().zip(pixel) {
                 *sum += f32::from(value) * weight;
             }
         }
+        *mean = sums;
     }
 }
 
