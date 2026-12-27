@@ -1,12 +1,13 @@
 //! Image stitching and multi-frame feathered composition.
 
+mod blend;
 mod fade;
+mod frames;
 mod pair;
 
 use super::error::MosaicError;
 use super::registration::OverlapAxis;
 use image::RgbaImage;
-use oxipix_core::rows::for_each_band;
 
 /// Merges two vertically overlapping document image sections into a unified canvas.
 pub fn stitch_pair_vertical(
@@ -76,17 +77,6 @@ fn stitch_pair(
 /// Largest canvas `stitch_frames_feathered` will allocate, in pixels.
 const MAX_CANVAS_PIXELS: u64 = 1 << 29;
 
-/// A frame placed on the canvas: its pixels, size, canvas column of its first column and per-column weights.
-struct Placed<'a> {
-    raw: &'a [u8],
-    width: usize,
-    height: usize,
-    /// Canvas column of the frame's first column and the frame's first row in canvas rows.
-    origin: (usize, i64),
-    /// Distance in pixels from each column to the nearer vertical edge (at least 1).
-    edge: Vec<u32>,
-}
-
 /// Top-left corner and size of the canvas that holds every non-empty frame, checked against overflow.
 fn canvas_bounds(frames: &[(&RgbaImage, i64, i64)]) -> Result<(i64, i64, u32, u32), MosaicError> {
     let overflow = || MosaicError::StitchError("Frame offsets overflow the canvas".to_string());
@@ -121,34 +111,6 @@ fn canvas_bounds(frames: &[(&RgbaImage, i64, i64)]) -> Result<(i64, i64, u32, u3
     Ok((left, top, w as u32, h as u32))
 }
 
-/// Adds the pixels of `frame` that lie on canvas row `y` to the running sums, weighted by how far each pixel is
-/// from its frame's edges (full weight at `blend` pixels or more; with `blend` of 0 the frame overwrites).
-fn accumulate_row(frame: &Placed, y: i64, blend: u32, sums: (&mut [f32], &mut [f32])) {
-    let fy = y - frame.origin.1;
-    if fy < 0 || fy >= frame.height as i64 {
-        return;
-    }
-    let fy = fy as usize;
-    let row_edge = (fy + 1).min(frame.height - fy) as u32;
-    let line = &frame.raw[fy * frame.width * 4..][..frame.width * 4];
-    let (colour, weight) = sums;
-    let start = frame.origin.0;
-    for (fx, pixel) in line.as_chunks::<4>().0.iter().enumerate() {
-        let cx = start + fx;
-        let w = if blend == 0 {
-            colour[cx * 3..][..3].fill(0.0);
-            weight[cx] = 0.0;
-            1.0
-        } else {
-            frame.edge[fx].min(row_edge).min(blend) as f32 / blend as f32
-        };
-        weight[cx] += w;
-        for (sum, c) in colour[cx * 3..][..3].iter_mut().zip(pixel) {
-            *sum += w * f32::from(*c);
-        }
-    }
-}
-
 /// Stitches multiple RGBA frames with pixel offsets and linear alpha feathering.
 ///
 /// Each frame's top-left corner goes to its `(x, y)` offset (negative offsets are fine; the canvas grows to
@@ -167,54 +129,12 @@ pub fn stitch_frames_feathered(
         });
     }
     let (left, top, width, height) = canvas_bounds(frames)?;
-    let placed: Vec<Placed> = frames
+    let placed: Vec<(&RgbaImage, usize, usize)> = frames
         .iter()
         .filter(|(img, _, _)| img.width() > 0 && img.height() > 0)
-        .map(|(img, ox, oy)| {
-            let w = img.width() as usize;
-            Placed {
-                raw: img.as_raw(),
-                width: w,
-                height: img.height() as usize,
-                origin: ((ox - left) as usize, *oy),
-                edge: (0..w).map(|x| (x + 1).min(w - x) as u32).collect(),
-            }
-        })
+        .map(|(img, ox, oy)| (*img, (ox - left) as usize, (oy - top) as usize))
         .collect();
-
-    let canvas_w = width as usize;
-    let mut out = vec![0u8; canvas_w * height as usize * 4];
-    for_each_band(&mut out, canvas_w * 4, |first, band| {
-        let mut colour = vec![0f32; canvas_w * 3];
-        let mut weight = vec![0f32; canvas_w];
-        for (k, row) in band.chunks_exact_mut(canvas_w * 4).enumerate() {
-            colour.fill(0.0);
-            weight.fill(0.0);
-            let y = top + (first + k) as i64;
-            for frame in &placed {
-                accumulate_row(frame, y, blend_width_px, (&mut colour, &mut weight));
-            }
-            let covered = row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(colour.as_chunks::<3>().0)
-                .zip(&weight);
-            for ((px, c), w) in covered {
-                if *w > 0.0 {
-                    let scale = 1.0 / w;
-                    px[..3]
-                        .iter_mut()
-                        .zip(c)
-                        .for_each(|(o, v)| *o = (v * scale + 0.5) as u8);
-                    px[3] = 255;
-                } else {
-                    px.fill(255);
-                }
-            }
-        }
-    });
-    Ok(RgbaImage::from_raw(width, height, out).expect("four bytes per canvas pixel"))
+    Ok(frames::stitch(&placed, (width, height), blend_width_px))
 }
 
 #[cfg(test)]

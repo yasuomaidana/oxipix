@@ -2,6 +2,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use super::blend::make_opaque;
 use crate::canvas::Strip;
 
 /// Bytes that are blended at once.
@@ -82,9 +83,7 @@ fn mix(below: &[u8; BLOCK], above: &[u8; BLOCK], alphas: &Alphas) -> [u8; BLOCK]
         // number from 0 to 255 plus a rounding error far below 1, which an `i32` holds.
         *out = unsafe { blend.to_int_unchecked::<i32>() } as u8;
     }
-    for pixel in out.as_chunks_mut::<4>().0 {
-        *pixel = (u32::from_le_bytes(*pixel) | 0xff00_0000).to_le_bytes();
-    }
+    make_opaque(&mut out);
     out
 }
 
