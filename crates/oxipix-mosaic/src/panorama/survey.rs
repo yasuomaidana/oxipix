@@ -18,6 +18,8 @@ pub(super) const FAINT: f32 = 16.0;
 /// The pixels of print deviate together at least this many times as much as each on its own. Noise gets to 0.3, by
 /// chance and because a turned frame is read between its pixels.
 const TOGETHER: f32 = 0.4;
+/// The same in a frame that was reduced: every pixel is then a mean of several, and noise gets to 1.1.
+const TOGETHER_REDUCED: f32 = 1.2;
 /// What each pixel has on its own from here on is no noise but texture, and counts like print: a standard deviation of
 /// 40 grey levels.
 const TEXTURE: f32 = 1600.0;
@@ -150,13 +152,17 @@ impl Comparison<'_> {
         let (side, noise) = (self.side, [self.earlier.noise, self.later.noise]);
         let own: Vec<u8> = self.window(left, top).flatten().copied().collect();
         let blocks = [Block::new(&own), self.seen_later(left, top)];
+        let ratio = [self.earlier, self.later].map(|frame| match frame.shrink > 1.0 {
+            true => TOGETHER_REDUCED,
+            false => TOGETHER,
+        });
         let print = blocks.iter().enumerate().filter_map(|(i, block)| {
             let (together, mut alone) = block.deviation(side);
             // The view of the later frame is smoothed by its turning. Blank squares need no second look.
             if i == 1 && together >= ink {
                 alone = self.taken_later(left, top).deviation(side).1;
             }
-            let print = together >= ink.max(TOGETHER * alone) || alone > TEXTURE;
+            let print = together >= ink.max(ratio[i] * alone) || alone > TEXTURE;
             print.then_some(together.max(alone))
         });
         let Some(print) = print.max_by(f32::total_cmp) else {
@@ -283,11 +289,11 @@ mod tests {
         assert_eq!(noise_variance(&clean(1, 2)), 0.0);
     }
 
-    fn frame(picture: GrayImage) -> Frame {
+    fn frame(picture: GrayImage, shrink: f64) -> Frame {
         Frame {
             noise: noise_variance(&picture),
             picture,
-            shrink: 1.0,
+            shrink,
             points: Vec::new(),
             descriptors: Vec::new(),
         }
@@ -320,6 +326,7 @@ mod tests {
     #[case::on_a_dark_table(12, |level| f32::from(level) / 190.0, false)]
     #[case::brightened_by_a_filter(90, |level| if level < 100 { 1.5 } else { 0.3 }, false)]
     #[case::halved(255, |level| f32::from(u8::from(level < 250)), true)]
+    #[case::halved_and_brightened(90, |level| if level < 100 { 3.0 } else { 0.3 }, true)]
     fn only_print_counts_however_uneven_the_noise_is(
         #[case] light: u8,
         #[case] strength: fn(u8) -> f32,
@@ -327,7 +334,10 @@ mod tests {
     ) {
         let take = |word, seeds| {
             let photo = paper(light, strength, word, seeds);
-            frame(if halved { pyr_down(&photo) } else { photo })
+            match halved {
+                true => frame(pyr_down(&photo), 2.0),
+                false => frame(photo, 1.0),
+            }
         };
         let blank = take(false, [1, 2, 3, 4]);
         let survey = |later: &Frame| {
@@ -342,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_turned_frame_shows_nothing_beyond_its_edge() {
-        let blank = frame(GrayImage::from_pixel(300, 300, image::Luma([200])));
+        let blank = frame(GrayImage::from_pixel(300, 300, image::Luma([200])), 1.0);
         let (sin, cos) = 0.1f64.sin_cos();
         let turned = [cos, -sin, 60.0, sin, cos, 40.0, 0.0, 0.0, 1.0];
         let compared = Comparison::new(&blank, &blank, &turned).unwrap();
