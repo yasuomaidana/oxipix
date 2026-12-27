@@ -34,9 +34,9 @@ const ACCEPTED: f64 = 0.9;
 const BLEMISH: usize = 3;
 /// How far the squares that look alike must reach in every direction, as a part of the shorter side. A few equal
 /// rows prove nothing, and one line of print does not tell how the frame is tilted.
-const DEPTH: f64 = 0.165;
+const DEPTH: f64 = 0.15;
 /// Pixels that a corner of the later frame may move for an error of one pixel in every square.
-const LOOSE_END: f64 = 6.0;
+const LOOSE_END: f64 = 8.0;
 /// Loss of correlation at which another map fits as well.
 const AS_WELL: f32 = 0.001;
 /// Part of the printed squares that may look alike at another offset, relative to the accepted map.
