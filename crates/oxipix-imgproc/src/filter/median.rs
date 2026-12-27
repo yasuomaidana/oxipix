@@ -104,7 +104,7 @@ fn network_rows(rows: Rows<'_>, radius: usize) -> Vec<u8> {
     // The bands count in pairs of rows.
     let unit = 2 * rows.row_len;
     filled(rows.data.len(), |out| {
-        for_each_taken_band(PARALLEL_FROM, out, unit, |first, part| {
+        for_each_taken_band(PARALLEL_FROM, out, unit, &|first, part| {
             band(rows, first, part)
         })
     })

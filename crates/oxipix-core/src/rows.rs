@@ -93,11 +93,12 @@ where
 /// [`for_each_shared_band`] in which a thread of the pool takes bands itself as well, like any other caller,
 /// instead of splitting them as a parallel iterator does.
 #[inline(always)]
-pub fn for_each_taken_band<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F)
-where
-    T: Send,
-    F: Fn(usize, &mut [T]) + Sync,
-{
+pub fn for_each_taken_band<T: Send>(
+    min_elements: usize,
+    out: &mut [T],
+    row_len: usize,
+    work: &(dyn Fn(usize, &mut [T]) + Sync),
+) {
     banded(min_elements, out, row_len, work, false);
 }
 
@@ -409,7 +410,7 @@ mod tests {
             .expect("a pool builds");
         let mut out = vec![usize::MAX; 111];
         pool.install(|| {
-            for_each_taken_band(0, &mut out, 3, |first, band| {
+            for_each_taken_band(0, &mut out, 3, &|first, band| {
                 for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     row.fill(first + k);
                 }

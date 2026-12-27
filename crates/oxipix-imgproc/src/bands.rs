@@ -5,7 +5,7 @@ mod simd;
 
 pub(crate) use lines::Lines;
 pub(crate) use simd::{
-    OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
+    OutBuf, RowWork, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
 };
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
@@ -83,7 +83,7 @@ where
 {
     #[cfg(feature = "parallel")]
     if crate::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
-        return simd::run_rows(out, effective(single), row_len, &work);
+        return simd::run_rows_on::<false>(out, effective(single), row_len, &work);
     }
     let _ = single;
     for_each_band(threshold, out, row_len, work)
@@ -109,16 +109,13 @@ where
 /// [`for_each_band`] for a kernel whose rows a pool thread takes a band at a time, like any other caller, on the
 /// portable path.
 #[inline(always)]
-pub(crate) fn for_each_taken_band<'a, F>(
+pub(crate) fn for_each_taken_band<'a>(
     threshold: usize,
     out: OutBuf<'a>,
     row_len: usize,
-    work: F,
-) -> &'a mut [u8]
-where
-    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
-{
-    split::<true, F>(effective(threshold), out, row_len, work)
+    work: &RowWork<'_>,
+) -> &'a mut [u8] {
+    split::<true, _>(effective(threshold), out, row_len, work)
 }
 
 /// [`for_each_band`] for a kernel that keeps to the threads of the caller's rayon pool. The Apple pool, which has a thread
