@@ -24,6 +24,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
   the CPU has it and without a whole intermediate picture. It keeps to the threads of the caller's rayon pool, also with
   `apple-pool`. Every output byte is unchanged (OXI-210).
+- `hough::hough_lines`: the cells of four points at a time without a call per point, which the baseline of x86_64 needs
+  for `f32::round`, and votes for neighbouring points no longer wait for each other. It keeps to the threads of the
+  caller's rayon pool, also with `apple-pool` (OXI-212).
+- `components::connected_components_with_stats`: with `parallel`, bands of rows are labelled on their own and joined, and
+  the labels are written in bands. One thread makes a single pass. Labels and statistics are unchanged (OXI-212).
+- `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
+  (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
+  rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 use AVX2 where the CPU has it, compute
+  the end of a row in a whole vector too, and the output is cleared by the threads that fill it. Every output byte is
+  unchanged (OXI-212).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
@@ -36,6 +47,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough::hough_lines` orders lines with equal votes by `theta` and then by `rho`, as OpenCV does, instead of by `rho`
+  first. The set of lines is unchanged (OXI-212).
 - **Breaking with `default-features = false`:** `template::match_template` and the module `phase` are behind the new
   feature `fft`, which is on by default; add `"fft"` to your features to keep them. `zaft` and `num-complex` are now
   optional. `template::{Method, Scores}` need no feature. Nothing changes with default features (OXI-216).
