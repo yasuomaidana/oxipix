@@ -281,9 +281,13 @@ where
     };
     let block = block(&plane);
     let out = filled(width * height, |out| {
-        for_each_band_unless_single(PARALLEL_MIN, out, width * block, |first, band| {
-            work(&plane, first * block, band)
-        })
+        for_each_band_unless_single(
+            PARALLEL_MIN,
+            PARALLEL_MIN,
+            out,
+            width * block,
+            |first, band| work(&plane, first * block, band),
+        )
     });
     GrayImage::from_raw(w, h, out).expect("the buffer has width * height bytes")
 }

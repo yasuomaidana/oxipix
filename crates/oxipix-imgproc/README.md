@@ -101,6 +101,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `warp::{warp_perspective, warp_perspective_into}` | `cv::warpPerspective` with `WARP_INVERSE_MAP` |
 | `warp::{remap, remap_into}` (bilinear, black border) | `cv::remap` |
 | `resize::{resize, resize_into}` (u8, 1 to 4 channels; `INTER_LINEAR` with `ResizeCompat::Portable` or `KleidiCv`, `INTER_LINEAR_EXACT` with `Exact`; byte-exact) | `cv::resize` |
+| `resize::{resize_area, resize_area_into}` (u8, 1 to 4 channels, any ratio; byte-exact with the x86_64 build, within 1 level of the arm64 ones) | `cv::resize` (`INTER_AREA`) |
 | `warp::invert_affine` | `cv::invertAffineTransform` |
 | `warp::homography` (four point pairs) | `cv::getPerspectiveTransform` |
 | `warp::solve8` (8x8 linear system) | - |
