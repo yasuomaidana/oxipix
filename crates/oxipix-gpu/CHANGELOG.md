@@ -51,6 +51,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough_lines` follows the votes of `hough::hough_lines`, which are now those of OpenCV 5.1.0. The device adds 64-bit
+  whole numbers, so nothing depends on how a driver rounds (OXI-219).
 - `hough_lines` and `hough_lines_async` order lines with equal votes by `theta` and then by `rho`, as the CPU twin now
   does and as OpenCV does (OXI-212).
 - `imgproc` no longer brings the FFT packages of `oxipix-imgproc`; `match_template` here never used them. If you call

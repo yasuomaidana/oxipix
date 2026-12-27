@@ -136,7 +136,12 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | oxipix | OpenCV |
 |---|---|
 | `hough_lines` (1 px and 1 degree resolution) | `cv::HoughLines` |
+| `hough_lines_with` (`LineParams`: steps, range of angles, threshold; returns the votes too) | `cv::HoughLines` with `rho`, `theta`, `min_theta` and `max_theta` |
+| `hough_sharpness` (sum of the squared votes per angle, for the tilt of a page) | none |
 | `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
+
+The lines, their votes and their order equal the official builds of OpenCV 5.1.0 on arm64 and x86_64. Between
+the two single votes can differ, because OpenCV's do.
 
 ### Quality metrics (`imgproc::quality`, greyscale)
 
