@@ -21,6 +21,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `hough::hough_lines`: the cells of four points at a time without a call per point, which the baseline of x86_64 needs
   for `f32::round`, and votes for neighbouring points no longer wait for each other. It keeps to the threads of the
   caller's rayon pool, also with `apple-pool` (OXI-212).
+- `components::connected_components_with_stats`: with `parallel`, bands of rows are labelled on their own and joined, and
+  the labels are written in bands. Labels and statistics are unchanged (OXI-212).
 - `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
   (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
   rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).

@@ -2,7 +2,9 @@
 
 mod simd;
 
-pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
+pub(crate) use simd::{
+    OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
+};
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
 /// `apple-pool` and `parallel` on the threads of [`for_each_band_within_limit`], elsewhere on the rayon pool of
@@ -236,6 +238,22 @@ mod tests {
         });
         for (y, row) in cells.chunks(9).enumerate() {
             assert!(row.iter().all(|&v| v == 7 + y as u32));
+        }
+    }
+
+    #[test]
+    fn filled_cells_are_cleared_and_keep_what_is_written() {
+        for min in [0, usize::MAX] {
+            let cells = crate::rows::with_min_elements(min, || {
+                filled_cells(90, 9, |first, rows| {
+                    for (i, cell) in (first as u32 * 9..).zip(rows) {
+                        assert_eq!(*cell, 0);
+                        *cell = if i % 4 == 0 { i } else { 0 };
+                    }
+                })
+            });
+            let want = (0..90).map(|i| if i % 4 == 0 { i } else { 0 });
+            assert!(cells.into_iter().eq(want));
         }
     }
 

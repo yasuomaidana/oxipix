@@ -210,6 +210,10 @@ Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, 
 pixels, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` and `map_rgb_planes` (the closure itself runs on the
 calling thread); functions built on them benefit in those stages. Results are the same with and without it. Choose the
 thread count with `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
+`undistort`, connected components, the FFTs behind `match_template` and `phase_correlate`, and
+`stitch_frames_feathered`; functions built on them benefit in those stages. Results are the same with and without it.
+Choose the thread count with
+`rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
 
 On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. Box blur
 and the warps use it only when they are called from outside a rayon pool, and box blur only when the global pool is not
