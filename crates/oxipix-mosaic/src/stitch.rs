@@ -1,5 +1,8 @@
 //! Image stitching and multi-frame feathered composition.
 
+mod fade;
+mod pair;
+
 use super::error::MosaicError;
 use super::registration::OverlapAxis;
 use image::{Rgba, RgbaImage};
@@ -100,6 +103,10 @@ fn stitch_pair(
 ) -> Result<RgbaImage, MosaicError> {
     check_dimensions(first, second, axis)?;
     let layout = PairLayout::new(first, second, overlap, axis);
+    let size = (layout.width, layout.height);
+    if axis == OverlapAxis::Vertical {
+        return Ok(pair::stitch_down(first, second, layout.overlap, size));
+    }
 
     let mut canvas = RgbaImage::from_pixel(layout.width, layout.height, Rgba([255, 255, 255, 255]));
     image::imageops::replace(&mut canvas, first, 0, 0);
