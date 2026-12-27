@@ -2,11 +2,11 @@
 
 /// Whether OpenCV's own loops fuse a multiplication and the following addition on this target: its arm64
 /// builds do, its x86_64 builds (compiled for SSE3) do not.
-const FUSED: bool = cfg!(target_arch = "aarch64");
+pub(in crate::detect) const FUSED: bool = cfg!(target_arch = "aarch64");
 
 /// `a * b + c`, rounded once where OpenCV rounds once.
 #[inline]
-pub(super) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
+pub(in crate::detect) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
     if FUSED { a.mul_add(b, c) } else { a * b + c }
 }
 

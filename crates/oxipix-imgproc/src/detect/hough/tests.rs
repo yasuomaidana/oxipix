@@ -1,45 +1,63 @@
-//! [`hough_lines`](super::hough_lines) against the plain transform, one pixel at a time: the same lines in the
+//! [`hough_lines_with`](super::hough_lines_with) against the plain transform, one pixel at a time: the same lines in the
 //! same order, on one band and on many.
 
-use super::hough_lines;
+use super::{
+    Line, LineError, LineParams, column_term, hough_lines, hough_lines_with, hough_sharpness,
+    whole_angles,
+};
+use crate::detect::orb::math::mul_add;
 use crate::rows::with_min_elements;
 use image::{GrayImage, Luma};
 use rstest::rstest;
 use std::cmp::Reverse;
+use std::f64::consts::PI;
 
-/// The transform as it is defined: every edge pixel votes for every angle, then every cell is compared with its
-/// four neighbours.
-fn plain(edges: &GrayImage, threshold: u32) -> Vec<(f32, f32)> {
-    let (w, h) = (edges.width() as usize, edges.height() as usize);
-    let (rho_count, angles) = ((w + h) * 2 + 1, 180usize);
-    let half = (rho_count - 1) / 2;
+/// Whole pixels and whole degrees.
+const WHOLE: LineParams = LineParams {
+    rho: 1.0,
+    theta: PI / 180.0,
+    min_theta: 0.0,
+    max_theta: PI,
+    threshold: 0,
+};
+
+/// The transform as OpenCV defines it: every edge pixel votes for every one of `angles` angles, then every cell is
+/// compared with its four neighbours.
+fn plain(edges: &GrayImage, p: &LineParams, angles: usize) -> Vec<Line> {
+    let (rho, theta, low) = (p.rho as f32, p.theta as f32, p.min_theta as f32);
+    let sides = (edges.width() + edges.height()) as f32;
+    let rho_count = ((2.0 * sides + 1.0) / rho).round_ties_even() as usize;
+    let half = rho_count.saturating_sub(1) / 2;
     let stride = rho_count + 2;
     let mut accumulator = vec![0u32; (angles + 2) * stride];
-    for (x, y, _) in edges.enumerate_pixels().filter(|(_, _, p)| p.0[0] != 0) {
-        for n in 0..angles {
-            let (sin, cos) = (n as f32).to_radians().sin_cos();
-            let r = (x as f32 * cos + y as f32 * sin).round() as isize + half as isize;
-            accumulator[(n + 1) * stride + r as usize + 1] += 1;
+    let mut angle = low;
+    for n in 1..=angles {
+        let scaled = |v: f64| (v * f64::from(1.0 / rho)) as f32;
+        let (sin, cos) = f64::from(angle).sin_cos();
+        let (sin, cos) = (scaled(sin), scaled(cos));
+        for (x, y, _) in edges.enumerate_pixels().filter(|(_, _, p)| p.0[0] != 0) {
+            let r = mul_add(x as f32, cos, y as f32 * sin).round_ties_even() as isize;
+            accumulator[n * stride + (r + half as isize + 1) as usize] += 1;
         }
+        angle += theta;
     }
     let mut found = Vec::new();
-    for n in 0..angles {
-        for r in 0..rho_count {
-            let at = (n + 1) * stride + r + 1;
-            let v = accumulator[at];
-            let above = [at - 1, at - stride].iter().all(|&i| v > accumulator[i]);
-            let level = [at + 1, at + stride].iter().all(|&i| v >= accumulator[i]);
-            if v > threshold && above && level {
-                found.push((v, r, n));
-            }
+    for (n, r) in (0..angles).flat_map(|n| (0..rho_count).map(move |r| (n, r))) {
+        let at = (n + 1) * stride + r + 1;
+        let v = accumulator[at];
+        let above = [at - 1, at - stride].iter().all(|&i| v > accumulator[i]);
+        let level = [at + 1, at + stride].iter().all(|&i| v >= accumulator[i]);
+        if v > p.threshold && above && level {
+            found.push(Line {
+                rho: (r as f32 - half as f32) * rho,
+                theta: mul_add(n as f32, theta, low),
+                votes: v,
+            });
         }
     }
-    // Most votes first, then the smallest rho, then the smallest angle.
-    found.sort_by_key(|&(v, r, n)| (Reverse(v), r, n));
+    // Most votes first, then the smallest angle, then the smallest rho.
+    found.sort_by_key(|line| Reverse(line.votes));
     found
-        .into_iter()
-        .map(|(_, r, n)| (r as f32 - half as f32, (n as f32).to_radians()))
-        .collect()
 }
 
 /// About one pixel in `sparsity` set, scattered, with a diagonal through them.
@@ -69,13 +87,137 @@ fn lines_and_their_order_match_the_plain_transform(
     #[values(0, 3, 20)] threshold: u32,
 ) {
     let edges = scattered(width, height, sparsity);
-    let want = plain(&edges, threshold);
+    let whole = LineParams { threshold, ..WHOLE };
+    let fine = LineParams {
+        rho: 0.7,
+        theta: 0.01,
+        min_theta: -0.2,
+        max_theta: 0.305,
+        threshold,
+    };
     for split in [usize::MAX, 1] {
-        assert_eq!(
-            with_min_elements(split, || hough_lines(&edges, threshold)),
-            want,
-            "split from {split}"
-        );
+        for (params, angles) in [(whole, 180), (fine, 51)] {
+            assert_eq!(
+                with_min_elements(split, || hough_lines_with(&edges, &params)),
+                Ok(plain(&edges, &params, angles)),
+                "split from {split}"
+            );
+        }
+        let pairs: Vec<_> = plain(&edges, &whole, 180)
+            .iter()
+            .map(|line| (line.rho, line.theta))
+            .collect();
+        let lines = with_min_elements(split, || hough_lines(&edges, threshold));
+        assert_eq!(lines, pairs, "split from {split}");
+    }
+}
+
+/// The angles on both ends of the range, and the last one of half a turn.
+#[rstest]
+#[case::both_ends(0.25, 0.5, 1.0, vec![0.5, 0.75, 1.0])]
+#[case::between_two_steps(0.25, 0.5, 1.2, vec![0.5, 0.75, 1.0])]
+#[case::one_angle(0.25, 0.5, 0.5, vec![0.5])]
+#[case::a_step_beyond_the_range(9.0, 0.5, 1.0, vec![0.5])]
+#[case::half_a_turn(PI / 2.0, 0.0, PI, vec![0.0, 1.5707964])]
+#[case::more_than_half_a_turn(PI / 2.0, 0.0, 5.0, vec![0.0, 1.5707964, std::f32::consts::PI, 4.712389])]
+fn the_range_holds_both_ends_but_no_line_twice(
+    #[case] theta: f64,
+    #[case] min_theta: f64,
+    #[case] max_theta: f64,
+    #[case] want: Vec<f32>,
+) {
+    // One pixel votes once per angle, and distances of a hundredth keep the angles apart.
+    let mut edges = GrayImage::new(40, 30);
+    edges.put_pixel(20, 9, Luma([1]));
+    let params = LineParams {
+        rho: 0.01,
+        theta,
+        min_theta,
+        max_theta,
+        threshold: 0,
+    };
+    let lines = hough_lines_with(&edges, &params).unwrap();
+    let angles: Vec<f32> = lines.iter().map(|line| line.theta).collect();
+    assert_eq!(angles, want);
+}
+
+#[rstest]
+#[case::no_rho(LineParams { rho: 0.0, ..WHOLE }, LineError::InvalidRho)]
+#[case::rho_not_a_number(LineParams { rho: f64::NAN, ..WHOLE }, LineError::InvalidRho)]
+#[case::rho_beyond_f32(LineParams { rho: 1e39, ..WHOLE }, LineError::InvalidRho)]
+#[case::theta_backwards(LineParams { theta: -0.1, ..WHOLE }, LineError::InvalidTheta)]
+#[case::theta_infinite(LineParams { theta: f64::INFINITY, ..WHOLE }, LineError::InvalidTheta)]
+#[case::theta_below_f32(LineParams { theta: 1e-60, ..WHOLE }, LineError::InvalidTheta)]
+#[case::range_backwards(LineParams { min_theta: 4.0, ..WHOLE }, LineError::InvalidRange)]
+#[case::range_not_a_number(LineParams { max_theta: f64::NAN, ..WHOLE }, LineError::InvalidRange)]
+#[case::range_infinite(LineParams { min_theta: f64::NEG_INFINITY, ..WHOLE }, LineError::InvalidRange)]
+#[case::rho_too_fine(LineParams { rho: 1e-5, max_theta: 0.0, ..WHOLE }, LineError::TooFine)]
+#[case::rho_as_fine_as_it_gets(LineParams { rho: 1e-45, ..WHOLE }, LineError::TooFine)]
+#[case::theta_too_fine(LineParams { theta: 1e-5, ..WHOLE }, LineError::TooFine)]
+#[case::theta_as_fine_as_it_gets(LineParams { theta: 1e-45, max_theta: 1e300, ..WHOLE }, LineError::TooFine)]
+fn parameters_out_of_range_are_refused(#[case] params: LineParams, #[case] want: LineError) {
+    let refused = hough_lines_with(&scattered(100, 50, 3), &params).unwrap_err();
+    assert_eq!(refused, want);
+    assert!(!refused.to_string().is_empty());
+}
+
+/// Against the votes of single angles, counted in `f64`.
+#[rstest]
+fn sharpness_sums_the_squared_votes_of_every_angle(#[values(0, 2)] threshold: u32) {
+    let edges = scattered(40, 30, 4);
+    let params = LineParams { threshold, ..WHOLE };
+    for split in [usize::MAX, 1] {
+        let sums = with_min_elements(split, || hough_sharpness(&edges, &params)).unwrap();
+        assert_eq!(sums.len(), 180);
+        for (n, &(theta, sum)) in sums.iter().enumerate().step_by(7) {
+            assert_eq!(theta, n as f32 * WHOLE.theta as f32);
+            let mut votes = [0u64; 200];
+            let (sin, cos) = (n as f64 * WHOLE.theta).sin_cos();
+            for (x, y, _) in edges.enumerate_pixels().filter(|(_, _, p)| p.0[0] != 0) {
+                let rho = f64::from(x) * cos + f64::from(y) * sin;
+                votes[(rho.round_ties_even() + 100.0) as usize] += 1;
+            }
+            let counted = votes.iter().filter(|v| **v > u64::from(threshold));
+            assert_eq!(sum, counted.map(|v| v * v).sum::<u64>(), "angle {n}");
+        }
+    }
+    let refused = LineParams { rho: 0.0, ..WHOLE };
+    assert_eq!(
+        hough_sharpness(&edges, &refused),
+        Err(LineError::InvalidRho)
+    );
+}
+
+/// What the device twin adds up, rounded once, is what the CPU rounds to a whole number.
+#[test]
+fn the_terms_for_the_device_add_up_to_the_distance() {
+    let angles = whole_angles();
+    assert_eq!(angles.len(), 180);
+    for (n, &(sin, cos)) in angles.iter().enumerate() {
+        for (x, y) in (0..1000u16)
+            .step_by(37)
+            .map(|x| (f32::from(x), f32::from(1003 - x)))
+        {
+            let sum = column_term(x, cos) + f64::from(y * sin);
+            assert_eq!(sum as f32, mul_add(x, cos, y * sin), "{n} degrees, {x} {y}");
+        }
+    }
+}
+
+/// Steps so long that every pixel votes for a distance next to 0, on pictures of every small shape.
+#[test]
+fn long_steps_keep_every_vote_in_the_accumulator() {
+    let edges = |i: u32| GrayImage::from_pixel(1 + i % 7, 1 + i / 7 * 9, Luma([1]));
+    for (i, k) in (0..42).flat_map(|i| (1..200).step_by(6).map(move |k| (i, k))) {
+        let params = LineParams {
+            rho: f64::from(k) * 0.77,
+            theta: 0.3,
+            min_theta: -4.0,
+            max_theta: 4.0,
+            threshold: 0,
+        };
+        let lines = hough_lines_with(&edges(i), &params).unwrap();
+        assert_eq!(lines, plain(&edges(i), &params, 27), "{i} {params:?}");
     }
 }
 

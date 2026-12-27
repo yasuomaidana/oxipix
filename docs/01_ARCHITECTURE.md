@@ -80,7 +80,7 @@ or `#[inline]` where they sit in a per-pixel loop.
 
 | Concern | Public items | Notes |
 |---|---|---|
-| Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
+| Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
 | Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). |
 | Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../crates/oxipix-imgproc/src/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
 | Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |

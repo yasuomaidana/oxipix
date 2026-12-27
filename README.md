@@ -136,7 +136,12 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | oxipix | OpenCV |
 |---|---|
 | `hough_lines` (1 px and 1 degree resolution) | `cv::HoughLines` |
+| `hough_lines_with` (`LineParams`: steps, range of angles, threshold; returns the votes too) | `cv::HoughLines` with `rho`, `theta`, `min_theta` and `max_theta` |
+| `hough_sharpness` (sum of the squared votes per angle, for the tilt of a page) | none |
 | `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
+
+The lines, their votes and their order equal OpenCV 5.1.0 on arm64 and x86_64, each against OpenCV built for it. Between
+the two single votes can differ, because OpenCV's do.
 
 ### Quality metrics (`imgproc::quality`, greyscale)
 
@@ -171,7 +176,7 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 | `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
 | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
 | `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
-| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels`, `MosaicError` | helpers |
+| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels`, `MosaicError` | helpers |
 
 ### Vectorize (`vectorize`)
 
@@ -205,11 +210,12 @@ Requires Rust 1.89 or newer.
 | `apple-pool` | yes | on Apple targets, a spinning-then-parking worker pool for `parallel` (enables `imgproc`); no effect elsewhere | no |
 | `fft` | yes | `imgproc::template::match_template`, `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`, the functions that need a Fourier transform (enables `imgproc`) | no |
 
-With `parallel`, these split large outputs (262,144 elements and up) into row bands on the rayon pool: box and
+With `parallel`, these split large outputs (262,144 elements and up) into bands on the rayon pool: box and
 Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`,
-`undistort`, the FFTs behind `match_template` and `phase_correlate`, and `stitch_frames_feathered`; functions built on
-them benefit in those stages. Results are the same with and without it. Choose the thread count with
-`rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
+`undistort`, connected components, the FFTs behind `match_template` and `phase_correlate`, `stitch_frames_feathered`,
+and, from 262,144 pixels, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` and `map_rgb_planes` (the
+closure itself runs on the calling thread); functions built on them benefit in those stages. Results are the same with
+and without it. Choose the thread count with `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
 
 On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. That pool is
 the only place with `unsafe` and `Box::leak` in the band code (contained as ADR-0006 requires). Disable it with
@@ -219,6 +225,13 @@ portable rayon path; the pool code is then not compiled.
 Without `fft` (`main` only; for example `default-features = false, features = ["imgproc", "mosaic"]`) the functions in its
 row are absent, and `zaft` with its dependencies (`novtb`, `core_affinity` and, on Windows, `winapi` with prebuilt import
 libraries) is not in the dependency tree. No other result changes.
+On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. Box
+blur, `unsharp_mask`, `hough_lines` and the warps use it only when they are called from outside a rayon pool, and all
+of them but the warps only when the global pool is not limited to fewer threads than the machine has. That pool is the
+only place with `Box::leak` in the band code, and its `unsafe` is contained as ADR-0006 requires; the code that fills
+buffers without zeroing them, in `oxipix-imgproc` and `oxipix-core`, has `unsafe` too, with and without the pool.
+Disable the pool with `default-features = false` (re-enable `mosaic`, `vectorize` and `imgproc` as needed) and the
+bands take the portable rayon path; the pool code is then not compiled.
 
 ## Quickstart
 
@@ -434,7 +447,7 @@ and are not repeated here. Details:
 - Kernels take 8-bit `image` buffers (RGB channel order, no `Mat`, no region-of-interest views). Several are
   greyscale only: morphology, Canny, contours, components, Hough, CLAHE, quality metrics, phase correlation.
 - Parameters are fewer than in OpenCV: morphology has rectangular windows only, `canny` fixes its blur,
-  `hough_lines` fixes its resolution. Invalid arguments such as a non-positive sigma, an oversized blur
+  `hough_lines_with` has no multi-scale mode. Invalid arguments such as a non-positive sigma, an oversized blur
   radius or an even `filter2d` side panic.
 - `parallel` is off by default.
 - `gpu` takes RGBA8 only. A buffer over the device's storage binding limit, like a missing adapter, falls back to the
