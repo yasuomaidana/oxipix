@@ -444,6 +444,22 @@ mod tests {
         assert_eq!(stats.len() as u32, count);
     }
 
+    /// Eight pixels are tested in one word: neither the value nor the place of a pixel may matter.
+    #[test]
+    fn every_value_but_zero_is_foreground_at_every_place_of_a_word() {
+        for (value, place) in (1..=255).flat_map(|value| (0..8).map(move |place| (value, place))) {
+            let mut bytes = [0; 8];
+            bytes[place] = value;
+            assert_eq!(nonzero_bits(&bytes), 1 << place, "{value} at {place}");
+            let around = bytes.map(|byte| if byte == 0 { value } else { 0 });
+            assert_eq!(
+                nonzero_bits(&around),
+                0xff ^ (1 << place),
+                "{value} not at {place}"
+            );
+        }
+    }
+
     #[test]
     fn a_full_row_is_one_run_whatever_its_width() {
         for width in [1, 63, 64, 65, 128, 200] {
