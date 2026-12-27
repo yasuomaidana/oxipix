@@ -10,7 +10,7 @@
 use image::{GrayImage, Luma, Rgba, RgbaImage};
 use oxipix::imgproc::blur::box_blur;
 use oxipix::imgproc::components::{Connectivity, connected_components_with_stats};
-use oxipix::imgproc::hough::{LineParams, hough_lines, hough_lines_with};
+use oxipix::imgproc::hough::{LineParams, hough_lines, hough_lines_with, hough_sharpness};
 use oxipix::imgproc::sharpen::unsharp_mask;
 use oxipix::mosaic::{map_rgb_channels, map_rgb_planes, map_rgba_channels, rgba_to_luma_vec};
 use rstest::rstest;
@@ -69,6 +69,8 @@ fn no_function_starts_a_thread() {
     };
     let _ = hough_lines_with(&stripes, &fine);
     check("hough_lines_with");
+    let _ = hough_sharpness(&stripes, &fine);
+    check("hough_sharpness");
     // A window of the kernel for small windows, and one of the kernel for all others.
     for sigma in [1.0, 3.0] {
         let _ = unsharp_mask(&stripes, sigma, 1.2, 2);
