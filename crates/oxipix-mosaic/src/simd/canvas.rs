@@ -8,6 +8,11 @@ use std::ops::Range;
 /// Bytes of a new picture below which the calling thread writes it alone.
 const PARALLEL_MIN_BYTES: usize = 1 << 20;
 
+/// Bytes of a cache line.
+const LINE: usize = 64;
+/// Bytes from which a copy starts with a full cache line. Shorter ones gain less than the extra step costs.
+const LONG_COPY: usize = 1 << 10;
+
 /// A band of whole rows of a new picture, written from its first byte to its last.
 pub(crate) struct Strip<'a> {
     slots: &'a mut [MaybeUninit<u8>],
@@ -19,6 +24,22 @@ impl Strip<'_> {
     /// Writes `bytes` after what has been written.
     #[inline(always)]
     pub(crate) fn copy(&mut self, bytes: &[u8]) {
+        if bytes.len() < LONG_COPY {
+            self.put(bytes);
+            return;
+        }
+        // A `Vec<u8>` starts anywhere in a cache line, and `memcpy` of some x86_64 processors and C libraries is slower
+        // into such memory. So one line is written as it comes, and the rest from the next border of a line on.
+        let start = self.slots[self.written..].as_ptr().addr();
+        let head = LINE - start % LINE;
+        self.put(&bytes[..LINE]);
+        self.written -= LINE - head;
+        self.put(&bytes[head..]);
+    }
+
+    /// [`Self::copy`] in one step.
+    #[inline(always)]
+    fn put(&mut self, bytes: &[u8]) {
         let slots = &mut self.slots[self.written..][..bytes.len()];
         // SAFETY: `slots` is as long as `bytes`, and cannot overlap it because it is borrowed mutably. A `u8` is a
         // valid `MaybeUninit<u8>`.
@@ -90,6 +111,23 @@ mod tests {
                 copy,
                 RgbaImage::from_fn(width, 40, |x, y| *img.get_pixel(left + x, y))
             );
+        }
+    }
+
+    /// Copies of every length around the one from which they are split, to every place in a cache line.
+    #[test]
+    fn long_copies_are_whole_wherever_they_start() {
+        let bytes: Vec<u8> = (0..LONG_COPY + 200).map(|i| (i * 31 % 251) as u8).collect();
+        for len in [LONG_COPY - 1, LONG_COPY, LONG_COPY + 65, LONG_COPY + 200] {
+            for before in 0..LINE {
+                let after = (4 - (before + len) % 4) % 4;
+                let parts = [&bytes[..before], &bytes[..len], &bytes[..after]];
+                let width = (before + len + after) / 4;
+                let row = paint((width as u32, 1), |_, strip| {
+                    parts.iter().for_each(|part| strip.copy(part));
+                });
+                assert_eq!(row.into_raw(), parts.concat());
+            }
         }
     }
 
