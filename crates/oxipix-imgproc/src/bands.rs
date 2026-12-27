@@ -284,24 +284,23 @@ mod tests {
         (0..rows).flat_map(|r| [(r % 251) as u8 + 1; N]).collect()
     }
 
-    /// The first rows of the bands of 64 rows of 8 bytes, in a rayon pool of one thread.
+    /// The first rows of the bands of 4096 rows of 64 bytes, in a rayon pool of one thread. The output is as large as
+    /// the macOS floor, so that `single` alone decides whether it is cut; no threshold is forced.
     #[cfg(feature = "parallel")]
     fn bands_in_a_pool_of_one(single: usize) -> Vec<usize> {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
         let firsts = std::sync::Mutex::new(Vec::new());
         let out = pool.expect("a pool").install(|| {
-            crate::rows::with_min_elements(single, || {
-                let caller = std::thread::current().id();
-                filled(512, |buf| {
-                    for_each_band_unless_single(0, single, buf, 8, |first, band| {
-                        assert_eq!(std::thread::current().id(), caller);
-                        firsts.lock().expect("no panic").push(first);
-                        stamp::<8>(first, band)
-                    })
+            let caller = std::thread::current().id();
+            filled(4096 * 64, |buf| {
+                for_each_band_unless_single(0, single, buf, 64, |first, band| {
+                    assert_eq!(std::thread::current().id(), caller);
+                    firsts.lock().expect("no panic").push(first);
+                    stamp::<64>(first, band)
                 })
             })
         });
-        assert_eq!(out, stamped::<8>(64));
+        assert_eq!(out, stamped::<64>(4096));
         firsts.into_inner().expect("no panic")
     }
 
@@ -309,7 +308,7 @@ mod tests {
     #[test]
     fn a_pool_of_one_thread_gets_all_rows_at_once_unless_asked_for_bands() {
         assert_eq!(bands_in_a_pool_of_one(usize::MAX), [0]);
-        assert_eq!(bands_in_a_pool_of_one(0), [0, 8, 16, 24, 32, 40, 48, 56]);
+        assert!(bands_in_a_pool_of_one(0).len() > 1);
     }
 
     /// Dispatches `256 * 1024` bytes while recording whether a worker thread ran any band.
