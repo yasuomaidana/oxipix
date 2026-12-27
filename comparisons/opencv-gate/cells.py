@@ -34,6 +34,7 @@ TABLE = [
     (STD, ["match_t40", "match_t128", "filter2d_box_rgb", "filter2d_box_gray", "filter2d_sharpen_rgb",
            "bilateral_rgb", "bilateral_gray"]),
     (STD + ["320x240"], ["in_range_hsv"]),
+    (STD, ["adaptive_threshold"]),
     ([S, SQ, T, V, HD, UHD], ["distance_coins", "distance_blobs"]),
     (SMALL, ["sobel_x", "pyrup_c3", "clahe", "unsharp", "laplaciansharpen", "fast", "undistort"]),
 ]
