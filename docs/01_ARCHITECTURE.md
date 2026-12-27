@@ -38,7 +38,7 @@ flowchart LR
 | Crate | Holds | Depends on (besides `image`) |
 |---|---|---|
 | `oxipix-core` | `luma` (BT.601), row bands (`rows`, hidden) | `rayon` (`parallel`) |
-| `oxipix-imgproc` | kernels | core, `zaft`, `num-complex` |
+| `oxipix-imgproc` | kernels | core, `wide`; `zaft`, `num-complex` (its `fft` feature) |
 | `oxipix-vectorize` | tracing | core |
 | `oxipix-gpu` | wgpu path and CPU reference | `wgpu`, `pollster`, `bytemuck`, `thiserror`; imgproc (its `imgproc` feature) |
 | `oxipix-mosaic` | registration, unwarp, stitch | core, imgproc, `thiserror`; gpu (its `gpu` feature) |
@@ -54,6 +54,7 @@ The table is also the publish order, from top to bottom. All crates share one ve
 | `vectorize` | yes | `oxipix::vectorize` | `oxipix-vectorize` |
 | `gpu` | no | `oxipix::gpu` | `oxipix-gpu`, and the GPU warp in `mosaic` |
 | `parallel` | no | | `imgproc`, rayon row bands |
+| `fft` | yes | | `imgproc`; `match_template`, `phase_correlate` and `estimate_orthogonal_drift_ecc` |
 
 `oxipix::mosaic::luma` re-exports `oxipix_core::luma` so the public paths stay stable;
 `tests/public_paths.rs` compiles every facade path. Calls across crates are either generic (instantiated in the caller)

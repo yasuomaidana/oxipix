@@ -26,5 +26,7 @@ pub use error::MosaicError;
 pub use luma::{map_rgb_channels, map_rgba_channels, rgb_to_luma_u8, rgba_to_luma_vec};
 pub use panorama::stitch_panorama;
 pub use perspective::{auto_dewarp_dominant_quad, unwarp_quad_rgba};
-pub use registration::{OverlapAxis, detect_strip_overlap_zmad, estimate_orthogonal_drift_ecc};
+#[cfg(feature = "fft")]
+pub use registration::estimate_orthogonal_drift_ecc;
+pub use registration::{OverlapAxis, detect_strip_overlap_zmad};
 pub use stitch::{stitch_frames_feathered, stitch_pair_horizontal, stitch_pair_vertical};

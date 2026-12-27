@@ -203,6 +203,7 @@ Requires Rust 1.89 or newer.
 | `gpu` | no | wgpu acceleration | yes, filter and warp only |
 | `parallel` | no | threaded kernels (enables `imgproc`) | no |
 | `apple-pool` | yes | on Apple targets, a spinning-then-parking worker pool for `parallel` (enables `imgproc`); no effect elsewhere | no |
+| `fft` | yes | `imgproc::template::match_template`, `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`, the functions that need a Fourier transform (enables `imgproc`) | no |
 
 With `parallel`, these split large outputs (262,144 elements and up; the crops and the stitching of `mosaic` from
 1,048,576 bytes and its overlap search from 131,072 samples) into row bands on the rayon pool: box and
@@ -213,8 +214,12 @@ stitching of `mosaic`; functions built on them benefit in those stages. Results 
 
 On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. That pool is
 the only place with `unsafe` and `Box::leak` in the band code (contained as ADR-0006 requires). Disable it with
-`default-features = false` (re-enable `mosaic`, `vectorize` and `imgproc` as needed) and the bands take the portable
-rayon path; the pool code is then not compiled.
+`default-features = false` (re-enable `mosaic`, `vectorize`, `imgproc` and `fft` as needed) and the bands take the
+portable rayon path; the pool code is then not compiled.
+
+Without `fft` (`main` only; for example `default-features = false, features = ["imgproc", "mosaic"]`) the functions in its
+row are absent, and `zaft` with its dependencies (`novtb`, `core_affinity` and, on Windows, `winapi` with prebuilt import
+libraries) is not in the dependency tree. No other result changes.
 
 ## Quickstart
 
