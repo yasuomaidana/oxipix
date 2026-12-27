@@ -2,7 +2,12 @@
 //!
 //! Refactors for the duplication and complexity gates must leave every value here unchanged. The
 //! `gpu` feature changes which warp runs inside `unwarp_quad_rgba`, so these run on the CPU build.
-#![cfg(not(feature = "gpu"))]
+#![cfg(all(
+    feature = "fft",
+    feature = "mosaic",
+    feature = "vectorize",
+    not(feature = "gpu")
+))]
 
 use image::{Rgba, RgbaImage};
 use oxipix::mosaic::{
