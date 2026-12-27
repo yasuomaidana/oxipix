@@ -30,7 +30,7 @@ const HOPELESS: f64 = 0.2;
 /// and part of the printed squares that must look alike in the end.
 const ACCEPTED: f64 = 0.9;
 /// Squares that differ side by side, at most. Rounding at the edge of the print makes one or two; one character that
-/// is not the same makes five or more in most photos 1200 pixels wide.
+/// is not the same makes five or more when it is large, but often fewer when a whole page is in the photo.
 const BLEMISH: usize = 3;
 /// How far the squares that look alike must reach in every direction, as a part of the shorter side. A few equal
 /// rows prove nothing, and one line of print does not tell how the frame is tilted.

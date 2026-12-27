@@ -163,7 +163,10 @@ fn blend(
 ///
 /// It is meant for photos of flat things, pages of text included, which may be turned against each other. **Let
 /// neighbours share at least a quarter of their height or width.** Below a fifth many pairs are refused, and so are
-/// very noisy photos, and photos of which one has glare, a finger or a fold where the other shows print.
+/// very noisy photos, and photos of which one has glare, a finger or a fold where the other shows print. Photos of
+/// less than about 8 megapixels are also often refused when they are saved as JPEG with some noise, partly
+/// overexposed, whitened like a scan, or show the page on a dark table. Screenshots that share a fixed header are
+/// refused, because it is in both at another place.
 ///
 /// # What it cannot tell
 ///
@@ -173,10 +176,12 @@ fn blend(
 /// too short to be accepted. An overlap of a quarter or more avoids this unless a whole quarter of a photo is bought
 /// again.
 ///
-/// A small difference in what is otherwise alike can go unnoticed: a single digit in small print, a full stop, or
-/// print so faint that it hardly stands out from the noise of the photo. The more pixels a character has, the
-/// likelier it is seen, so photos of less than 3 megapixels are the weakest. A panorama is no proof that all print in
-/// the shared part is equal.
+/// A small difference in what is otherwise alike can go unnoticed. **A single changed digit is often missed when a
+/// whole page is in the photo, whatever the size of the photo, so two documents that differ in one digit can be
+/// joined.** Rarely a whole changed amount is missed, and print so faint that it hardly stands out from the noise. The
+/// more pixels a character has after the halving above, the likelier it is seen: photos of 8 or 9 megapixels are
+/// compared at about 2. A panorama is no proof that all print in the shared part is equal; compare the number and the
+/// total of an invoice yourself.
 ///
 /// # Errors
 ///

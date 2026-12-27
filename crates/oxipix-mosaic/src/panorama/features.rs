@@ -10,7 +10,7 @@ use oxipix_imgproc::pyramid::pyr_down;
 use std::collections::BTreeMap;
 
 /// A frame is halved as long as this many pixels are left. At full resolution the patch of a corner holds a single
-/// letter, and the page is full of the same letters. With fewer pixels one digit that differs is not seen any more.
+/// letter, and the page is full of the same letters. With fewer pixels a changed amount is not seen any more.
 const DETAIL: u32 = 1600 * 1200;
 /// Each level of the pyramid is divided into this many cells across and down ...
 const CELLS: f32 = 8.0;

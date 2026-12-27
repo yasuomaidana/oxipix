@@ -61,10 +61,11 @@ All notable changes to this project are documented here. The format follows
   the two pixels of a pair). Outputs are unchanged (OXI-161).
 - Without `apple-pool` (with `parallel`), `resize`, `pyr_down` and the other kernels on the short-kernel bands take
   eight bands per thread and the calling thread takes part, so fewer of their calls wait for the pool (OXI-177).
-- `mosaic::stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps, and
-  block correlation refines them. Frames turned against each other, unevenly lit or full of repeated letters now
-  stitch. A map is taken only when a survey of the shared part finds no print that contradicts it, seen from either frame,
-  and when that part is large enough; a single small digit or very faint print can still be missed; an offset that is not the only good one is an error instead of a wrong panorama
+- `mosaic::stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps,
+  and block correlation refines them. Frames turned against each other, unevenly lit or full of repeated letters now
+  stitch. A map is taken only when a survey of the shared part finds no print that contradicts it, seen from either
+  frame, and when that part is large enough; a single changed digit or very faint print is often missed; an offset
+  that is not the only good one is an error instead of a wrong panorama
   ([#96](https://github.com/yasuomaidana/oxipix/issues/96), OXI-193). The API is unchanged; results differ by parts of
   a pixel, some pairs with less than a fifth in common are now refused, and the error texts gain "look the same at
   more than one offset".
