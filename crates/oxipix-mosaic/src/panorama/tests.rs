@@ -1,4 +1,5 @@
 use super::*;
+use blocks::Comparison;
 use homography::IDENTITY;
 use image::{Rgba, imageops::crop_imm};
 use oxipix_core::testing::noise;
@@ -171,11 +172,44 @@ fn long_strips_are_not_reduced_away(#[case] w: u32, #[case] h: u32) {
     assert!(out == rgba(&scene), "a pixel differs from the scene");
 }
 
+/// The picture of five photos against the paper itself, taken from where the first photo was.
+#[test]
+fn five_photos_show_every_row_of_the_invoice_once() {
+    let (shots, rows) = (handheld((660, 880), 5, 0.25, 5.0), invoice(200, 1));
+    let frames = photos(&shots, &rows);
+    let out = stitch_panorama(&frames.iter().collect::<Vec<_>>()).unwrap();
+    let (left, top, w, h) = canvas(&[(660, 880); 5], &truth(&shots)).unwrap();
+    assert!(out.width().abs_diff(w) <= 9 && out.height().abs_diff(h) <= 9);
+    let to_paper = shots[0].to_paper();
+    let paper = RgbaImage::from_fn(out.width(), out.height(), |x, y| {
+        let at = (f64::from(x) + left as f64, f64::from(y) + top as f64);
+        let (u, v) = apply(&to_paper, at);
+        let ink = scenes::printed(&rows, u, v);
+        Rgba([if ink { 45 } else { 235 }; 4])
+    });
+    let (out, paper) = (Frame::new(&out), Frame::new(&paper));
+    // Four small errors in a row put the last photo up to 8 pixels off.
+    let seen = Comparison::new(&out, &paper, &IDENTITY).unwrap().run(8);
+    let alike = seen.alike.len();
+    assert!(
+        seen.compared > 150 && seen.share() > 0.9,
+        "{alike} of {}",
+        seen.compared
+    );
+}
+
+#[test]
+fn the_error_names_the_pair_that_does_not_overlap() {
+    let (_, mut frames) = scene_frames(&[0, 110, 500, 610], (160, 120));
+    assert_eq!(maps(&frames).unwrap_err(), (1, Refusal::NoOverlap));
+    frames.truncate(2);
+    assert!(maps(&frames).is_ok());
+}
+
 /// Handheld photos of a long invoice: turned, a little askew, unevenly lit and noisy. The limits are far below the
 /// 5 % that a reader of the picture needs.
 #[rstest]
 #[case::two_with_a_fifth_shared(2, 0.20, 5.0, 2.0)]
-#[case::five(5, 0.25, 5.0, 8.0)]
 #[case::turned_further(2, 0.25, 12.0, 2.0)]
 fn handheld_photos_of_an_invoice_register(
     #[case] count: u32,
