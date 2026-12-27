@@ -10,7 +10,7 @@ pub struct LineParams {
     pub rho: f64,
     /// Step of the angles in radians: positive and finite as an `f32`.
     pub theta: f64,
-    /// Smallest angle in radians: finite.
+    /// Smallest angle in radians: finite as an `f32`, like every angle up to `max_theta`.
     pub min_theta: f64,
     /// Largest angle in radians: finite and at least `min_theta`. It is looked at only if a whole number of steps
     /// leads to it, and not when it is half a turn from `min_theta`, where every line would be found again.
@@ -37,10 +37,10 @@ pub enum LineError {
     InvalidRho,
     /// `theta` must be positive and finite.
     InvalidTheta,
-    /// `min_theta` and `max_theta` must be finite and in this order.
+    /// `min_theta` and `max_theta` must be in this order, and all angles from one to the other finite as an `f32`.
     InvalidRange,
     /// The steps are so small for this picture that counting the votes needs more than 2^26 cells of four bytes, or
-    /// more than 2^22 distances.
+    /// more than 2^22 distances or angles.
     TooFine,
 }
 
@@ -49,7 +49,9 @@ impl fmt::Display for LineError {
         f.write_str(match self {
             Self::InvalidRho => "rho must be positive and finite",
             Self::InvalidTheta => "theta must be positive and finite",
-            Self::InvalidRange => "min_theta and max_theta must be finite and in this order",
+            Self::InvalidRange => {
+                "min_theta and max_theta must be finite as an f32 and in this order"
+            }
             Self::TooFine => "rho and theta are too small for this picture",
         })
     }
@@ -61,6 +63,8 @@ impl std::error::Error for LineError {}
 const MAX_CELLS: f64 = (1 << 26) as f64;
 /// Distances of the largest accumulator. An `f32` still tells the halves between them apart.
 const MAX_DISTANCES: f64 = (1 << 22) as f64;
+/// Angles of the largest accumulator, which need memory of their own when there are few distances.
+const MAX_ANGLES: f64 = (1 << 22) as f64;
 
 /// The cells that the votes for a picture go to.
 pub(super) struct Grid {
@@ -113,10 +117,21 @@ impl Grid {
         }
         let count = angle_count(high - low, f64::from(theta));
         let distances = f64::from(distances(sides, rho));
-        if distances > MAX_DISTANCES || (count + 2.0) * (distances + 2.0) > MAX_CELLS {
+        let cells = (count + 2.0) * (distances + 2.0);
+        if distances > MAX_DISTANCES || count > MAX_ANGLES || cells > MAX_CELLS {
             return Err(LineError::TooFine);
         }
-        Ok(Self::new(sides, (rho, theta), low as f32, count as usize))
+        Self::new(sides, (rho, theta), low as f32, count as usize).checked()
+    }
+
+    /// The grid, unless its angles go beyond an `f32`: such an angle has no sine, nor has any after it.
+    fn checked(self) -> Result<Self, LineError> {
+        let last = self.angles.len() - 1;
+        if self.angles[last].0.is_finite() && self.angle(last).is_finite() {
+            Ok(self)
+        } else {
+            Err(LineError::InvalidRange)
+        }
     }
 
     /// Cells of one angle: its distances and an empty cell on both sides.

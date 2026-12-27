@@ -137,7 +137,7 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | `hough_sharpness` (sum of the squared votes per angle, for the tilt of a page) | none |
 | `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
 
-The lines, their votes and their order equal OpenCV 5.1.0 on arm64 and x86_64, each against OpenCV built for it. Between
+The lines, their votes and their order equal the official builds of OpenCV 5.1.0 on arm64 and x86_64. Between
 the two single votes can differ, because OpenCV's do.
 
 ### Quality metrics (`imgproc::quality`, greyscale)
