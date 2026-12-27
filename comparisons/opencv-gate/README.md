@@ -45,6 +45,9 @@ or a few numbers. The rules:
 - `page_skew`, `page_undistort`, `page_unwarp`: OpenCV fades the outermost pixel of the source into the border and
   oxipix cuts it off. A pixel is left out only if it shows that edge of the source (`src/edge.rs`) and the two sides
   differ in opacity; at most 0.5 % of the pixels may be, and the table shows how many.
+- `page_resize_2_1` misses in the mode `one` on macOS arm64: OpenCV's own result with one thread differs from its result
+  with all threads by one level in 17 % of the samples. oxipix gives the latter with any number of threads, as `resize`
+  documents.
 - `page_hough`: the 100 strongest lines are the same, because a deskew reads no others. The table also shows the share
   of all lines that differ.
 - `page_components*`: every pixel belongs to the same component once the numbers are matched, and every component has
@@ -88,8 +91,8 @@ What no cell shows:
   and mean only.
 
 `selfcheck.py` damages the outputs (a shifted text line, one wrong row, a small block, a hole, one wrong label, one
-moved contour point, a blank panorama; `src/damage.rs` has them all) and fails when a rule does not notice. The comparison has
-no timing, so it also runs on a busy machine:
+moved contour point, a blank panorama; `src/damage.rs` has them all) and fails when a rule does not notice.
+The comparison has no timing, so it also runs on a busy machine:
 
 ```sh
 c++ -O3 -std=c++17 cpp/*.cpp $(pkg-config --cflags --libs opencv5) -o bin/gate_cpp
