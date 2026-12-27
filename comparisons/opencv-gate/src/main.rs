@@ -37,7 +37,9 @@ fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
     let mut run = move || {
         let d = op(true).expect("a fingerprint");
         // Diagnostics (bench branch): a few calls first, so that the allocator has settled.
-        (0..3).for_each(|_| drop(op(false)));
+        (0..3).for_each(|_| {
+            op(false);
+        });
         let calls = std::cell::Cell::new(0u64);
         let before = minor_faults();
         let mut call = || {

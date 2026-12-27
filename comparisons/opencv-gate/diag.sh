@@ -10,7 +10,7 @@ echo "page size: $(getconf PAGESIZE); threads: $(nproc)"
 sudo apt-get install -y -q strace >/dev/null 2>&1 || true
 set -e
 c++ -O3 -std=c++17 cpp/*.cpp $(pkg-config --cflags --libs opencv5) -o bin/gate_cpp
-cargo build -q --release --no-default-features --features warp,blur,blurinto
+cargo build -q --release --no-default-features --features warp,blur,blurinto,canny,sharpen,median,filter2d
 cp target/release/cvg-bench bin/ox
 bin/ox prep data assets 451x300 1920x1080 3840x2160
 set +e
@@ -34,6 +34,14 @@ for k in warp_blur warp_blur_into warp_affine; do
         "| notrim: $(MALLOC_TRIM_THRESHOLD_=1073741824 MALLOC_MMAP_THRESHOLD_=1073741824 MALLOC_TOP_PAD_=268435456 one bin/ox cell data $k $s $m)"
     done
   done
+done
+
+echo "===== other kernels at 1920x1080: ms and minor page faults per call (fastest of 3)"
+for k in gaussian10_rgb gaussian14_gray unsharp canny median5_rgb filter2d_box_rgb; do
+  echo "$k opencv-all: $(one bin/gate_cpp data $k 1920x1080 all)" \
+    "| oxipix-all: $(one bin/ox cell data $k 1920x1080 all)" \
+    "| oxipix-direct: $(one bin/ox cell data $k 1920x1080 direct)" \
+    "| oxipix-one: $(one bin/ox cell data $k 1920x1080 one)"
 done
 
 echo "===== glibc arenas after the cell (malloc_stats), warp_blur 1920x1080"
