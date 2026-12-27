@@ -21,6 +21,12 @@ mod carotene;
 mod exact;
 mod generic;
 mod kleidi;
+#[cfg(feature = "parallel")]
+#[cfg_attr(
+    not(all(not(feature = "apple-pool"), target_vendor = "apple")),
+    allow(dead_code)
+)]
+mod linger;
 mod plan;
 mod simd;
 
@@ -53,9 +59,9 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
 #[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
 const STRIPES_FROM: usize = 1 << 18;
 
-/// The bands of the resize kernels. On the Apple pool they are stripes of about 32 KB; on the rayon pool too on
-/// Apple targets, with the calling thread taking part. Outside them a small picture gets one band per thread and a
-/// larger one eight.
+/// The bands of the resize kernels. On Apple targets they are stripes of about 32 KB, at most 128: on the Apple pool,
+/// or else on the rayon pool, where every thread takes the next stripe that is left ([`OutBuf::claimed`]). Outside
+/// them a small picture gets one band per thread and a larger one eight.
 pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
@@ -67,11 +73,18 @@ where
         #[cfg(not(all(feature = "apple-pool", target_vendor = "apple")))]
         {
             #[cfg(target_vendor = "apple")]
-            let stripes = (out.len() >> 15).clamp(1, 128);
+            let bands = (out.len() >> 15).clamp(1, 128);
+            #[cfg(target_vendor = "apple")]
+            if row_len > 0 && out.len() >= PARALLEL_MIN_ELEMENTS {
+                let rows = (out.len() / row_len).div_ceil(bands);
+                let done = out.claimed(row_len, rows, &work);
+                linger::stay_awake();
+                return done;
+            }
             #[cfg(not(target_vendor = "apple"))]
-            let stripes =
-                rayon::current_num_threads() * if out.len() < STRIPES_FROM { 1 } else { 8 };
-            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, stripes, &work);
+            let bands = rayon::current_num_threads() * if out.len() < STRIPES_FROM { 1 } else { 8 };
+            // Below the threshold this is one band, unless a test forces the bands on a small picture.
+            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, bands, &work);
         }
     }
     // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
