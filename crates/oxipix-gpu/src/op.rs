@@ -37,6 +37,8 @@ pub(crate) mod sealed {
         LaplacianAbsolute,
         #[cfg(feature = "imgproc")]
         Equalize,
+        #[cfg(feature = "imgproc")]
+        Clahe,
         /// Runs a measuring pass before the writing one.
         #[cfg(feature = "imgproc")]
         LaplacianNormalized,

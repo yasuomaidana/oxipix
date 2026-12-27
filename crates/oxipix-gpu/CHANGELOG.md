@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   an integer form (`IntegerKernel`), byte-equal to the CPU twin (OXI-182).
 - `Resize` chain operation (with `imgproc`): `INTER_LINEAR` of OpenCV's generic code on resident grey and RGBA
   pictures, byte-equal to `resize` with `ResizeCompat::Portable` (OXI-187).
+- `Clahe` chain operation (with `imgproc`): contrast limited adaptive histogram equalisation of a resident grey
+  picture; histograms, tables and blend on the device, byte-equal to `clahe::clahe` on Metal (OXI-221).
 - `EqualizeHist` chain operation (with `imgproc`): histogram, table and lookup on the device, so a grey picture stays
   resident; byte-equal to `equalize::equalize_hist` (OXI-180).
 - `Threshold` chain operation (with `imgproc`): `THRESH_BINARY` of a resident grey picture with a fixed level or with
