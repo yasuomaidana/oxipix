@@ -123,6 +123,24 @@ def passes(kernel, found):
     return tally.output_state(dict(kernel=kernel, modes=cells.MODES, **accuracy.judge(kernel, found)))[0] == tally.PASS
 
 
+# (damage of our output, damage of OpenCV's output with one thread, whether ours passes). OpenCV's output with all threads
+# is undamaged. These run on a picture that must be identical.
+SPLIT = [("none", "more", True), ("next", "more", False), ("more", "more", False), ("none", "two", False)]
+
+
+def split_checks(build):
+    """OpenCV gives one answer with one thread and another one with all."""
+    kernel = "page_resize_2_1"
+    for damage, alone, right in SPLIT:
+        found = accuracy.attempt([accuracy.ROOT / f"bin/ox_{build}", "selfcheck", accuracy.DATA, kernel, cells.A4, damage,
+                                  alone])
+        name = f"{kernel} {damage}, OpenCV with one thread {alone}"
+        if "unavailable at this ref" in found.get("failed", ""):
+            print("n/a ", name)
+        else:
+            yield f"{name}: {found}", "failed" not in found and passes(kernel, found) == right
+
+
 def output_checks(build, only):
     for kernel in dict.fromkeys(k for k, _ in cells.pairs(only) if k in accuracy.RULE_OF):
         for damage in ["none"] + DAMAGE[accuracy.RULE_OF[kernel].text]:
@@ -146,6 +164,7 @@ def main():
     a = ap.parse_args()
     checks = [*number_checks(), *total_checks(), *mode_checks(), *cell_checks()]
     if not a.no_outputs:
+        checks += split_checks(a.build)
         checks += output_checks(a.build, a.only)
     for name, good in checks:
         print("ok  " if good else "FAIL", name)

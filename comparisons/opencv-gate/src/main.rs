@@ -1,7 +1,8 @@
 //! `cvg-bench prep <data> <assets>`: writes the raw input pictures both sides read.
 //! `cvg-bench cell <data> <kernel> <WxH> <mode>`: one round of one cell, as JSON.
 //! `cvg-bench compare <data> <kernel> <WxH> <file> [mode]`: how far one output is from the one OpenCV wrote.
-//! `cvg-bench selfcheck <data> <kernel> <WxH> <damage>`: how far a damaged output is from the undamaged one.
+//! `cvg-bench selfcheck <data> <kernel> <WxH> <damage> [damage]`: how far a damaged output is from the undamaged one. With
+//! the second damage, from an OpenCV whose output with one thread is damaged like that and with all threads is not.
 //! `cvg-bench dump <data> <kernel> <WxH> <file>`: writes one output in the form of `gate_cpp ... dump`.
 //! Modes: `one` (rayon pool of 1, process CPU time), `all` (inside a pool of all threads, wall clock, as the guide
 //! harness does), `direct` (called from the main thread, outside any pool, wall clock).
@@ -28,7 +29,10 @@ fn main() {
             let mode = a.get(6).map_or("direct", String::as_str);
             compare(Path::new(&a[2]), &a[3], &a[4], Path::new(&a[5]), mode);
         }
-        "selfcheck" => selfcheck(Path::new(&a[2]), &a[3], &a[4], &a[5]),
+        "selfcheck" => {
+            let alone = a.get(6).map(String::as_str);
+            selfcheck(Path::new(&a[2]), &a[3], &a[4], &a[5], alone);
+        }
         "dump" => std::fs::write(&a[5], output(Path::new(&a[2]), &a[3], &a[4]).data.raw())
             .expect("a writable file"),
         other => panic!("unknown command {other}"),
@@ -86,13 +90,21 @@ fn compare(data: &Path, kernel: &str, size: &str, theirs: &Path, mode: &str) {
     println!("{}", compare::report(&ours.data, &theirs));
 }
 
-fn selfcheck(data: &Path, kernel: &str, size: &str, damage: &str) {
-    let mut ours = available(cases::perfect(&inputs(data, size), kernel), kernel);
-    let opponent = ours.data.opponent();
+/// The output that is known to be right, made wrong.
+fn damaged(data: &Path, kernel: &str, size: &str, damage: &str) -> cases::Output {
+    let mut right = available(cases::perfect(&inputs(data, size), kernel), kernel);
     if damage != "none" {
-        ours.data.damage(damage, ours.digest.1 as usize);
+        right.data.damage(damage, right.digest.1 as usize);
     }
-    println!("{}", compare::report(&ours.data, &opponent));
+    right
+}
+
+fn selfcheck(data: &Path, kernel: &str, size: &str, damage: &str, alone: Option<&str>) {
+    let ours = damaged(data, kernel, size, damage).data;
+    let opponent = damaged(data, kernel, size, alone.unwrap_or("none"))
+        .data
+        .opponent();
+    println!("{}", compare::report(&ours, &opponent));
 }
 
 fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {

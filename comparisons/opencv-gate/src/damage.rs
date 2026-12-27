@@ -11,7 +11,8 @@ impl Data {
     /// Makes the output wrong. `height` is that of a plain picture. Kinds:
     /// - any picture: `shift` (one text line too low), `row` (last row inverted), `seam` (middle row black), `block`
     ///   (46x46 black pixels), `hole` (0.4 % of the pixels in the middle transparent), `alpha` (one pixel in 100 half
-    ///   transparent), `one` (one sample by one level), `more` (one sample in 8);
+    ///   transparent), `one` (one sample by one level), `next` (the one after it), `more` (one
+    ///   sample in 8 by one level), `two` (the same by two levels);
     /// - panorama also: `blank` (all white), `taller` (three white rows too many), and its `shift` moves the lower
     ///   half only;
     /// - numbers: `one` (the first by 2), `more` (all 10 % too large);
@@ -88,8 +89,16 @@ fn damage_picture(v: &mut [u8], kind: &str, height: usize, channels: usize) {
         "block" => paint(v, row, channels, (46, 46), 255),
         "hole" => paint(v, row, channels, (hole, hole), 0),
         "alpha" => v.iter_mut().skip(3).step_by(400).for_each(|a| *a = 128),
+        other => damage_samples(v, other),
+    }
+}
+
+fn damage_samples(v: &mut [u8], kind: &str) {
+    match kind {
         "one" => v[0] ^= 1,
+        "next" => v[1] ^= 1,
         "more" => v.iter_mut().step_by(8).for_each(|b| *b ^= 1),
+        "two" => v.iter_mut().step_by(8).for_each(|b| *b ^= 2),
         other => panic!("no damage {other} for pictures"),
     }
 }
