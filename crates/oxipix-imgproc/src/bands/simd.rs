@@ -1,5 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "parallel")]
+use crate::rows::PARALLEL_MIN_ELEMENTS;
 use std::mem::MaybeUninit;
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -175,6 +177,45 @@ pub(crate) fn extend_filled(
     unsafe { out.set_len(old + len) };
 }
 
+/// `len` cells filled by `work(first_row, band)` on bands of whole rows of `row_len` cells, on the rayon pool of
+/// [`crate::rows`]. Each cell is zero when `work` gets it.
+///
+/// One thread gets the rows of a large output at once, in memory that is zero from the start: the system hands out large
+/// blocks cleared, so clearing the bands would be a second pass over all of it.
+pub(crate) fn filled_cells<F>(len: usize, row_len: usize, work: F) -> Vec<u32>
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    // The number of threads is only asked for a large output, because the question starts the global pool.
+    #[cfg(feature = "parallel")]
+    if len < PARALLEL_MIN_ELEMENTS || rayon::current_num_threads() > 1 {
+        return shared_cells(len, row_len, work);
+    }
+    let _ = row_len;
+    let mut out = vec![0; len];
+    work(0, &mut out);
+    out
+}
+
+/// [`filled_cells`] on bands, each cleared by the thread that takes it, just before `work` gets it.
+#[cfg(feature = "parallel")]
+fn shared_cells<F>(len: usize, row_len: usize, work: F) -> Vec<u32>
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    let mut out = Vec::with_capacity(len);
+    let spare = &mut out.spare_capacity_mut()[..len];
+    crate::rows::for_each_shared_band(PARALLEL_MIN_ELEMENTS, spare, row_len, |first, band| {
+        band.fill(MaybeUninit::new(0));
+        // SAFETY: every cell of `band` has just been written, and `MaybeUninit<u32>` has the layout of `u32`.
+        let band = unsafe { std::slice::from_raw_parts_mut(band.as_mut_ptr().cast(), band.len()) };
+        work(first, band);
+    });
+    // SAFETY: the bands of `for_each_shared_band` cover all `len` cells, and each one was cleared above.
+    unsafe { out.set_len(len) };
+    out
+}
+
 /// Rows in each band of [`fine_bands`] on the Apple pool.
 #[cfg(all(
     feature = "apple-pool",
@@ -200,10 +241,7 @@ pub(crate) fn fine_bands<T: Send>(
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0
-        && out.len() >= crate::rows::PARALLEL_MIN_ELEMENTS
-        && !crate::rows::on_pool_thread()
-    {
+    if row_len > 0 && out.len() >= PARALLEL_MIN_ELEMENTS && !crate::rows::on_pool_thread() {
         const { assert!(size_of::<T>() == 1) };
         let adapter = |first: usize, ptr: *mut u8, len: usize| {
             // SAFETY: `Pool::run` passes disjoint parts of `out`, which stays mutably borrowed until it
@@ -237,21 +275,24 @@ where
     });
 }
 
-/// [`for_each_band_in_place`] for rows of `row_cells` 32-bit cells: calls `work(first_row, band)` on bands of whole
-/// rows of `cells`.
+/// [`super::for_each_band_within_limit`] for rows of `row_cells` 32-bit cells that are already initialised: calls
+/// `work(first_row, band)` on bands of whole rows of `cells`.
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 pub(crate) fn for_each_cell_band<F>(threshold: usize, cells: &mut [u32], row_cells: usize, work: F)
 where
     F: Fn(usize, &mut [u32]) + Sync,
 {
     let len = std::mem::size_of_val(cells);
-    // SAFETY: a `u32` slice is `len` initialised bytes, and the bytes are only viewed as `u32` again below.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(cells.as_mut_ptr().cast::<u8>(), len) };
-    for_each_band_in_place(threshold, bytes, row_cells * 4, |first, band| {
-        // SAFETY: every band starts at a whole number of rows of `u32` cells and has a whole number of cells.
-        let (head, band, tail) = unsafe { band.align_to_mut::<u32>() };
+    // SAFETY: `cells` is exclusively borrowed for the call and `len` bytes long.
+    let out = unsafe { OutBuf::from_raw_parts_mut(cells.as_mut_ptr().cast(), len) };
+    super::for_each_band_within_limit(threshold, out, row_cells * 4, |first, band| {
+        // SAFETY: every byte of `cells` was initialised before, and `work` only overwrites them.
+        let bytes = unsafe { band.assume_init() };
+        // SAFETY: every bit pattern is a valid `u32`.
+        let (head, band, tail) = unsafe { bytes.align_to_mut::<u32>() };
         assert!(head.is_empty() && tail.is_empty());
         work(first, band);
+        bytes
     });
 }
 
