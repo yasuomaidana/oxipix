@@ -190,7 +190,11 @@ mod tests {
     fn a_plane_of_another_size_is_ignored() {
         let mut img = picture(6, 4);
         let before = img.clone();
-        map_rgb_planes(&mut img, |_, _| GrayImage::from_pixel(4, 6, Luma([9])));
+        // One wrong result does not touch the others.
+        map_rgb_planes(&mut img, |c, plane| match c {
+            1 => GrayImage::from_pixel(4, 6, Luma([9])),
+            _ => plane,
+        });
         assert_eq!(img, before);
     }
 }
