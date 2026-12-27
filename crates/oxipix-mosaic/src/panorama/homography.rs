@@ -58,6 +58,26 @@ pub(super) fn corners((w, h): (u32, u32)) -> [(f64, f64); 4] {
     [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)]
 }
 
+/// Whether the horizon of the map crosses a frame of this size: its corners would then not bound its image.
+pub(super) fn folds(m: &Mat3, size: (u32, u32)) -> bool {
+    let depths = corners(size).map(|(x, y)| m[6] * x + m[7] * y + m[8]);
+    depths.iter().any(|d| d * depths[0] <= 0.0)
+}
+
+/// Most that a frame may be stretched or shrunk at a corner.
+const STRETCH: f64 = 2.5;
+
+/// Whether a camera held over a flat page could have made this map of a frame of size `(w, h)`: it neither mirrors
+/// the frame, nor folds it over the horizon, nor stretches any corner too much.
+pub(super) fn plausible(m: &Mat3, size: (u32, u32)) -> bool {
+    let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
+        + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    corners(size)
+        .iter()
+        .map(|(x, y)| det / (m[6] * x + m[7] * y + m[8]).powi(3))
+        .all(|area| (STRETCH.powi(-2)..STRETCH.powi(2)).contains(&area))
+}
+
 /// Least-squares turn, scale and shift taking each match's first point to its second. `None` when all first points
 /// are the same.
 pub(super) fn similarity(matches: &[Match]) -> Option<Mat3> {
@@ -210,6 +230,19 @@ mod tests {
         assert!(tighten(IDENTITY, &matches, &[f64::MAX], 4).is_some());
         assert!(tighten(IDENTITY, &matches, &[f64::MAX, 3.0], 5).is_none());
         assert!(fit(&[Match::default(); 12]).is_none());
+    }
+
+    /// Perspective `g` on both axes of an 800x600 frame. Corners of invoices stretch 2.5 times at about 0.15.
+    #[rstest::rstest]
+    #[case::flat([1.0, 0.0, 9.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0], true)]
+    #[case::the_same_with_all_signs_turned([-1.0, 0.0, -9.0, 0.0, -1.0, -5.0, 0.0, 0.0, -1.0], true)]
+    #[case::a_little_askew([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1e-4, 1e-4, 1.0], true)]
+    #[case::steep([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 9e-4, 9e-4, 1.0], false)]
+    #[case::over_the_horizon([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -2e-3, 0.0, 1.0], false)]
+    #[case::mirrored([-1.0, 0.0, 800.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], false)]
+    #[case::much_larger([3.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0], false)]
+    fn only_maps_that_a_camera_can_make_are_plausible(#[case] map: Mat3, #[case] expected: bool) {
+        assert_eq!(plausible(&map, (800, 600)), expected);
     }
 
     #[test]

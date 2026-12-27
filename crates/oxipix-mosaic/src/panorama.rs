@@ -14,7 +14,7 @@ mod tests;
 
 use super::error::MosaicError;
 use features::Frame;
-use homography::{Mat3, apply, corners, invert, multiply};
+use homography::{Mat3, apply, corners, folds, invert, multiply};
 use image::{GrayImage, Luma, RgbaImage};
 use oxipix_imgproc::warp::remap;
 use register::{Refusal, register_all};
@@ -64,8 +64,9 @@ fn canvas(sizes: &[(u32, u32)], to_first: &[Mat3]) -> Result<(i64, i64, u32, u32
         .iter()
         .map(|(w, h)| f64::from(*w) * f64::from(*h))
         .sum();
+    let whole = sizes.iter().zip(to_first).all(|(size, m)| !folds(m, *size));
     // The comparison is false also for an area that is not a number.
-    let plausible = w * h <= 4.0 * frames;
+    let plausible = whole && w * h <= 4.0 * frames;
     if !plausible {
         return Err(MosaicError::RegistrationError(
             "The frames do not form a plausible panorama".to_string(),

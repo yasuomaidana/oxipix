@@ -7,8 +7,8 @@
 use super::blocks::Comparison;
 use super::features::{Frame, matches};
 use super::homography::{
-    IDENTITY, Mat3, Match, apply, corners, distance, inliers, looseness, multiply, similarity,
-    tighten,
+    IDENTITY, Mat3, Match, apply, corners, distance, inliers, looseness, multiply, plausible,
+    similarity, tighten,
 };
 use super::survey::Survey;
 use oxipix_imgproc::features::hamming;
@@ -103,10 +103,11 @@ fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<(Mat3, Survey
     Some((map, survey))
 }
 
-/// Whether the frames agree in all of the shared part, and in enough of it.
-fn proven(earlier: &Frame, survey: &Survey) -> bool {
+/// Whether the frames agree under `map` in all of the shared part, and in enough of it.
+fn proven(earlier: &Frame, later: &Frame, map: &Mat3, survey: &Survey) -> bool {
     let (w, h) = earlier.picture.dimensions();
-    survey.alike.len() >= LEAST
+    plausible(map, later.picture.dimensions())
+        && survey.alike.len() >= LEAST
         && survey.share() >= ACCEPTED
         && survey.largest_difference() <= BLEMISH
         && survey.depth() >= DEPTH * f64::from(w.min(h))
@@ -125,7 +126,7 @@ fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, Survey)> {
         let refined = tighten(proposal, &open, &[loose, loose, loose / 2.0], LEAST)
             .and_then(|map| refine(earlier, later, map));
         if let Some((map, survey)) = refined
-            && proven(earlier, &survey)
+            && proven(earlier, later, &map, &survey)
         {
             return Some((map, survey));
         }

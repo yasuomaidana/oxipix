@@ -83,6 +83,8 @@ fn implausible_canvases_are_rejected() {
     assert!(canvas(&[(10, 10), (10, 10)], &[id, far]).is_err());
     let vanishing = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
     assert!(canvas(&[(10, 10)], &[vanishing]).is_err());
+    let folded = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.3, 0.0, -1.0];
+    assert!(canvas(&[(10, 10); 2], &[id, folded]).is_err());
     let a = RgbaImage::new(4, 4);
     assert!(blend(&[&a], &[[0.0; 9]], (4, 4)).is_err());
 }
@@ -216,6 +218,27 @@ fn frames_without_one_clear_place_are_refused(
 #[case::half_empty_form_reversed(two_pages(Pages::FormHalfEmpty, true))]
 fn frames_that_disagree_somewhere_are_refused(#[case] frames: Vec<RgbaImage>) {
     assert_eq!(maps(&frames).err(), Some((0, Refusal::NoOverlap)));
+}
+
+/// Two photos of a pattern of blocks whose distance to it changes by `lean`, in opposite directions, from the middle
+/// to the edges. Three per cent is usual for photos by hand.
+#[rstest]
+#[case::steady(-0.05, None)]
+#[case::from_low_above(-0.2, Some((0, Refusal::NoOverlap)))]
+fn extreme_perspective_is_refused(#[case] lean: f64, #[case] refusal: Option<(usize, Refusal)>) {
+    let shot = |i: u32| scenes::Shot {
+        size: (480, 360),
+        span: 400.0,
+        centre: (200.0 + 200.0 * f64::from(i), 300.0),
+        tilt: 0.0,
+        lean: [(lean, lean), (-lean, -lean)][i as usize],
+        shade: 0.2,
+        noise: 6,
+        seed: 1 + i,
+    };
+    let blocks = |x: f64, y: f64| scenes::hash((x / 9.0) as u32, (y / 9.0) as u32) % 2 == 0;
+    let frames = [0, 1].map(|i| shot(i).take(&blocks, 1e4));
+    assert_eq!(maps(&frames).err(), refusal);
 }
 
 #[test]
