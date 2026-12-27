@@ -58,13 +58,16 @@ pub(crate) fn fade_blocks(strip: &mut Strip, below: &[u8], above: &[u8], alphas:
     let (blocks_below, rest_below) = below.as_chunks::<BLOCK>();
     let (blocks_above, rest_above) = above.as_chunks::<BLOCK>();
     let blocks = blocks_below.iter().zip(blocks_above);
-    // Two loops, because the compiler keeps a weight that stays the same in a register.
+    // Two loops, because the compiler keeps a weight that stays the same in a register. Not `for_each`: it is a
+    // function of its own, which the compiler does not build for AVX2 when the function around it is.
     if let [alphas] = alphas {
-        blocks.for_each(|(below, above)| strip.copy(&mix(below, above, alphas)));
+        for (below, above) in blocks {
+            strip.copy(&mix(below, above, alphas));
+        }
     } else {
-        blocks
-            .zip(alphas)
-            .for_each(|((below, above), alphas)| strip.copy(&mix(below, above, alphas)));
+        for ((below, above), alphas) in blocks.zip(alphas) {
+            strip.copy(&mix(below, above, alphas));
+        }
     }
     if let (false, Some(alphas)) = (rest_below.is_empty(), alphas.last()) {
         let (mut below, mut above) = ([0; BLOCK], [0; BLOCK]);
