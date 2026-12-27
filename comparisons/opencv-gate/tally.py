@@ -111,6 +111,13 @@ def counts(states):
     return text
 
 
+def split_line(states, split):
+    """How many outputs were compared with OpenCV's answer of all threads in every mode."""
+    marked = [key for key in states["output"] if key in split]
+    names = ", ".join(" ".join(key) for key in marked[:NAMES])
+    return f"\n{accuracy.SPLIT} (‡): {len(marked)} of the output cells{': ' if names else ''}{names}\n"
+
+
 def unmeasured(states):
     """One line per reason and column with the cells that were not measured."""
     groups = {}
@@ -132,12 +139,12 @@ def missing_shards(root, platforms, only):
     return [job for job in jobs if not (root / job / "raw.jsonl").exists()]
 
 
-def render(states, shards):
+def render(states, shards, split=()):
     text = "## Totals\n\nCells are kernel, size, build and, for times, mode. A cell counts as time and output only if "
     text += "both pass; a kernel without an output rule counts by its time alone.\n\n"
     text += (f"A time above {BAR} is measured a second time and passes if that one is at most {BAR}. A time of at most "
              f"{BAR} passes at once and gets no second look, so the totals lean towards a pass.\n\n")
-    text += counts(states)
+    text += counts(states) + split_line(states, split)
     if shards:
         text += f"\n**Jobs without a result: {', '.join(shards)}**\n"
     gone = unmeasured(states)

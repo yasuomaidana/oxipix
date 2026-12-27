@@ -143,8 +143,7 @@ static Factory resized(int num, int den) {
 }
 
 static Digest of_bits(const cv::Mat& set) {
-    cv::Mat bits = set & 1;
-    return {64.0, 1.0, 0.0, bits};
+    return {64.0, 1.0, 0.0, set};
 }
 
 // `img_hash::PHash`, whose module is not part of a plain OpenCV build.

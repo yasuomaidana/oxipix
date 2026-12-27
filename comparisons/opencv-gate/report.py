@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+import accuracy
 import cells
 import tally
 from tally import BAR
@@ -84,19 +85,24 @@ def cell(sides):
     return text, above, slower
 
 
-def output_mark(states, pair):
+def splits(outputs):
+    """The outputs for which OpenCV has no single answer."""
+    return {key for key, row in outputs.items() if row.get("split")}
+
+
+def output_mark(states, pair, split):
     """What the output comparison says about a timed cell."""
     state = states["output"].get(pair, (tally.PASS,))[0]
-    return {tally.PASS: "", tally.UNMEASURED: " out?"}.get(state, " **out** ❗")
+    return {tally.PASS: "", tally.UNMEASURED: " out?"}.get(state, " **out** ❗") + (" ‡" if pair in split else "")
 
 
-def table(found, states):
+def table(found, states, split):
     columns = sorted({k[:2] for k in found})
     rows, marked, slowed = {}, set(), set()
     for key, sides in found.items():
         column, row = key[:2], key[2:]
         text, above, slower = cell(sides)
-        mark = output_mark(states, key[:4])
+        mark = output_mark(states, key[:4], split)
         rows.setdefault(row, {})[column] = text + mark
         if above or "❗" in mark:
             marked.add(row)
@@ -159,14 +165,14 @@ def difference(x):
     return text + (f" ({x['note']})" if x.get("note") else "")
 
 
-def render(found, env, states):
-    head, line, flagged, above, slower = table(found, states)
+def render(found, env, states, split):
+    head, line, flagged, above, slower = table(found, states, split)
     text = (f"## oxipix / OpenCV\n\n{environment(env)}\n"
             f"Ratio of lower quartiles; `(x)` is the in-job re-run; **❗** lost: above {BAR} without a "
             "second run below it, or oxipix returns an error; **out** ❗ the output misses its limit, `out?` it was not "
             "compared; ≈ against the nearest pipeline of OpenCV calls, not the same function; "
             f"`×y` is ref / merge base (🐢 above {BAR} in both runs); ≠ parity mismatch (different work); "
-            "n/a the ref lacks the API.\n\n"
+            f"n/a the ref lacks the API; ‡ {accuracy.SPLIT}.\n\n"
             f"Rows with a lost cell or output: {above}. Rows with a repeated slowdown: {slower}.\n\n")
     body = "".join(line[row] for row in sorted(line))
     if len((text + body).encode()) > LIMIT:
@@ -183,8 +189,8 @@ def main():
     columns = sorted(seen | {(p, v) for p in platforms() for v in cells.VARIANTS.get(p, ())})
     only = os.environ.get("KERNELS", "")
     states = tally.judge(found, outputs, columns, only)
-    print(tally.render(states, tally.missing_shards(root, platforms(), only)))
-    print(render(found, env, states))
+    print(tally.render(states, tally.missing_shards(root, platforms(), only), splits(outputs)))
+    print(render(found, env, states, splits(outputs)))
     print(output_table(outputs))
     gone = missing(found)
     if gone:

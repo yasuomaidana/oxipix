@@ -1,8 +1,9 @@
 //! `cvg-bench prep <data> <assets>`: writes the raw input pictures both sides read.
 //! `cvg-bench cell <data> <kernel> <WxH> <mode>`: one round of one cell, as JSON.
-//! `cvg-bench compare <data> <kernel> <WxH> <file> [mode]`: how far one output is from the one OpenCV wrote.
-//! `cvg-bench selfcheck <data> <kernel> <WxH> <damage> [damage]`: how far a damaged output is from the undamaged one. With
-//! the second damage, from an OpenCV whose output with one thread is damaged like that and with all threads is not.
+//! `cvg-bench compare <data> <kernel> <WxH> <file> [mode] [file]`: how far one output is from the one OpenCV wrote. The
+//! second file is what OpenCV wrote with all threads, if the first one is not, see [`compare::reference`].
+//! `cvg-bench selfcheck <data> <kernel> <WxH> <damage> [damage]`: how far a damaged output is from the right one.
+//! With the second damage, from an OpenCV whose output with one thread is damaged like that and with all threads is not.
 //! `cvg-bench dump <data> <kernel> <WxH> <file>`: writes one output in the form of `gate_cpp ... dump`.
 //! Modes: `one` (rayon pool of 1, process CPU time), `all` (inside a pool of all threads, wall clock, as the guide
 //! harness does), `direct` (called from the main thread, outside any pool, wall clock).
@@ -27,7 +28,8 @@ fn main() {
         "cell" => cell(Path::new(&a[2]), &a[3], &a[4], &a[5]),
         "compare" => {
             let mode = a.get(6).map_or("direct", String::as_str);
-            compare(Path::new(&a[2]), &a[3], &a[4], Path::new(&a[5]), mode);
+            let files = (Path::new(&a[5]), Path::new(a.get(7).unwrap_or(&a[5])));
+            compare(Path::new(&a[2]), &a[3], &a[4], files, mode);
         }
         "selfcheck" => {
             let alone = a.get(6).map(String::as_str);
@@ -83,11 +85,18 @@ fn within<T: Send>(threads: Option<usize>, call: impl FnOnce() -> T + Send) -> T
     }
 }
 
-fn compare(data: &Path, kernel: &str, size: &str, theirs: &Path, mode: &str) {
+fn compare(data: &Path, kernel: &str, size: &str, theirs: (&Path, &Path), mode: &str) {
     let mut op = build(data, kernel, size);
     let ours = within(conditions(mode).0, move || op(true)).expect("an output");
-    let theirs = std::fs::read(theirs).expect("the output of OpenCV");
-    println!("{}", compare::report(&ours.data, &theirs));
+    let read = |file: &Path| std::fs::read(file).expect("the output of OpenCV");
+    print_report(&ours.data, &read(theirs.0), &read(theirs.1));
+}
+
+/// The differences from OpenCV's output with one thread or, where [`compare::reference`] says so, with `all`.
+fn print_report(ours: &compare::Data, alone: &[u8], all: &[u8]) {
+    let (theirs, split) = compare::reference(ours, alone, all);
+    let report = compare::report(ours, theirs);
+    println!("{{\"split\": {split}, {}", &report[1..]);
 }
 
 /// The output that is known to be right, made wrong.
@@ -101,10 +110,10 @@ fn damaged(data: &Path, kernel: &str, size: &str, damage: &str) -> cases::Output
 
 fn selfcheck(data: &Path, kernel: &str, size: &str, damage: &str, alone: Option<&str>) {
     let ours = damaged(data, kernel, size, damage).data;
-    let opponent = damaged(data, kernel, size, alone.unwrap_or("none"))
-        .data
-        .opponent();
-    println!("{}", compare::report(&ours, &opponent));
+    let opponent = |damage| damaged(data, kernel, size, damage).data.opponent();
+    let all = opponent("none");
+    let alone = alone.map_or_else(|| all.clone(), opponent);
+    print_report(&ours, &alone, &all);
 }
 
 fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {

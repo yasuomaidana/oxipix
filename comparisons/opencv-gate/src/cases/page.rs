@@ -188,7 +188,7 @@ fn enlarged(i: &Inputs, kernel: &str) -> Option<Op> {
     Some(img(move || resize(&s, w, h, compat)))
 }
 
-/// Perceptual hashes, compared bit by bit.
+/// Perceptual hashes, compared bit by bit: 0 or 255, because a wrong bit is not a small difference.
 #[cfg(feature = "page")]
 fn hashes(i: &Inputs, kernel: &str) -> Option<Op> {
     use oxipix_imgproc::hash::{dhash, phash};
@@ -202,7 +202,7 @@ fn hashes(i: &Inputs, kernel: &str) -> Option<Op> {
         move || call(&s),
         |&bits| Output {
             digest: (64.0, 1.0, 0.0),
-            data: Data::Bytes((0..64).map(|k| (bits >> k & 1) as u8).collect()),
+            data: Data::Bytes((0..64).map(|k| (bits >> k & 1) as u8 * 255).collect()),
         },
     ))
 }

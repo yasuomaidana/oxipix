@@ -100,9 +100,22 @@ def mode_checks():
     """An output that is wrong in one threading mode only."""
     real = accuracy.output
     for wrong in cells.MODES:
-        accuracy.output = lambda cmd: json.dumps({"max": 200 if cmd[-1] == wrong else 1, "p999": 1})
+        accuracy.output = lambda cmd: json.dumps({"max": 200 if wrong in cmd[5:] else 1, "p999": 1})
         yield f"wrong output in mode {wrong} only", not accuracy.compare(["head-pool"], "page_gray", cells.A4)[0]["ok"]
     accuracy.output = real
+
+
+def mark_checks():
+    """A cell for which OpenCV has two answers carries the mark in both tables and in the totals."""
+    split = accuracy.judge("page_gray", {"max": 1, "p999": 1, "split": 1})
+    by = {mode: accuracy.judge("page_gray", {"max": 2, "p999": 1, "split": 0}) for mode in cells.MODES}
+    row = dict(accuracy.across(dict(by, one=split)), kernel="page_gray")
+    key = ("macos-arm64", "pool", "page_gray", cells.A4)
+    states = tally.judge({}, {key: row}, [key[:2]], "page_gray")
+    marked = report.splits({key: row})
+    yield "mark in the output table", accuracy.SPLIT in report.difference(row)
+    yield "mark in the ratio table", "‡" in report.output_mark(states, key, marked)
+    yield "mark in the totals", f"{accuracy.SPLIT} (‡): 1 of" in tally.render(states, [], marked)
 
 
 def cell_checks():
@@ -123,8 +136,8 @@ def passes(kernel, found):
     return tally.output_state(dict(kernel=kernel, modes=cells.MODES, **accuracy.judge(kernel, found)))[0] == tally.PASS
 
 
-# (damage of our output, damage of OpenCV's output with one thread, whether ours passes). OpenCV's output with all threads
-# is undamaged. These run on a picture that must be identical.
+# (damage of our output, damage of OpenCV's output with one thread, whether ours passes). OpenCV's output with all
+# threads is undamaged. These run on a picture that must be identical.
 SPLIT = [("none", "more", True), ("next", "more", False), ("more", "more", False), ("none", "two", False)]
 
 
@@ -132,8 +145,8 @@ def split_checks(build):
     """OpenCV gives one answer with one thread and another one with all."""
     kernel = "page_resize_2_1"
     for damage, alone, right in SPLIT:
-        found = accuracy.attempt([accuracy.ROOT / f"bin/ox_{build}", "selfcheck", accuracy.DATA, kernel, cells.A4, damage,
-                                  alone])
+        binary = accuracy.ROOT / f"bin/ox_{build}"
+        found = accuracy.attempt([binary, "selfcheck", accuracy.DATA, kernel, cells.A4, damage, alone])
         name = f"{kernel} {damage}, OpenCV with one thread {alone}"
         if "unavailable at this ref" in found.get("failed", ""):
             print("n/a ", name)
@@ -162,7 +175,7 @@ def main():
     ap.add_argument("--build", default="head-pool")
     ap.add_argument("--no-outputs", action="store_true")
     a = ap.parse_args()
-    checks = [*number_checks(), *total_checks(), *mode_checks(), *cell_checks()]
+    checks = [*number_checks(), *total_checks(), *mode_checks(), *mark_checks(), *cell_checks()]
     if not a.no_outputs:
         checks += split_checks(a.build)
         checks += output_checks(a.build, a.only)

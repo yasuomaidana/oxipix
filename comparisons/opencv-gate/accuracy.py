@@ -82,6 +82,10 @@ def output(cmd):
     return out.stdout
 
 
+# Beside a picture for which OpenCV itself has two answers at most one level apart: `compare::reference` finds it.
+SPLIT = "OpenCV differs between its thread modes, compared with all threads"
+
+
 def judge(kernel, found):
     """`found` with the published value, the rule and whether it passes."""
     rule = RULE_OF[kernel]
@@ -95,6 +99,8 @@ def judge(kernel, found):
         note += "; OpenCV itself misses the limit"
     if found.get("mute"):
         note += "; proves nothing: this ref also refuses pages of text that overlap"
+    if found.get("split"):
+        note = "; ".join(filter(None, [note, SPLIT]))
     return dict(row, field=field, value=found[field], limit=rule.most[field], note=note,
                 ok=not over)
 
@@ -120,7 +126,9 @@ def shown(row):
 
 def across(by):
     """The worst of the rows of the threading modes, with a note where they differ."""
-    row = dict(min(by.values(), key=severity), modes=list(by))
+    row = dict(min(by.values(), key=severity), modes=list(by), split=max(r.get("split", 0) for r in by.values()))
+    if row["split"] and SPLIT not in row.get("note", ""):
+        row["note"] = "; ".join(filter(None, [row.get("note"), SPLIT]))
     if len(set(map(shown, by.values()))) > 1:
         each = "by mode: " + ", ".join(f"{mode} {shown(r)}" for mode, r in by.items())
         row["note"] = "; ".join(filter(None, [row.get("note"), each]))
@@ -140,8 +148,8 @@ def compare(builds, kernel, size):
 
         def found(build, mode):
             threads = cells.opencv_mode(mode)
-            command = [ROOT / f"bin/ox_{build}", "compare", DATA, kernel, size, raws[threads], mode]
-            return failed.get(threads) or attempt(command)
+            command = [ROOT / f"bin/ox_{build}", "compare", DATA, kernel, size, raws[threads], mode, raws["all"]]
+            return failed.get(threads) or failed.get("all") or attempt(command)
 
         return [dict(kernel=kernel, size=size, build=b, **across({m: judge(kernel, found(b, m)) for m in cells.MODES}))
                 for b in builds]

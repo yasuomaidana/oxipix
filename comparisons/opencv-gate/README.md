@@ -45,9 +45,11 @@ or a few numbers. The rules:
 - `page_skew`, `page_undistort`, `page_unwarp`: OpenCV fades the outermost pixel of the source into the border and
   oxipix cuts it off. A pixel is left out only if it shows that edge of the source (`src/edge.rs`) and the two sides
   differ in opacity; at most 0.5 % of the pixels may be, and the table shows how many.
-- `page_resize_2_1` misses in the mode `one` on macOS arm64: OpenCV's own result with one thread differs from its result
-  with all threads by one level in 17 % of the samples. oxipix gives the latter with any number of threads, as `resize`
-  documents.
+- Where the picture OpenCV makes with one thread differs from the one it makes with all threads, by at most one level,
+  OpenCV has no single answer. Then the mode `one` too is compared with the picture of all threads, which oxipix
+  documents as its reference. The harness finds these cells by comparing OpenCV with itself, marks them in both tables
+  (‡) and counts them beside the totals. A larger difference between OpenCV's modes changes nothing: `one` is compared
+  with one thread.
 - `page_hough`: the 100 strongest lines are the same, because a deskew reads no others. The table also shows the share
   of all lines that differ.
 - `page_components*`: every pixel belongs to the same component once the numbers are matched, and every component has
@@ -76,6 +78,8 @@ Within the rules:
   contour. For components and contours the table shows the numbers, starts and directions that differ.
 - The match score of `page_overlap`: oxipix returns a mean difference and OpenCV a correlation, which have no common
   scale. For the same reason nothing checks that a bad match gets a bad score.
+- For the cells marked ‡: that oxipix with one thread differs by a level from OpenCV with one thread. Only the mark
+  tells.
 
 What no cell shows:
 

@@ -99,6 +99,21 @@ pub fn report(ours: &Data, theirs: &[u8]) -> String {
     }
 }
 
+/// Which output of OpenCV to compare with: `alone`, made with one thread, or `all`, made with all of them. Where two
+/// pictures differ, but by at most one level, OpenCV has no single answer, and `all` is the one oxipix documents as its
+/// reference. The second value is that largest difference, 0 where `alone` counts.
+pub fn reference<'a>(ours: &Data, alone: &'a [u8], all: &'a [u8]) -> (&'a [u8], u8) {
+    let picture = matches!(ours, Data::Bytes(_) | Data::Rgba(_) | Data::Warp(..));
+    if !picture || alone.len() != all.len() {
+        return (alone, 0);
+    }
+    let apart = alone.iter().zip(all).map(|(a, b)| a.abs_diff(*b)).max();
+    match apart {
+        Some(1) => (all, 1),
+        _ => (alone, 0),
+    }
+}
+
 fn widen(raw: &[u8]) -> Vec<f64> {
     raw.iter().map(|&b| f64::from(b)).collect()
 }
