@@ -61,7 +61,7 @@ def second(again):
     """The text of a re-run."""
     if again is None:
         return " (no second run)"
-    return f" ({again['r']:.2f})" if again.get("r") is not None else " (second run failed)"
+    return f" ({tally.shown(again['r'])})" if again.get("r") is not None else " (second run failed)"
 
 
 def cell(sides):
@@ -73,8 +73,11 @@ def cell(sides):
     if "error" in first:
         text = error(first["error"])
         return text, "❗" in text, False
+    if tally.ratio(first) is None:
+        # OpenCV's time is 0: there is no ratio to print.
+        return "no ratio", False, False
     above, slower = tally.slow(runs), repeats(against_base(sides))
-    text = f"**{first['r']:.2f}** ❗" if above else f"{first['r']:.2f}"
+    text = f"**{tally.shown(first['r'])}** ❗" if above else tally.shown(first["r"])
     if above or again:
         text += second(again)
     delta = against_base(sides)[0]

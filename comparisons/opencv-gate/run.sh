@@ -40,19 +40,23 @@ build() {
   local dir="$WORK/$1/comparisons/opencv-gate" target="$H/target-$2" pool="fft" all good="" f
   all=$(sed -n 's/^\([a-z0-9]*\) = \[\]$/\1/p' "$dir/Cargo.toml")
   if [ "$2" = pool ]; then pool="fft apple-pool"; fi
-  # A ref from before the `apple-pool` or the `fft` feature has nothing to turn on.
+  # A crate of a ref from before its `apple-pool` or `fft` feature has nothing to turn on.
   for f in apple-pool fft; do
-    if ! grep -q "^$f = " "$WORK/$1/crates/oxipix-imgproc/Cargo.toml"; then
-      sed -i.bak "s|^$f = .*|$f = []|" "$dir/Cargo.toml"
-    fi
+    for crate in oxipix-imgproc oxipix-mosaic; do
+      if ! grep -q "^$f = " "$WORK/$1/crates/$crate/Cargo.toml"; then
+        sed -i.bak "/^$f = /s|\"$crate/$f\",\{0,1\} *||" "$dir/Cargo.toml"
+      fi
+    done
   done
   local args=(--release --manifest-path "$dir/Cargo.toml" --target-dir "$target" --no-default-features)
   if ! cargo build -q "${args[@]}" --features "$pool $(echo $all)" 2>"$WORK/build.log"; then
     for f in $all; do
-      if cargo check -q "${args[@]}" --features "$pool $f" 2>/dev/null; then
+      if cargo check -q "${args[@]}" --features "$pool $f" 2>"$WORK/check.log"; then
         good="$good $f"
       else
-        echo "$1-$2: no '$f' kernels at this ref" | tee -a results/env.txt
+        # The first error tells a ref without the API from a harness that no longer compiles.
+        echo "$1-$2: no '$f' kernels at this ref ($(grep -m1 '^error' "$WORK/check.log" | cut -c1-160))" |
+          tee -a results/env.txt
       fi
     done
     [ -n "$good" ] || { cat "$WORK/build.log"; echo "nothing builds against $1"; exit 1; }

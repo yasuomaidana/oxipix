@@ -26,6 +26,12 @@ def ratio(run):
     return run.get("r") if run else None
 
 
+def shown(r, digits=2):
+    """`r` with as few decimals as keep it on its side of the bar: 1.0504 is not printed as 1.05."""
+    text = f"{r:.{digits}f}"
+    return text if (float(text) > BAR) == (r > BAR) or digits >= 9 else shown(r, digits + 1)
+
+
 def slow(runs):
     """Whether the first run is above the bar and no second run takes it back. A failed or missing one does not."""
     first, again = map(ratio, runs)
@@ -41,10 +47,11 @@ def time_state(runs):
         return failure(first["error"])
     if ratio(first) is None:
         return UNMEASURED, "no ratio"
-    if slow(runs):
-        return MISS, "slower than the bar"
+    # Before the time: a ratio of different work is not a speed verdict, whichever side it favours.
     if not first["parity"]:
         return UNMEASURED, "the two sides did different work"
+    if slow(runs):
+        return MISS, "slower than the bar"
     return PASS, ""
 
 

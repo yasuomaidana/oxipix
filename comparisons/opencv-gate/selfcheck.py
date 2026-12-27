@@ -8,6 +8,7 @@ checks that need no binaries.
 """
 import argparse
 import json
+import re
 import sys
 
 import accuracy
@@ -65,8 +66,11 @@ RUNS = [
     (SLOW, CRASH, tally.MISS), (SLOW, OPENCV, tally.MISS), (CRASH, None, tally.ERROR), (OPENCV, None, tally.UNMEASURED),
     ({"error": "unavailable at this ref: canny"}, None, tally.UNMEASURED),
     ({"error": "panicked: memory unavailable"}, None, tally.ERROR), (None, None, tally.UNMEASURED),
-    (dict(FAST, parity=False), None, tally.UNMEASURED),
+    (dict(FAST, parity=False), None, tally.UNMEASURED), (dict(SLOW, parity=False), SLOW, tally.UNMEASURED),
+    ({"r": None, "parity": True}, None, tally.UNMEASURED),
 ]
+# (ratio, how the table prints it): never on the other side of the bar.
+PRINTED = [(1.0504, "1.0504"), (1.0496, "1.05"), (1.3, "1.30"), (1.05, "1.05"), (1.051, "1.051")]
 
 
 def digest(numbers):
@@ -94,6 +98,25 @@ def total_checks():
         states = tally.judge(found, {key: row}, [key[:2]], "page_gray")
         yield f"fast with output {state}", states["both"][(*key, "one")][0] == state
         yield f"no time with output {state}", states["time"][(*key, "all")][0] == tally.UNMEASURED
+
+
+def print_checks():
+    for r, text in PRINTED:
+        yield f"{r} is printed as {text}", tally.shown(r) == text
+    none = {"head": [{"r": None, "ox_ms": 0.0, "ocv_ms": 0.0, "parity": True}, None]}
+    yield "a cell without a ratio does not stop the table", report.cell(none) == ("no ratio", False, False)
+
+
+def feature_checks():
+    """A feature of the harness turns on the feature of that name in every oxipix crate that has one. Without it the
+    cells of that crate do not compile and read as "the ref lacks the API"."""
+    manifest = (accuracy.ROOT / "Cargo.toml").read_text()
+    for crate in sorted(set(re.findall(r"^(oxipix-[a-z]+) = ", manifest, re.M))):
+        theirs = (accuracy.ROOT / "../../crates" / crate / "Cargo.toml").read_text()
+        for feature in ("apple-pool", "fft"):
+            if re.search(rf"^{feature} = ", theirs, re.M):
+                line = re.search(rf"^{feature} = (.*)$", manifest, re.M).group(1)
+                yield f"feature {feature} reaches {crate}", f'"{crate}/{feature}"' in line
 
 
 def mode_checks():
@@ -175,7 +198,8 @@ def main():
     ap.add_argument("--build", default="head-pool")
     ap.add_argument("--no-outputs", action="store_true")
     a = ap.parse_args()
-    checks = [*number_checks(), *total_checks(), *mode_checks(), *mark_checks(), *cell_checks()]
+    checks = [*number_checks(), *total_checks(), *print_checks(), *feature_checks(), *mode_checks(), *mark_checks(),
+              *cell_checks()]
     if not a.no_outputs:
         checks += split_checks(a.build)
         checks += output_checks(a.build, a.only)
