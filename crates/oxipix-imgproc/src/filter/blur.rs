@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(box_blur(&flat, 128), flat);
         let empty = GrayImage::new(0, 3);
         assert_eq!(box_blur(&empty, 2), empty);
+        assert_eq!(gaussian_blur_radius(&empty, 3.0, 9), empty);
     }
 
     #[rstest]
