@@ -154,19 +154,19 @@ fn blend(
 ///
 /// ORB keypoints matched between consecutive frames propose homographies from each frame to the previous one. A
 /// proposal is moved to where small blocks of both frames correlate best. It is taken only when a comparison in small
-/// squares finds the frames alike all over the part that they would share: print that only one of them shows there, or
-/// that differs over more than a few squares, is a reason to refuse. The comparison is made on frames halved for as
-/// long as 1200x1600 pixels are left, so 12 megapixels are compared at 3. The warped frames are blended with weights
-/// that fall towards their edges (see [`super::stitch_frames_feathered`] for pure translations). The first frame
-/// keeps its pixels and the others are warped into its plane; every pixel that a frame covers appears, uncovered
-/// canvas is white and the result is opaque. One frame is returned as it is.
+/// squares finds the frames alike all over the part that they would share: print that only one of them shows there,
+/// or that differs over more than a few squares, is a reason to refuse. Frames of less than 7.7 megapixels are
+/// compared as they are and larger ones reduced, but to no less than 3 megapixels. The warped frames are blended with
+/// weights that fall towards their edges (see [`super::stitch_frames_feathered`] for pure translations). The first
+/// frame keeps its pixels and the others are warped into its plane; every pixel that a frame covers appears,
+/// uncovered canvas is white and the result is opaque. One frame is returned as it is.
 ///
 /// It is meant for photos of flat things, pages of text included, which may be turned against each other. **Let
 /// neighbours share at least a quarter of their height or width.** Below a fifth many pairs are refused, and so are
-/// very noisy photos, and photos of which one has glare, a finger or a fold where the other shows print. Photos of
-/// less than about 8 megapixels are also often refused when they are saved as JPEG with some noise, partly
-/// overexposed, whitened like a scan, or show the page on a dark table. Screenshots that share a fixed header are
-/// refused, because it is in both at another place.
+/// very noisy photos, and photos of which one has glare, a finger or a fold where the other shows print. Noise may
+/// differ from place to place: photos that are partly overexposed, whitened like a scan or shrunk by a messenger
+/// register from about 2 megapixels on. Strong noise that JPEG has compressed much is taken for faint print, and such
+/// photos are often refused. Screenshots that share a fixed header are refused, because it is in both at another place.
 ///
 /// # What it cannot tell
 ///
@@ -178,10 +178,9 @@ fn blend(
 ///
 /// A small difference in what is otherwise alike can go unnoticed. **A single changed digit is often missed when a
 /// whole page is in the photo, whatever the size of the photo, so two documents that differ in one digit can be
-/// joined.** Rarely a whole changed amount is missed, and print so faint that it hardly stands out from the noise. The
-/// more pixels a character has after the halving above, the likelier it is seen: photos of 8 or 9 megapixels are
-/// compared at about 2. A panorama is no proof that all print in the shared part is equal; compare the number and the
-/// total of an invoice yourself.
+/// joined.** Rarely a whole changed amount is missed, and print so faint that it hardly stands out from the noise.
+/// The more pixels a character has after the reduction above, the likelier it is seen. A panorama is no proof that
+/// all print in the shared part is equal; compare the number and the total of an invoice yourself.
 ///
 /// # Errors
 ///
