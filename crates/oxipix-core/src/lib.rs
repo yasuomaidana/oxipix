@@ -10,6 +10,9 @@
 struct ReadmeDoctests;
 
 pub mod luma;
+/// RGBA pixels as byte planes. Internal to the `oxipix` crates: no stability promise.
+#[doc(hidden)]
+pub mod pixels;
 /// Row-level helpers shared by the kernels. Internal to the `oxipix` crates: no stability promise.
 #[doc(hidden)]
 pub mod rows;
