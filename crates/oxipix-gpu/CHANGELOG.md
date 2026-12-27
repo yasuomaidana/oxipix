@@ -45,6 +45,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   OXI-160): the exact Euclidean distance transform of a resident grey mask, equal to the CPU bit for bit, for sides
   up to 46340 pixels. No jump flooding, which is approximate. The result holds one `f32` in the four bytes of a pixel.
 
+### Changed
+
+- `imgproc` no longer brings the FFT packages of `oxipix-imgproc`; `match_template` here never used them. If you call
+  the CPU `oxipix_imgproc::template::match_template` too, turn on the feature `fft` of `oxipix-imgproc` (OXI-216).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added
