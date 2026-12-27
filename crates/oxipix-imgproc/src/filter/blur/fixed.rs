@@ -130,9 +130,42 @@ impl<const N: usize, F: Fn(&[u8], &mut [u8])> Window<'_, N, F> {
     }
 }
 
-/// `out[i] = (sum of weights[t] * rows[t][i] + 128) >> 8`, adding the two taps that share a weight first.
+/// Output bytes that [`combine`] computes together: two AVX2 vectors of 16-bit sums.
+const BLOCK: usize = 32;
+
+/// [`weigh`] for a row, in blocks of a length the compiler knows. The bytes after the last whole block are one more block,
+/// which ends with the row, so no byte of a row of at least [`BLOCK`] bytes is computed on its own.
 #[inline(always)]
 fn combine<const N: usize>(rows: [&[u8]; N], weights: &[u16; N], out: &mut [u8]) {
+    let n = out.len();
+    let rows = rows.map(|row| &row[..n]);
+    let blocks = rows.map(|row| row.as_chunks::<BLOCK>().0);
+    for (b, block) in out.as_chunks_mut().0.iter_mut().enumerate() {
+        *block = weigh_block(blocks.map(|row| &row[b]), weights);
+    }
+    if n % BLOCK == 0 {
+        return;
+    }
+    match out.last_chunk_mut() {
+        Some(block) => {
+            let last = rows.map(|row| row.last_chunk().expect("as long as `out`"));
+            *block = weigh_block(last, weights);
+        }
+        None => weigh(rows, weights, out),
+    }
+}
+
+/// [`weigh`] for one block. It is built aside: the compiler then knows that writing it does not change `rows`.
+#[inline(always)]
+fn weigh_block<const N: usize>(rows: [&[u8; BLOCK]; N], weights: &[u16; N]) -> [u8; BLOCK] {
+    let mut out = [0; BLOCK];
+    weigh(rows.map(<[u8; BLOCK]>::as_slice), weights, &mut out);
+    out
+}
+
+/// `out[i] = (sum of weights[t] * rows[t][i] + 128) >> 8`, adding the two taps that share a weight first.
+#[inline(always)]
+fn weigh<const N: usize>(rows: [&[u8]; N], weights: &[u16; N], out: &mut [u8]) {
     let n = out.len();
     let rows = rows.map(|row| &row[..n]);
     for (i, o) in out.iter_mut().enumerate() {
