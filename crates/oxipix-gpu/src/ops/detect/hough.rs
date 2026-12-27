@@ -190,9 +190,9 @@ fn word(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     words.iter().map(|w| u32::from_le_bytes(*w))
 }
 
-/// Orders the peaks as the CPU does (most votes, then smallest rho, then smallest angle) and names their lines.
+/// Orders the peaks as the CPU does (most votes, then smallest angle, then smallest rho) and names their lines.
 fn lines(mut peaks: Vec<(u32, u32)>, rho_count: u32) -> Vec<(f32, f32)> {
-    peaks.sort_unstable_by_key(|&(votes, at)| (Reverse(votes), at));
+    peaks.sort_unstable_by_key(|&(votes, at)| (Reverse(votes), at % ANGLES, at));
     let half = (rho_count - 1) / 2;
     peaks
         .into_iter()
