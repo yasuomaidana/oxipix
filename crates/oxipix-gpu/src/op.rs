@@ -40,6 +40,11 @@ pub(crate) mod sealed {
         /// Runs a measuring pass before the writing one.
         #[cfg(feature = "imgproc")]
         LaplacianNormalized,
+        /// Records its own passes: a normalized picture is measured first.
+        #[cfg(feature = "imgproc")]
+        Sobel {
+            normalized: bool,
+        },
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ConvertScale,
         #[cfg_attr(

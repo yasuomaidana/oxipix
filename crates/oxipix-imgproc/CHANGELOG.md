@@ -17,6 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
+- `threshold::adaptive_threshold`: the row loops run on AVX2 where an x86_64 CPU has it. Every output byte is unchanged
+  (OXI-191).
 - `geometry::resize`: a resize too small to be split no longer starts rayon's global pool, so a program can still set
   it up afterwards (OXI-192).
 - `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
