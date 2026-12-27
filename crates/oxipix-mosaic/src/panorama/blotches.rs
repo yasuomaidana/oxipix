@@ -17,6 +17,7 @@ const FEW: usize = 8;
 /// smoothed noise is strong on dim paper and next to nothing on a black table.
 pub(super) struct Blotches {
     across: usize,
+    /// The strongest in and next to each part, which may itself be full of print.
     parts: Vec<f32>,
 }
 
@@ -25,22 +26,29 @@ impl Blotches {
         let parts = |side: u32| (side as usize / PART).max(1);
         let (across, down) = (parts(picture.width()), parts(picture.height()));
         let part = |i: usize| blotches(picture, i % across * PART, i / across * PART);
+        let own: Vec<f32> = (0..across * down).map(part).collect();
+        let near = |i: usize| {
+            let (row, column) = (i / across, i % across);
+            let rows = own.chunks_exact(across).skip(row.saturating_sub(1));
+            rows.take(2 + row.min(1))
+                .flat_map(|row| {
+                    row.iter()
+                        .skip(column.saturating_sub(1))
+                        .take(2 + column.min(1))
+                })
+                .fold(0.0, |most: f32, v| most.max(*v))
+        };
         Self {
             across,
-            parts: (0..across * down).map(part).collect(),
+            parts: (0..own.len()).map(near).collect(),
         }
     }
 
-    /// What the faintest print near `(x, y)` has in common. The part itself may be full of print, so the strongest
-    /// blotches around it count.
+    /// What the faintest print near `(x, y)` has in common.
     pub(super) fn faintest_print(&self, (x, y): (f64, f64)) -> f32 {
-        let part = |v: f64| v.max(0.0) as usize / PART;
-        let close = |i: &usize| {
-            let (row, column) = (i / self.across, i % self.across);
-            row.abs_diff(part(y)) <= 1 && column.abs_diff(part(x)) <= 1
-        };
-        let around = (0..self.parts.len()).filter(close);
-        ABOVE_BLOTCHES * around.map(|i| self.parts[i]).fold(0.0, f32::max)
+        let part = |v: f64, parts: usize| (v.max(0.0) as usize / PART).min(parts - 1);
+        let row = part(y, self.parts.len() / self.across);
+        ABOVE_BLOTCHES * self.parts[row * self.across + part(x, self.across)]
     }
 }
 
