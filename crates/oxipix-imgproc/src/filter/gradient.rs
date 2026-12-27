@@ -1,9 +1,10 @@
 //! Sobel and Laplacian derivatives of 8-bit images into 16-bit signed responses.
 //!
-//! Sobel is separable, so each of its passes is an element-wise `i16` add of shifted row slices; the Laplacian
-//! sums three rows in one pass. With `parallel`, the Laplacian and [`normalize_abs`] run on row bands of the
-//! rayon pool. Pixels outside the picture repeat the nearest edge pixel.
+//! [`sobel_x`] and the Laplacian sum three rows in one pass; [`sobel_y`] is separable, two passes of
+//! element-wise `i16` adds of shifted row slices. With `parallel`, [`sobel_x`], the Laplacian and
+//! [`normalize_abs`] run on row bands of the rayon pool. Pixels outside the picture repeat the nearest edge pixel.
 
+use super::simd::gradient;
 use crate::rows::{clamp_row, for_each_band, for_each_band_from, map_row_bands, pad_row};
 use image::{GrayImage, ImageBuffer, Luma};
 
@@ -52,9 +53,8 @@ pub fn sobel_x(image: &GrayImage) -> Response {
     if image.as_raw().is_empty() {
         return response(image, Vec::new());
     }
-    let size = (image.width() as usize, image.height() as usize);
-    let across = horizontal(image, |l, _, r| r - l);
-    response(image, vertical(&across, size, |a, b, c| a + 2 * b + c))
+    let width = image.width() as usize;
+    response(image, gradient::sobel_x(image.as_raw(), width))
 }
 
 /// Sobel derivative along y: `[1 0 -1]^T * [1 2 1]`, positive towards larger y.
@@ -114,10 +114,7 @@ pub fn laplacian(image: &GrayImage) -> Response {
 /// `|response|` saturated to 255 (`cv::convertScaleAbs`).
 #[must_use]
 pub fn scale_abs(response: &Response) -> GrayImage {
-    let data = response
-        .iter()
-        .map(|v| v.unsigned_abs().min(255) as u8)
-        .collect();
+    let data = gradient::magnitudes(response);
     GrayImage::from_raw(response.width(), response.height(), data).expect("one byte per value")
 }
 
@@ -209,6 +206,24 @@ mod tests {
         assert_eq!(normalize_abs(&gx).get_pixel(0, 0).0[0], 0);
         let flat = GrayImage::from_pixel(4, 4, Luma([50]));
         assert!(normalize_abs(&laplacian(&flat)).iter().all(|v| *v == 0));
+    }
+
+    #[rstest]
+    fn banded_sobel_x_and_its_scaling_equal_the_direct_kernel(
+        #[values(1, 2, 3, 4, 17, 18, 33, 34, 35, 66)] w: u32,
+        #[values(1, 2, 3, 40)] h: u32,
+    ) {
+        let image = noise(w, h, 13);
+        let want = direct(&image, [-1, 0, 1, -2, 0, 2, -1, 0, 1]);
+        let bytes: Vec<u8> = want
+            .iter()
+            .map(|v| v.unsigned_abs().min(255) as u8)
+            .collect();
+        for min in [0, usize::MAX] {
+            let got = with_min_elements(min, || sobel_x(&image));
+            assert_eq!(got.as_raw(), &want);
+            assert_eq!(scale_abs(&got).into_raw(), bytes);
+        }
     }
 
     #[rstest]
