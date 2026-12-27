@@ -1,5 +1,5 @@
 // OpenCV side. `gate_cpp <data> <kernel> <WxH> <one|all|spaced>` prints one round of one cell as JSON.
-// `gate_cpp <data> <kernel> <WxH> dump <file>` writes the raw output to the file instead.
+// `gate_cpp <data> <kernel> <WxH> dump <file> [one|all]` writes the raw output to the file instead.
 // The sampling rule is the one of `src/sample.rs`.
 #include <algorithm>
 #include <chrono>
@@ -81,15 +81,16 @@ static int dump(const cv::Mat& out, const char* path) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 5 || (argc == 6) != (std::string(argv[4]) == "dump")) {
-        std::cerr << "usage: gate_cpp <data> <kernel> <WxH> <one|all|spaced|dump <file>>\n";
+    if (argc < 5 || (argc > 5) != (std::string(argv[4]) == "dump")) {
+        std::cerr << "usage: gate_cpp <data> <kernel> <WxH> <one|all|spaced|dump <file> [one|all]>\n";
         return 2;
     }
     g_data = argv[1];
     g_size = argv[3];
     std::sscanf(argv[3], "%dx%d", &W, &H);
     const std::string mode = argv[4];
-    if (mode == "one") cv::setNumThreads(1);
+    // The last word of both forms.
+    if (std::string(argv[argc - 1]) == "one") cv::setNumThreads(1);
     Op op = build(argv[2]);
     Digest d{};
     op(&d);

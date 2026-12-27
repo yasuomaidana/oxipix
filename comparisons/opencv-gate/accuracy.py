@@ -1,8 +1,9 @@
 """Compares the whole outputs of oxipix and OpenCV for the `page_*` cells. No timing, so it can run on a busy machine.
 
 `accuracy.py --builds head-pool,head-nopool --only 'page_*'` writes `<out>/accuracy.jsonl` and prints one line per
-cell and build. A miss, or a side that returns an error for an input, is a row with `"ok": false`, not a failure of
-the script. `selfcheck.py` checks that the limits notice a wrong output.
+cell and build: the worst of the threading modes `one`, `all` and `direct`. A miss, or a side that returns an error
+for an input, is a row with `"ok": false`, not a failure of the script. `selfcheck.py` checks that the limits notice a
+wrong output.
 """
 import argparse
 import json
@@ -92,6 +93,8 @@ def judge(kernel, found):
     note = rule.note.format(**found)
     if any(found.get(f"cv_{name}", 0) > most for name, most in rule.most.items()):
         note += "; OpenCV itself misses the limit"
+    if found.get("mute"):
+        note += "; proves nothing: this ref also refuses pages of text that overlap"
     return dict(row, field=field, value=found[field], limit=rule.most[field], note=note,
                 ok=not over)
 
@@ -104,17 +107,44 @@ def attempt(measure):
         return dict(failed=str(e))
 
 
+def severity(row):
+    """Sorts the worst row first: an error of oxipix, a miss, a failure of OpenCV, a pass; then the larger value."""
+    if "value" not in row:
+        return (2 if row.get("failed", "").startswith("OpenCV:") else 0), 0
+    return (3 if row["ok"] else 1), -row["value"]
+
+
+def shown(row):
+    return f"{row['field']} {row['value']:.3g}" if "value" in row else "error"
+
+
+def across(by):
+    """The worst of the rows of the threading modes, with a note where they differ."""
+    row = dict(min(by.values(), key=severity), modes=list(by))
+    if len(set(map(shown, by.values()))) > 1:
+        each = "by mode: " + ", ".join(f"{mode} {shown(r)}" for mode, r in by.items())
+        row["note"] = "; ".join(filter(None, [row.get("note"), each]))
+    return row
+
+
 def compare(builds, kernel, size):
-    """One row per build; OpenCV runs once."""
+    """One row per build, of the worst threading mode. OpenCV runs once with one thread and once with all."""
     with tempfile.TemporaryDirectory() as scratch:
-        raw = Path(scratch) / "opencv.raw"
-        try:
-            output([ROOT / "bin/gate_cpp", DATA, kernel, size, "dump", raw])
-        except Exception as e:
-            found = dict.fromkeys(builds, dict(failed=f"OpenCV: {e}"))
-        else:
-            found = {b: attempt([ROOT / f"bin/ox_{b}", "compare", DATA, kernel, size, raw]) for b in builds}
-    return [dict(kernel=kernel, size=size, build=b, **judge(kernel, found[b])) for b in builds]
+        raws, failed = {}, {}
+        for threads in ("one", "all"):
+            raws[threads] = Path(scratch) / f"{threads}.raw"
+            try:
+                output([ROOT / "bin/gate_cpp", DATA, kernel, size, "dump", raws[threads], threads])
+            except Exception as e:
+                failed[threads] = dict(failed=f"OpenCV: {e}")
+
+        def found(build, mode):
+            threads = cells.opencv_mode(mode)
+            command = [ROOT / f"bin/ox_{build}", "compare", DATA, kernel, size, raws[threads], mode]
+            return failed.get(threads) or attempt(command)
+
+        return [dict(kernel=kernel, size=size, build=b, **across({m: judge(kernel, found(b, m)) for m in cells.MODES}))
+                for b in builds]
 
 
 def main():
@@ -130,7 +160,7 @@ def main():
     with open(a.out / "accuracy.jsonl", "w") as out:
         for row in (row for pair in wanted for row in compare(a.builds.split(","), *pair)):
             out.write(json.dumps(row) + "\n")
-            print("ok  " if row["ok"] else "MISS", json.dumps(row), flush=True)
+            print("MISS" if not row["ok"] else "n/a " if row.get("mute") else "ok  ", json.dumps(row), flush=True)
 
 
 if __name__ == "__main__":

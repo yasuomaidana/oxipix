@@ -134,7 +134,7 @@ def arguments():
 def main():
     a = arguments()
     part, parts = map(int, a.shard.split("/"))
-    groups = [pair for pair in cells.pairs(a.only, a.skip) if pair[0] not in cells.UNTIMED][part::parts]
+    groups = cells.timed_pairs(a.only, a.skip)[part::parts]
     a.out.mkdir(parents=True, exist_ok=True)
     rows, started = [], time.time()
     with open(a.out / "raw.jsonl", "w") as raw:

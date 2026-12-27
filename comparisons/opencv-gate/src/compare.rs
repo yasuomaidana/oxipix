@@ -69,7 +69,8 @@ impl Data {
 /// Warps add `edge`, the share of pixels that differ in opacity on the edge of the source, and `inner`, the largest
 /// difference of all other pixels. Rows add `top`, the `off` of the first 100 rows of each side alone. A
 /// panorama reports both sides against the known picture instead, see [`placement::report`], and frames without
-/// overlap report `stitched` and `cv_stitched`, 1 for a side that did not refuse them. Components and contours have
+/// overlap report `stitched` and `cv_stitched`, 1 for a side that did not refuse them, and `mute`, 1 if oxipix also
+/// refuses frames that do overlap. Components and contours have
 /// their own fields, see [`crate::found`].
 pub fn report(ours: &Data, theirs: &[u8]) -> String {
     match ours {
@@ -87,11 +88,12 @@ pub fn report(ours: &Data, theirs: &[u8]) -> String {
         Data::Values(v) => samples(v.clone(), numbers(theirs, f64::from_le_bytes)),
         Data::Found(v) => v.report(theirs),
         Data::Panorama { ours, truth } => placement::report(ours, &Canvas::from_raw(theirs), truth),
-        Data::Stitched { apart, .. } => {
+        Data::Stitched { apart, overlapping } => {
             let theirs = numbers(theirs, f64::from_le_bytes)[0];
             format!(
-                "{{\"stitched\": {}, \"cv_stitched\": {theirs}}}",
-                u8::from(*apart)
+                "{{\"stitched\": {}, \"cv_stitched\": {theirs}, \"mute\": {}}}",
+                u8::from(*apart),
+                u8::from(!*overlapping)
             )
         }
     }

@@ -59,15 +59,13 @@ ERRORS = [
 
 FAST, SLOW = {"r": 0.9, "parity": True}, {"r": 1.3, "parity": True}
 CRASH, OPENCV = {"error": "panic"}, {"error": "OpenCV: exit 1"}
-# (kernel, first run, re-run, state of the cell)
+# (first run, re-run, state of the cell)
 RUNS = [
-    ("canny", FAST, None, tally.PASS), ("canny", SLOW, {"r": 1.0}, tally.PASS), ("canny", SLOW, SLOW, tally.MISS),
-    ("canny", SLOW, None, tally.MISS), ("canny", SLOW, CRASH, tally.MISS), ("canny", SLOW, OPENCV, tally.MISS),
-    ("canny", CRASH, None, tally.ERROR), ("canny", OPENCV, None, tally.UNMEASURED),
-    ("canny", {"error": "unavailable at this ref: canny"}, None, tally.UNMEASURED),
-    ("canny", {"error": "panicked: memory unavailable"}, None, tally.ERROR),
-    ("page_gray", FAST, None, tally.PASS), ("page_gray", dict(FAST, parity=False), None, tally.UNMEASURED),
-    ("canny", None, None, tally.UNMEASURED), ("canny", dict(FAST, parity=False), None, tally.UNMEASURED),
+    (FAST, None, tally.PASS), (SLOW, {"r": 1.0}, tally.PASS), (SLOW, SLOW, tally.MISS), (SLOW, None, tally.MISS),
+    (SLOW, CRASH, tally.MISS), (SLOW, OPENCV, tally.MISS), (CRASH, None, tally.ERROR), (OPENCV, None, tally.UNMEASURED),
+    ({"error": "unavailable at this ref: canny"}, None, tally.UNMEASURED),
+    ({"error": "panicked: memory unavailable"}, None, tally.ERROR), (None, None, tally.UNMEASURED),
+    (dict(FAST, parity=False), None, tally.UNMEASURED),
 ]
 
 
@@ -83,10 +81,11 @@ def number_checks():
 
 
 def total_checks():
-    for kernel, first, again, state in RUNS:
-        yield f"state {first} {again}: {state}", tally.time_state(kernel, [first, again])[0] == state
-    good = dict(kernel="page_gray", **accuracy.judge("page_gray", {"max": 1, "p999": 1}))
-    outputs = [(good, tally.PASS), (dict(good, ok=False), tally.MISS), (dict(good, rule="old"), tally.UNMEASURED),
+    for first, again, state in RUNS:
+        yield f"state {first} {again}: {state}", tally.time_state([first, again])[0] == state
+    good = dict(kernel="page_gray", modes=list(cells.MODES), **accuracy.judge("page_gray", {"max": 1, "p999": 1}))
+    outputs = [(good, tally.PASS), (dict(good, modes=["direct"]), tally.UNMEASURED),
+               (dict(good, ok=False), tally.MISS), (dict(good, rule="old"), tally.UNMEASURED),
                (dict(good, failed="OpenCV: exit 1"), tally.UNMEASURED), (dict(good, failed="panic"), tally.ERROR),
                (None, tally.UNMEASURED)]
     for row, state in outputs:
@@ -121,7 +120,7 @@ def measured(kernel, found):
 
 
 def passes(kernel, found):
-    return tally.output_state(dict(kernel=kernel, **accuracy.judge(kernel, found)))[0] == tally.PASS
+    return tally.output_state(dict(kernel=kernel, modes=cells.MODES, **accuracy.judge(kernel, found)))[0] == tally.PASS
 
 
 def output_checks(build, only):

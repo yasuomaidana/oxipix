@@ -8,6 +8,8 @@ STD = [S, T, V, HD, UHD]
 SMALL = [T, HD]
 WIDE = [SQ, T, V, HD, UHD]
 PAGES = [A4, A4_300, PHOTO]
+# An odd width for what works pixel by pixel, because all other widths are multiples of 8. Compared but not timed.
+ODD = "1241x1754"
 
 
 def _morph():
@@ -50,10 +52,18 @@ TABLE = [
     (PAGES, ["page_phash", "page_dhash", "page_overlap", "page_drift", "page_stitch_down", "page_stitch_across",
              "page_stitch_frames", "page_panorama", "page_panorama_scene", "page_panorama_apart",
              "page_vectorize"]),
+    ([ODD], ["page_gray", "page_otsu", "page_otsu_level", "page_planes", "page_box15", "page_clahe", "page_median3",
+             "page_open1", "page_close1", "page_unsharp", "page_laplacian", "page_components4", "page_components8",
+             "page_contours", "page_skew", "page_undistort", "page_unwarp", "page_crop", "page_dewarp",
+             "page_resize_1_2", "page_resize_2_1", "page_resize_3_2", "page_stitch_down", "page_stitch_across",
+             "page_stitch_frames"]),
 ]
 
-# Compared but not timed: a refusal and a stitched picture are not the same work.
-UNTIMED = ("page_panorama_apart",)
+
+def is_timed(kernel, size):
+    """A refusal and a stitched picture are not the same work."""
+    return kernel != "page_panorama_apart" and size != ODD
+
 
 # What a platform leaves out, and why.
 SKIPPED = {("macos-arm64", "contours_dense 3840x2160"): "OpenCV needs over 20 s per call"}
@@ -81,6 +91,10 @@ def pairs(only="", skip=()):
     chosen = _chosen(only)
     every = ((k, s) for sizes, ks in TABLE for k in ks if chosen(k) for s in sizes)
     return [(k, s) for k, s in every if f"{k} {s}" not in skip]
+
+
+def timed_pairs(only="", skip=()):
+    return [pair for pair in pairs(only, skip) if is_timed(*pair)]
 
 
 def sizes():
@@ -112,8 +126,8 @@ def modes_for(kernel, size):
 
 
 # Cells whose OpenCV side is the nearest pipeline of several calls, not one function that does the same.
-NEAREST = ("page_unsharp", "page_overlap", "page_drift", "page_stitch_*", "page_panorama*", "page_dewarp",
-           "page_vectorize", "page_phash", "page_dhash")
+NEAREST = ("page_unsharp", "page_crop", "page_planes", "page_overlap", "page_drift", "page_stitch_*", "page_panorama*",
+           "page_dewarp", "page_vectorize", "page_phash", "page_dhash")
 
 
 def is_nearest(kernel):

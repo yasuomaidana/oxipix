@@ -46,9 +46,10 @@ def against_base(sides):
 
 def error(message):
     """The text for a side without a result. Only an error of oxipix itself is a loss."""
-    if tally.failure(message)[0] == tally.ERROR:
+    state, reason = tally.failure(message)
+    if state == tally.ERROR:
         return "**error** ❗"
-    return "n/a" if "unavailable" in message else "OpenCV error"
+    return "n/a" if reason == tally.LACKS else "OpenCV error"
 
 
 def named(kernel):
@@ -152,9 +153,10 @@ def output_table(outputs):
 
 def difference(x):
     if "value" not in x:
-        return error(x.get("failed") or x["error"])
-    text = f"{x['value']:.3g}" if x["ok"] else f"**{x['field']} {x['value']:.3g}** ❗"
-    return text + (f" ({x['note']})" if x["note"] else "")
+        text = error(x.get("failed") or x["error"])
+    else:
+        text = f"{x['value']:.3g}" if x["ok"] else f"**{x['field']} {x['value']:.3g}** ❗"
+    return text + (f" ({x['note']})" if x.get("note") else "")
 
 
 def render(found, env, states):

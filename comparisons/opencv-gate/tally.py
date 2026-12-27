@@ -10,12 +10,13 @@ PASS, MISS, ERROR, UNMEASURED = "pass", "miss", "error", "not measured"
 STATES = [PASS, MISS, ERROR, UNMEASURED]
 # The names of one reason that are listed before "and n more".
 NAMES = 60
+LACKS = "the ref lacks the API"
 
 
 def failure(message):
     """(state, reason) of a side that gave no result. Only an error of oxipix itself is a loss."""
-    if "unavailable" in message:
-        return UNMEASURED, "the ref lacks the API"
+    if "unavailable at this ref" in message:
+        return UNMEASURED, LACKS
     if message.startswith("OpenCV:"):
         return UNMEASURED, "OpenCV failed"
     return ERROR, "oxipix returned an error"
@@ -31,7 +32,7 @@ def slow(runs):
     return first is not None and first > BAR and (again is None or again > BAR)
 
 
-def time_state(kernel, runs):
+def time_state(runs):
     """(state, reason) of the first run and the re-run of one cell."""
     first = runs[0]
     if first is None:
@@ -42,8 +43,7 @@ def time_state(kernel, runs):
         return UNMEASURED, "no ratio"
     if slow(runs):
         return MISS, "slower than the bar"
-    # Whole outputs are compared for the kernels with a rule; the others have only this coarse check.
-    if kernel not in accuracy.RULE_OF and not first["parity"]:
+    if not first["parity"]:
         return UNMEASURED, "the two sides did different work"
     return PASS, ""
 
@@ -53,9 +53,15 @@ def output_state(row):
         return UNMEASURED, "no output comparison"
     if row["rule"] != accuracy.RULE_OF[row["kernel"]].text:
         return UNMEASURED, "output judged by an older rule"
+    if tuple(row.get("modes", ())) != cells.MODES:
+        return UNMEASURED, "output not compared in every threading mode"
     if "failed" in row:
         return failure(row["failed"])
-    return (PASS, "") if row["ok"] else (MISS, "output over the limit")
+    if not row["ok"]:
+        return MISS, "output over the limit"
+    if row.get("mute"):
+        return UNMEASURED, "the ref refuses overlapping pages of text too"
+    return PASS, ""
 
 
 def worst(states):
@@ -64,7 +70,7 @@ def worst(states):
 
 def why_absent(platform, kernel, size):
     """Why the gate leaves a cell out on purpose, or an empty text."""
-    if kernel in cells.UNTIMED:
+    if not cells.is_timed(kernel, size):
         return "compared but not timed on purpose"
     return cells.SKIPPED.get((platform, f"{kernel} {size}"), "")
 
@@ -80,7 +86,7 @@ def timed(found, pair):
     absent = why_absent(platform, kernel, size)
     keys = [(*pair, mode) for mode in cells.modes_for(kernel, size)]
     runs = [found.get(key, {}).get("head", [None, None]) for key in keys]
-    return {key: (UNMEASURED, absent) if absent else time_state(kernel, r) for key, r in zip(keys, runs)}
+    return {key: (UNMEASURED, absent) if absent else time_state(r) for key, r in zip(keys, runs)}
 
 
 def judge(found, outputs, columns, only):
@@ -121,14 +127,17 @@ def unmeasured(states):
 
 def missing_shards(root, platforms, only):
     """The jobs of the request without a result file."""
-    jobs = (f"gate-{m['platform']}-{m['shard']}" for m in request.matrix(len(cells.pairs(only)))
+    jobs = (f"gate-{m['platform']}-{m['shard']}" for m in request.matrix(len(cells.timed_pairs(only)))
             if m["platform"] in platforms)
     return [job for job in jobs if not (root / job / "raw.jsonl").exists()]
 
 
 def render(states, shards):
     text = "## Totals\n\nCells are kernel, size, build and, for times, mode. A cell counts as time and output only if "
-    text += "both pass; a kernel without an output rule counts by its time alone.\n\n" + counts(states)
+    text += "both pass; a kernel without an output rule counts by its time alone.\n\n"
+    text += (f"A time above {BAR} is measured a second time and passes if that one is at most {BAR}. A time of at most "
+             f"{BAR} passes at once and gets no second look, so the totals lean towards a pass.\n\n")
+    text += counts(states)
     if shards:
         text += f"\n**Jobs without a result: {', '.join(shards)}**\n"
     gone = unmeasured(states)
