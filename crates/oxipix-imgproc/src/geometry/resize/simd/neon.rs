@@ -245,10 +245,8 @@ unsafe fn average_pairs(t: uint8x16_t, b: uint8x16_t) -> uint8x8_t {
     unsafe {
         let low = vreinterpretq_u64_u16(vaddl_u8(vget_low_u8(t), vget_low_u8(b)));
         let high = vreinterpretq_u64_u16(vaddl_high_u8(t, b));
-        let sum = vaddq_u16(
-            vreinterpretq_u16_u64(vuzp1q_u64(low, high)),
-            vreinterpretq_u16_u64(vuzp2q_u64(low, high)),
-        );
+        // No 16-bit sum leaves its lane, so a pixel adds up as one 64-bit number.
+        let sum = vreinterpretq_u16_u64(vpaddq_u64(low, high));
         vrshrn_n_u16::<2>(sum)
     }
 }
