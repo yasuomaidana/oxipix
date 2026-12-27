@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "parallel")]
 use crate::rows::PARALLEL_MIN_ELEMENTS;
 use std::mem::MaybeUninit;
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
