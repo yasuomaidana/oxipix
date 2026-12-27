@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
+  `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
+  than 256 MiB of votes are refused (OXI-219).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
 - `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
@@ -41,6 +44,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
+  instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
+  `x * cos + y * sin` once instead of twice (OXI-219).
 - `hough::hough_lines` orders lines with equal votes by `theta` and then by `rho`, as OpenCV does, instead of by `rho`
   first. The set of lines is unchanged (OXI-212).
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
