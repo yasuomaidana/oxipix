@@ -32,6 +32,8 @@ const SAME_CORNER: f64 = 8.0;
 /// A frame reduced to its working size, with its keypoints. All positions are in pixels of that size.
 pub(super) struct Frame {
     pub(super) picture: GrayImage,
+    /// The frame before it was reduced.
+    pub(super) taken: GrayImage,
     /// Pixels of the frame per pixel of `picture`.
     pub(super) shrink: f64,
     /// The variance of the noise of `picture`.
@@ -41,7 +43,8 @@ pub(super) struct Frame {
 }
 
 /// `picture` with `DETAIL` pixels or more, but not many more, and how many of its pixels make one of those.
-fn reduced(mut picture: GrayImage) -> (GrayImage, f64) {
+fn reduced(taken: &GrayImage) -> (GrayImage, f64) {
+    let mut picture = taken.clone();
     let pixels = |p: &GrayImage| p.width() * p.height();
     let mut shrink = 1.0;
     while pixels(&picture) / 4 >= DETAIL {
@@ -82,9 +85,9 @@ fn spread(found: Vec<KeyPoint>, (w, h): (u32, u32)) -> Vec<KeyPoint> {
 impl Frame {
     pub(super) fn new(frame: &RgbaImage) -> Self {
         let (w, h) = frame.dimensions();
-        let picture =
+        let taken =
             GrayImage::from_raw(w, h, rgba_to_luma_vec(frame)).expect("one luma value per pixel");
-        let (picture, shrink) = reduced(picture);
+        let (picture, shrink) = reduced(&taken);
         let params = OrbParams {
             // Every corner: `spread` chooses.
             n_features: 1 << 20,
@@ -101,6 +104,7 @@ impl Frame {
                 .collect(),
             noise: noise_variance(&picture),
             picture,
+            taken,
             shrink,
             descriptors,
         }

@@ -126,6 +126,23 @@ fn vertex([before, top, after]: [f32; 3]) -> f64 {
     }
 }
 
+impl Frame {
+    /// The deviation, see [`Block::deviation`], of the pixels that were taken of a square of `picture`: `side` pixels
+    /// wide, around `middle`. Reducing or turning a frame makes neighbours share their noise. A square beyond the
+    /// border is moved inside.
+    pub(super) fn deviation_as_taken(&self, middle: (f64, f64), side: usize) -> (f32, f32) {
+        let (w, h) = self.taken.dimensions();
+        let side = ((side as f64 * self.shrink).round() as usize).min(w.min(h) as usize);
+        let corner = |middle: f64, end: u32| {
+            let corner = (middle * self.shrink - side as f64 / 2.0).round();
+            (corner.max(0.0) as usize).min(end as usize - side)
+        };
+        let rows = window(&self.taken, side, corner(middle.0, w), corner(middle.1, h));
+        let pixels: Vec<u8> = rows.flatten().copied().collect();
+        Block::new(&pixels).deviation(side)
+    }
+}
+
 /// Two frames and a supposed map from the later to the earlier one.
 pub(super) struct Comparison<'a> {
     pub(super) earlier: &'a Frame,
@@ -204,15 +221,6 @@ impl<'a> Comparison<'a> {
         let map = multiply(&self.back, &shift).map(|v| v as f32);
         let side = self.side as u32;
         Block::new(warp_perspective(&self.later.picture, &map, (side, side)).as_raw())
-    }
-
-    /// The pixels of the later frame nearest to that block, as they were taken: turning them would smooth the noise.
-    pub(super) fn taken_later(&self, left: usize, top: usize) -> Block {
-        let half = (self.side - 1) as f64 / 2.0;
-        let (x, y) = apply(&self.back, (left as f64 + half, top as f64 + half));
-        let (left, top) = ((x - half).round() as usize, (y - half).round() as usize);
-        let rows = window(&self.later.picture, self.side, left, top);
-        Block::new(&rows.flatten().copied().collect::<Vec<u8>>())
     }
 
     /// The rows of the earlier frame's window whose top left corner is `(left, top)`.
@@ -297,6 +305,7 @@ mod tests {
     #[test]
     fn blank_blocks_are_skipped_and_a_blank_view_counts_against_the_map() {
         let frame = |ink: bool, points: &[(f64, f64)]| Frame {
+            taken: GrayImage::new(64, 64),
             picture: GrayImage::from_fn(64, 64, |x, y| {
                 let dark = ink && (24..40).contains(&x) && (24..40).contains(&y);
                 image::Luma([if dark { 40 } else { 235 }])
