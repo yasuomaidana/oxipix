@@ -10,7 +10,7 @@ pub const FAMILIES: &[Family] = &[
     warps,
     #[cfg(all(feature = "warp", feature = "blur"))]
     warp_blur,
-    #[cfg(all(feature = "warp", feature = "blurinto"))]
+    #[cfg(feature = "blurinto")]
     warp_blur_into,
     #[cfg(feature = "undistort")]
     undistort,
@@ -75,7 +75,7 @@ fn warp_blur(i: &Inputs, kernel: &str) -> Option<Op> {
 }
 
 /// `warp_blur` with both pictures kept between calls, as on the OpenCV side of this cell.
-#[cfg(all(feature = "warp", feature = "blurinto"))]
+#[cfg(feature = "blurinto")]
 fn warp_blur_into(i: &Inputs, kernel: &str) -> Option<Op> {
     use image::RgbaImage;
     use oxipix_imgproc::{blur, warp};
