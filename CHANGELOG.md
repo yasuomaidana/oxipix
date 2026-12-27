@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Performance
+
+- `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
+  picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
+
 ### Added
 
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
@@ -28,6 +33,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
+  pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
+- `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with
+  `parallel`, splits large pictures among threads. On x86-64 CPUs with AVX2, it and `scale_abs` use 256-bit
+  vectors. The results are unchanged (OXI-195).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,
