@@ -135,6 +135,8 @@ fn between(ends: impl Iterator<Item = usize>) -> Vec<Range<usize>> {
 
 /// Pixels that a tile is computed in at once, so a narrower one costs as much.
 const BLOCK_PIXELS: usize = 16;
+/// How many times less than a whole row of each frame the tiles must cost at least. Measured with 6 to 50 frames.
+const TILE_GAIN: usize = 4;
 
 /// How the rows between two neighbouring frame edges are painted.
 enum Shelf<'a> {
@@ -148,7 +150,8 @@ impl<'a> Shelf<'a> {
     /// The shelf for `rows`, in which no frame begins or ends.
     ///
     /// Every tile lists its frames, so the work for tiles grows with the square of the number of frames, while adding
-    /// up the frames takes one step per pixel of each. Tiles are used only where whatever they add to that is less.
+    /// up the frames takes one step per pixel of each. Tiles are used only where whatever they add to that is a small
+    /// part of it.
     fn new(rows: &Range<usize>, frames: &'a [Placed<'a>], width: usize, blend_width: u32) -> Self {
         let here: Vec<&Placed> = (frames.iter())
             .filter(|frame| covers(&frame.rows, rows))
@@ -156,7 +159,7 @@ impl<'a> Shelf<'a> {
         let ends = here.iter().flat_map(|f| [f.columns.start, f.columns.end]);
         let columns = between(ends.chain([0, width]));
         let pixels: usize = here.iter().map(|frame| frame.columns.len()).sum();
-        if columns.len() * here.len() * BLOCK_PIXELS > pixels {
+        if columns.len() * here.len() * BLOCK_PIXELS * TILE_GAIN > pixels {
             return Self::Sums(here);
         }
         let tile = |columns: Range<usize>| {
@@ -273,6 +276,7 @@ mod tests {
     #[case::a_pair(2, (1000, 1000), (0, 700), true)]
     #[case::a_pair_with_drift(2, (1000, 1000), (3, 700), true)]
     #[case::five_frames(5, (1000, 1000), (40, 600), true)]
+    #[case::twenty_close_frames(20, (1000, 1000), (24, 5), false)]
     #[case::many_frames(300, (1000, 1000), (3, 2), false)]
     #[case::very_many_frames(1000, (1000, 1000), (3, 2), false)]
     #[case::narrow_tiles(4, (30, 100), (3, 2), false)]

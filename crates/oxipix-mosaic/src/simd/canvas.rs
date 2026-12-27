@@ -24,12 +24,13 @@ impl Strip<'_> {
     /// Writes `bytes` after what has been written.
     #[inline(always)]
     pub(crate) fn copy(&mut self, bytes: &[u8]) {
-        if bytes.len() < LONG_COPY {
+        if !cfg!(target_arch = "x86_64") || bytes.len() < LONG_COPY {
             self.put(bytes);
             return;
         }
         // A `Vec<u8>` starts anywhere in a cache line, and `memcpy` of some x86_64 processors and C libraries is slower
-        // into such memory. So one line is written as it comes, and the rest from the next border of a line on.
+        // into such memory. So one line is written as it comes, and the rest from the next border of a line on. On Apple
+        // processors the same step makes long copies half as slow again.
         let start = self.slots[self.written..].as_ptr().addr();
         let head = LINE - start % LINE;
         self.put(&bytes[..LINE]);
