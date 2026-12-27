@@ -4,14 +4,15 @@
 use image::{GrayImage, Luma};
 use oxipix_imgproc::hough::{Line, LineParams, hough_lines, hough_lines_with};
 
+#[path = "../common/mod.rs"]
 mod common;
 use common::{fnv, noise};
 
 /// Targets other than arm64 follow x86_64.
 const GOLDENS: &str = if cfg!(target_arch = "aarch64") {
-    include_str!("data/hough/hough_arm64.csv")
+    include_str!("../data/hough/hough_arm64.csv")
 } else {
-    include_str!("data/hough/hough_x86_64.csv")
+    include_str!("../data/hough/hough_x86_64.csv")
 };
 
 /// The picture that `picture` of the generator makes.

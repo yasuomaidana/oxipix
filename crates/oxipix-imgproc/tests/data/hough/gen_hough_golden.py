@@ -1,4 +1,4 @@
-"""Prints the golden lines of tests/hough_golden.rs from OpenCV 5.1.0.
+"""Prints the golden lines of tests/hough_golden/main.rs from OpenCV 5.1.0.
 
     python3 -m venv venv && venv/bin/pip install numpy opencv-python-headless==5.1.0.*
     venv/bin/python gen_hough_golden.py > hough_arm64.csv    # hough_x86_64.csv on such a processor
