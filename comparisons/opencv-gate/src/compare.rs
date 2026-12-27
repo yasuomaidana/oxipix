@@ -35,6 +35,15 @@ impl Data {
         }
     }
 
+    /// The measured numbers for `gate.py`, which compares each. A panorama has its size and mean.
+    pub fn numbers(&self) -> Vec<f64> {
+        match self {
+            Self::Values(v) => v.clone(),
+            Self::Panorama { ours, .. } => ours.numbers().to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The bytes OpenCV would have written for this output.
     pub fn raw(&self) -> Vec<u8> {
         let bytes = |v: &[f64]| v.iter().flat_map(|x| x.to_le_bytes()).collect();

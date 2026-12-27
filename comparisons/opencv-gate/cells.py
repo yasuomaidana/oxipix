@@ -55,6 +55,11 @@ TABLE = [
 # Compared but not timed: a refusal and a stitched picture are not the same work.
 UNTIMED = ("page_panorama_apart",)
 
+# What a platform leaves out, and why.
+SKIPPED = {("macos-arm64", "contours_dense 3840x2160"): "OpenCV needs over 20 s per call"}
+# The builds of a platform.
+VARIANTS = {"macos-arm64": ("pool", "nopool"), "linux-arm64": ("parallel",), "linux-x86_64": ("parallel",)}
+
 
 def _known(wanted):
     """Stops on a pattern that matches no kernel."""
@@ -113,7 +118,7 @@ def is_nearest(kernel):
     return any(fnmatchcase(kernel, p) for p in NEAREST)
 
 
-# How far the mean of the measured numbers of a kernel may be from OpenCV's. Whole pixels and grey levels that must
+# How far each measured number of a kernel may be from OpenCV's. Whole pixels and grey levels that must
 # agree get 0.5; a panorama reports its width, height and mean. Any other kernel (`ssim`) gets 0.001.
 VALUES = {"page_drift": 0.5, "page_otsu_level": 0.5, "page_otsu_vectorize": 1.0, "page_overlap": 1.0,
           "page_panorama": 1.0, "page_panorama_scene": 1.0}

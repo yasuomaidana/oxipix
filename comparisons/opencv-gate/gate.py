@@ -10,10 +10,10 @@ import time
 from pathlib import Path
 
 import cells
+from tally import BAR
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
-BAR = 1.05
 
 
 def run(cmd):
@@ -29,15 +29,16 @@ def lower_quartile(v):
 
 
 def parity(kernel, a, b):
-    """Counts (h == 1) within 25 %, measured numbers (h == 0) within the tolerance of their kernel, pictures of one
+    """Counts (h == 1) within 25 %, each measured number (h == 0) within the tolerance of its kernel, pictures of one
     size with the mean within 2 levels or 5 %."""
     if a["h"] == 1 and b["h"] == 1:
         return abs(a["w"] - b["w"]) <= 0.25 * max(a["w"], b["w"], 1)
+    if a["w"] != b["w"] or a["h"] != b["h"]:
+        return False
     if a["h"] == 0:
-        tol = cells.value_tolerance(kernel, a["mean"])
-    else:
-        tol = max(2.0, 0.05 * abs(a["mean"]))
-    return a["w"] == b["w"] and a["h"] == b["h"] and abs(a["mean"] - b["mean"]) <= tol
+        pairs = zip(a["values"], b["values"], strict=True)
+        return all(abs(x - y) <= cells.value_tolerance(kernel, x) for x, y in pairs)
+    return abs(a["mean"] - b["mean"]) <= max(2.0, 0.05 * abs(a["mean"]))
 
 
 class Group:

@@ -8,8 +8,9 @@
 #include <vector>
 #include <opencv2/opencv.hpp>
 
-// Size and mean, and the whole output for the comparison (`gate_cpp ... dump`).
-struct Digest { double w, h, mean; cv::Mat out; };
+// Size and mean, the whole output for the comparison (`gate_cpp ... dump`), and the measured numbers if that is what
+// the kernel returns.
+struct Digest { double w, h, mean; cv::Mat out; std::vector<double> numbers = {}; };
 using Op = std::function<void(Digest*)>;
 using Factory = std::function<Op()>;
 using Registry = std::map<std::string, Factory>;
@@ -41,7 +42,7 @@ inline Digest of_count(size_t n) { return {double(n), 1.0, 0.0, cv::Mat(1, 1, CV
 inline Digest of_rows(const cv::Mat& m) { return {double(m.rows), 1.0, 0.0, m}; }
 inline Digest of_values(const std::vector<double>& v) {
     cv::Mat m(v, true);
-    return {double(v.size()), 0.0, cv::mean(m)[0], m};
+    return {double(v.size()), 0.0, cv::mean(m)[0], m, v};
 }
 
 template <class Fn> Op image(Fn fn) {

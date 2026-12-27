@@ -47,6 +47,13 @@ impl Canvas {
         raw
     }
 
+    /// Width, height and mean.
+    pub fn numbers(&self) -> [f64; 3] {
+        let sum: u64 = self.pixels.iter().map(|&v| u64::from(v)).sum();
+        let mean = sum as f64 / self.pixels.len() as f64;
+        [self.width as f64, self.height as f64, mean]
+    }
+
     /// A white picture of this size.
     pub fn blank(&self) -> Self {
         Self {
@@ -176,12 +183,12 @@ fn percentile(levels: &[usize; 256]) -> usize {
 /// - `source`: 99.9th percentile of the differences;
 /// - `far`: the largest difference, where a sample may take any value that the other picture shows within a pixel, so
 ///   that interpolation between pixels is not an error but a wrong row or block is;
-/// - `size`: by how many pixels the canvas is too wide or too high, or too small; and the sizes themselves.
+/// - `resized`: by how many pixels the canvas is too wide or too high, or too small; and the sizes themselves.
 pub fn report(ours: &Canvas, theirs: &Canvas, truth: &Canvas) -> String {
     let side = |c: &Canvas, name: &str| {
         let e = c.error(truth);
         format!(
-            "\"{name}corner\": {}, \"{name}source\": {}, \"{name}far\": {}, \"{name}size\": {}, \"{name}canvas\": \"{}x{}\"",
+            "\"{name}corner\": {}, \"{name}source\": {}, \"{name}far\": {}, \"{name}resized\": {}, \"{name}canvas\": \"{}x{}\"",
             e.corner, e.source, e.far, e.size, c.width, c.height
         )
     };

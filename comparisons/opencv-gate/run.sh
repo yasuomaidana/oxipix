@@ -14,7 +14,7 @@ if [ "$(uname)" = Darwin ]; then
   # A freshly booted runner indexes and updates for minutes (1-minute load 40 to 80).
   # Only on a hosted runner: this turns Spotlight indexing off on every volume.
   if [ "${GITHUB_ACTIONS:-}" = true ]; then sudo mdutil -a -i off >/dev/null 2>&1 || true; fi
-  # OpenCV needs over 20 s per call for the 4K dense-noise tree on this runner.
+  # OpenCV needs over 20 s per call for the 4K dense-noise tree on this runner. `cells.SKIPPED` tells the report.
   skip=(--skip "contours_dense 3840x2160")
 else
   variants="parallel"

@@ -19,7 +19,7 @@ DATA = ROOT / "data"
 
 class Rule(NamedTuple):
     text: str
-    # The most each field may be; the first one is the published value.
+    # The most each field may be. The first one over its limit is the published value, else the first one.
     most: dict
     # Further measured numbers that are published beside the value.
     note: str = ""
@@ -40,9 +40,9 @@ FOUND = Rule("at most 5 % of what OpenCV finds is missing, and at most 5 % is to
 RELATIVE = Rule("every number within 5 %; equal counts do not prove equal paths", {"rel": 0.05})
 ONE = Rule("at most 1 apart", {"max": 1.0})
 # Against the picture the frames were cut from, because neither side is the truth. OpenCV's numbers are only shown.
-PLACED = Rule("content within 1 pixel of its true place, 99.9 % of samples within 12 levels, and every sample within 12 "
-              "levels of the true picture within 1 pixel; canvas within 1 pixel",
-              {"corner": 1.0, "source": 12.0, "far": 12.0, "size": 1.0},
+PLACED = Rule("content within 1 pixel of its true place, 99.9 % of samples within 12 levels, every sample within 12 "
+              "levels of the true picture within 1 pixel, canvas within 1 pixel",
+              {"corner": 1.0, "source": 12.0, "far": 12.0, "resized": 1.0},
               "99.9th percentile {source}, farthest sample {far}, canvas {canvas}, true {true_canvas}; OpenCV "
               "{cv_corner} px, {cv_source}, {cv_far}, {cv_canvas}")
 # The known answer is an error, whatever OpenCV does.
@@ -81,12 +81,13 @@ def judge(kernel, found):
     row = dict(found, rule=rule.text, nearest=cells.is_nearest(kernel))
     if "error" in found or "failed" in found:
         return dict(row, ok=False)
-    field = next(iter(rule.most))
+    over = [name for name, most in rule.most.items() if found[name] > most]
+    field = next(iter(over or rule.most))
     note = rule.note.format(**found)
     if any(found.get(f"cv_{name}", 0) > most for name, most in rule.most.items()):
         note += "; OpenCV itself misses the limit"
     return dict(row, field=field, value=found[field], limit=rule.most[field], note=note,
-                ok=all(found[name] <= most for name, most in rule.most.items()))
+                ok=not over)
 
 
 def attempt(measure):

@@ -147,11 +147,11 @@ fn frames(i: &Inputs, kernel: &str) -> (RgbaImage, RgbaImage, RgbaImage) {
 /// A panorama beside the known picture.
 #[cfg(feature = "mosaic")]
 fn stitched(o: &RgbaImage, truth: &RgbaImage) -> Output {
-    let (w, h, mean) = picture(o).digest;
+    let ours = Canvas::new(o.clone());
     Output {
-        digest: (w, h, mean),
+        digest: values(&ours.numbers()).digest,
         data: Data::Panorama {
-            ours: Canvas::new(o.clone()),
+            ours,
             truth: Canvas::new(truth.clone()),
         },
     }

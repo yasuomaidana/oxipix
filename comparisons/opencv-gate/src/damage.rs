@@ -1,12 +1,13 @@
 //! Outputs made wrong on purpose, to check that the limits notice.
 
 use crate::compare::Data;
+use crate::placement::Canvas;
 
 /// Text lines on a page: a picture off by one of them is wrong.
 const LINES: usize = 64;
 
 impl Data {
-    /// Makes the output wrong. `height` is that of a picture. Kinds:
+    /// Makes the output wrong. `height` is that of a plain picture. Kinds:
     /// - any picture: `shift` (one text line too low), `row` (last row inverted), `seam` (middle row black), `block`
     ///   (46x46 black pixels), `hole` (0.4 % of the pixels in the middle transparent), `alpha` (one pixel in 100 half
     ///   transparent), `one` (one sample by one level), `more` (one sample in 8);
@@ -22,23 +23,26 @@ impl Data {
             Self::Rgba(v) | Self::Warp(v, _) => damage_picture(v, kind, height, 4),
             Self::Values(v) => damage_numbers(v, kind),
             Self::Rows(v) => damage_rows(v, kind),
-            Self::Panorama { ours, .. } => {
-                let row = ours.width * 4;
-                match kind {
-                    "blank" => ours.pixels.fill(255),
-                    "taller" => {
-                        ours.height += 3;
-                        ours.pixels.resize(ours.height * row, 255);
-                    }
-                    "shift" => {
-                        ours.pixels[height / 2 * row..].rotate_right(height / LINES * row);
-                    }
-                    other => damage_picture(&mut ours.pixels, other, height, 4),
-                }
-            }
+            Self::Panorama { ours, .. } => damage_canvas(ours, kind),
             Self::Stitched(done) => *done = !*done,
             Self::Floats(_) => panic!("no damage {kind} for floats"),
         }
+    }
+}
+
+fn damage_canvas(ours: &mut Canvas, kind: &str) {
+    let row = ours.width * 4;
+    match kind {
+        "blank" => ours.pixels.fill(255),
+        "taller" => {
+            ours.height += 3;
+            ours.pixels.resize(ours.height * row, 255);
+        }
+        "shift" => {
+            let (half, lines) = (ours.height / 2, ours.height / LINES);
+            ours.pixels[half * row..].rotate_right(lines * row);
+        }
+        other => damage_picture(&mut ours.pixels, other, ours.height, 4),
     }
 }
 

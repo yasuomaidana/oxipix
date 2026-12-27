@@ -78,7 +78,9 @@ fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
     };
     let apart = mode.starts_with("spaced");
     let mut run = move || {
-        let d = op(true).expect("a fingerprint").digest;
+        let first = op(true).expect("a fingerprint");
+        let d = (first.digest, first.data.numbers());
+        drop(first);
         let mut call = || {
             op(false);
         };
@@ -98,7 +100,7 @@ fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
         None => run(),
     };
     println!(
-        "{{\"ms\": {ms}, \"w\": {}, \"h\": {}, \"mean\": {}}}",
-        d.0, d.1, d.2
+        "{{\"ms\": {ms}, \"w\": {}, \"h\": {}, \"mean\": {}, \"values\": {:?}}}",
+        d.0.0, d.0.1, d.0.2, d.1
     );
 }

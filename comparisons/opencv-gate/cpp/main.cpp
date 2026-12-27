@@ -97,6 +97,8 @@ int main(int argc, char** argv) {
     d.out.release();
     double ms = mode == "spaced" ? spaced(op) : sample(mode == "one" ? cpu_ms : wall_ms, op);
     std::cout.precision(12);
-    std::cout << "{\"ms\": " << ms << ", \"w\": " << d.w << ", \"h\": " << d.h << ", \"mean\": " << d.mean << "}\n";
+    std::cout << "{\"ms\": " << ms << ", \"w\": " << d.w << ", \"h\": " << d.h << ", \"mean\": " << d.mean << ", \"values\": [";
+    for (size_t k = 0; k < d.numbers.size(); ++k) std::cout << (k ? ", " : "") << d.numbers[k];
+    std::cout << "]}\n";
     return 0;
 }
