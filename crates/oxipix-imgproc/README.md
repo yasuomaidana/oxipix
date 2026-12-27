@@ -17,6 +17,7 @@ image = "0.25"
 |---|---|---|
 | `parallel` | no | Large pictures are processed on the rayon pool |
 | `apple-pool` | yes | On Apple targets with `parallel`, short kernels run on a spinning-then-parking pool. Turn it off with `default-features = false` to compile none of the pool's `unsafe` code (ADR-0006) and use the portable rayon path |
+| `fft` | yes | `template::match_template` and `phase::phase_correlate`, the functions that need a Fourier transform. Without it they are absent and `zaft` and its dependencies (on Windows, prebuilt import libraries) are not in the tree; `template::{Method, Scores}` stay |
 
 ## Example
 

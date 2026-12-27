@@ -58,20 +58,23 @@ oxipix-vectorize = { workspace = true, optional = true }
 image.workspace = true
 
 [features]
-default = ["mosaic", "vectorize", "imgproc", "apple-pool"]
+default = ["mosaic", "vectorize", "imgproc", "apple-pool", "fft"]
 # wgpu compute acceleration (opt-in; every operation has a CPU fallback)
 gpu = ["dep:oxipix-gpu", "oxipix-mosaic?/gpu"]
 # 2D registration, strip overlap detection, perspective unwarp and stitching
 mosaic = ["imgproc", "dep:oxipix-mosaic"]
 # Otsu + Moore-neighbour contour tracing + RDP simplification + SVG synthesis
 vectorize = ["dep:oxipix-vectorize"]
-# OpenCV-style image processing kernels on u8 images: morphology, median, template matching (FFT)
+# OpenCV-style image processing kernels on u8 images: morphology, median, contours, warps
 imgproc = ["dep:oxipix-imgproc", "oxipix-gpu?/imgproc"]
 # Run the imgproc kernels on the rayon pool when the picture is large enough (off by default)
 parallel = ["imgproc", "oxipix-imgproc/parallel", "oxipix-mosaic?/parallel"]
 # Apple-only spinning-then-parking worker pool for `parallel` (on by default; only effective on Apple targets).
 # Turn it off with `default-features = false` to drop the pool and its `unsafe` code (ADR-0006).
 apple-pool = ["imgproc", "oxipix-imgproc/apple-pool", "oxipix-mosaic?/apple-pool"]
+# The functions that need a Fourier transform: `match_template`, `phase_correlate` and `estimate_orthogonal_drift_ecc`.
+# Without it `zaft` and its dependencies are not in the tree.
+fft = ["imgproc", "oxipix-imgproc/fft", "oxipix-mosaic?/fft"]
 
 [dev-dependencies]
 rayon.workspace = true
@@ -108,4 +111,4 @@ required-features = ["gpu", "parallel"]
 [[bench]]
 name = "imgproc_vs_imageproc"
 harness = false
-required-features = ["imgproc"]
+required-features = ["fft"]
