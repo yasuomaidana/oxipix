@@ -153,17 +153,30 @@ fn blend(
 /// Stitches overlapping frames, given in order with each overlapping the one before, into one picture.
 ///
 /// ORB keypoints matched between consecutive frames propose homographies from each frame to the previous one. A
-/// proposal is moved to where small blocks of both frames correlate best, and is taken only when most blocks of the
-/// shared part look alike. The warped frames are blended with weights that fall towards their edges (see
+/// proposal is moved to where small blocks of both frames correlate best. It is taken only when the frames agree all
+/// over the part that they would share: a printed character that only one of them shows there, or that differs, is
+/// enough to refuse. The warped frames are blended with weights that fall towards their edges (see
 /// [`super::stitch_frames_feathered`] for pure translations). The first frame keeps its pixels and the others are
-/// warped into its plane; uncovered canvas is white and the result is opaque. One frame is returned as it is.
+/// warped into its plane; every pixel that a frame covers appears, uncovered canvas is white and the result is
+/// opaque. One frame is returned as it is.
 ///
-/// It is meant for photos of flat things, pages of text included: frames should share a fifth of their height or
-/// width, and may be turned against each other.
+/// It is meant for photos of flat things, pages of text included, which may be turned against each other. **Let
+/// neighbours share at least a quarter of their height or width.** Below a fifth many pairs are refused, and so are
+/// very noisy photos, and photos of which one has glare, a finger or a fold where the other shows print.
 ///
-/// Fails when there are no frames, when two consecutive frames share too few features (they need texture and
-/// at least 35 pixels on each side), when they fit together at more than one offset (rows that repeat), or when the
-/// maps do not give a plausible canvas.
+/// # What it cannot tell
+///
+/// When the last rows of one photo and the first rows of the next one are printed exactly alike, prices included, and
+/// nothing else is in sight there, the pictures are the same as those of a true overlap: photos that do not overlap
+/// are then stitched, and the repeated rows appear once. Runs of up to about three rows of a page 35 rows high are
+/// too short to be accepted. A single digit that differs in such a run is seen in most cases, not in all: the smaller
+/// the print in the photo, the likelier it goes unnoticed. An overlap of a quarter or more avoids both, because it always holds rows that are not repeated.
+///
+/// # Errors
+///
+/// Fails when there are no frames, when two consecutive frames do not agree anywhere on a large enough part (they
+/// need texture and at least 35 pixels on each side), when they fit together at more than one offset (rows that
+/// repeat), or when the maps do not give a plausible canvas.
 pub fn stitch_panorama(frames: &[&RgbaImage]) -> Result<RgbaImage, MosaicError> {
     let Some(first) = frames.first() else {
         return Err(MosaicError::InvalidDimensions {
