@@ -9,9 +9,9 @@ use oxipix_imgproc::orb::{KeyPoint, OrbParams, orb_compute, orb_detect};
 use oxipix_imgproc::pyramid::pyr_down;
 use std::collections::BTreeMap;
 
-/// Longest side of the picture the corners are taken from. A larger frame is halved until it fits: in a photo of a
+/// Most pixels of the picture the corners are taken from. A larger frame is halved until it fits: in a photo of a
 /// page at full resolution the patch of a corner holds a single letter, and the page is full of the same letters.
-const WORKING_SIDE: u32 = 1600;
+const WORKING_PIXELS: u32 = 1600 * 1200;
 /// Each level of the pyramid is divided into this many cells across and down ...
 const CELLS: f32 = 8.0;
 /// ... and gives this many corners per cell, so that a badly lit part of the frame has as many as a bright one.
@@ -59,7 +59,7 @@ impl Frame {
         let mut picture =
             GrayImage::from_raw(w, h, rgba_to_luma_vec(frame)).expect("one luma value per pixel");
         let mut shrink = 1.0;
-        while picture.width().max(picture.height()) > WORKING_SIDE {
+        while picture.width() * picture.height() > WORKING_PIXELS {
             picture = pyr_down(&picture);
             shrink *= 2.0;
         }

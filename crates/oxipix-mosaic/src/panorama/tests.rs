@@ -161,6 +161,16 @@ fn parts_of_an_unevenly_lit_page_give_the_page(#[case] w: u32, #[case] h: u32) {
     assert!(out == cut(0, step + part), "a pixel differs from the page");
 }
 
+/// The shorter side of a strip needs 35 pixels, however long the other one is.
+#[rstest]
+#[case(6400, 120)]
+#[case(3000, 60)]
+fn long_strips_are_not_reduced_away(#[case] w: u32, #[case] h: u32) {
+    let (scene, frames) = scene_frames(&[0, w / 2], (w, h));
+    let out = stitch_panorama(&[&frames[0], &frames[1]]).unwrap();
+    assert!(out == rgba(&scene), "a pixel differs from the scene");
+}
+
 /// Handheld photos of a long invoice: turned, a little askew, unevenly lit and noisy. The limits are far below the
 /// 5 % that a reader of the picture needs.
 #[rstest]
