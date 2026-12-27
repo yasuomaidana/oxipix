@@ -8,7 +8,6 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-mod canvas;
 /// Error type for mosaic operations.
 pub mod error;
 /// Luminance and per-channel helpers.
@@ -19,6 +18,7 @@ pub mod panorama;
 pub mod perspective;
 /// Strip overlap detection and drift estimation.
 pub mod registration;
+mod simd;
 /// Pairwise and multi-frame stitching.
 pub mod stitch;
 

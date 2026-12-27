@@ -16,7 +16,7 @@ image = "0.25"
 | Feature | Default | Effect |
 |---|---|---|
 | `gpu` | no | `unwarp_quad_rgba` warps through `oxipix-gpu` |
-| `parallel` | no | Threaded `imgproc` kernels and feathered blending |
+| `parallel` | no | Threaded `imgproc` kernels, cropping, overlap search and stitching |
 
 ## Example
 

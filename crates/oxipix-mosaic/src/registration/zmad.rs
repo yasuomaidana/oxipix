@@ -254,4 +254,19 @@ mod tests {
             assert!(high - low < 1e-6);
         }
     }
+
+    /// The second strip repeats the last 17 lines of the first one, so their score is 0.
+    #[rstest]
+    #[case(OverlapAxis::Vertical, (50, 40), (0, 23))]
+    #[case(OverlapAxis::Horizontal, (40, 50), (23, 0))]
+    fn the_shared_lines_are_found_along_both_axes(
+        #[case] axis: OverlapAxis,
+        #[case] (w, h): (u32, u32),
+        #[case] (left, top): (u32, u32),
+    ) {
+        let scene = strip(w + left, h + top, 3, 0);
+        let part = |x, y| image::imageops::crop_imm(&scene, x, y, w, h).to_image();
+        let (a, b) = (part(0, 0), part(left, top));
+        assert_eq!(search((&a, &b), axis, 12..=39, 50), (17, 0.0));
+    }
 }

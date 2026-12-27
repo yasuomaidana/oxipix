@@ -206,8 +206,8 @@ Requires Rust 1.89 or newer.
 
 With `parallel`, these split large outputs (262,144 elements and up) into row bands on the rayon pool: box and
 Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`,
-`undistort`, the FFTs behind `match_template` and `phase_correlate`, and `stitch_frames_feathered`; functions built on
-them benefit in those stages. Results are the same with and without it. Choose the thread count with
+`undistort`, the FFTs behind `match_template` and `phase_correlate`, and the upright crops, the overlap search and the
+stitching of `mosaic`; functions built on them benefit in those stages. Results are the same with and without it. Choose the thread count with
 `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
 
 On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. That pool is

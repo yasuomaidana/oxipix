@@ -1,7 +1,5 @@
 //! New pictures that are written once, from the first row to the last, without clearing their memory first.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use image::RgbaImage;
 use oxipix_core::rows::for_each_shared_band;
 use std::mem::MaybeUninit;

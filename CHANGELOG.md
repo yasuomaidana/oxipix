@@ -38,6 +38,10 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with
   `parallel`, splits large pictures among threads. On x86-64 CPUs with AVX2, it and `scale_abs` use 256-bit
   vectors. The results are unchanged (OXI-195).
+- Faster `mosaic` page functions with unchanged results (OXI-211): `unwarp_quad_rgba` of an upright quadrilateral copies rows,
+  `detect_strip_overlap_zmad` ranks the overlaps with integers and computes the exact score only for the best ones,
+  and `stitch_pair_vertical`, `stitch_pair_horizontal` and `stitch_frames_feathered` blend only the pixels that two
+  sections or frames share. With `parallel` all of them use several threads on large pictures.
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,

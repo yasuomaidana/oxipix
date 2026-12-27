@@ -2,7 +2,7 @@
 //! copied, and only where frames overlap are they weighted.
 
 use super::blend::{Layer, average, blend, copy_opaque};
-use crate::canvas::{Strip, paint};
+use crate::simd::canvas::{Strip, paint};
 use image::RgbaImage;
 use std::ops::Range;
 

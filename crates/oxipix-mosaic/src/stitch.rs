@@ -1,7 +1,6 @@
 //! Image stitching and multi-frame feathered composition.
 
 mod blend;
-mod fade;
 mod frames;
 mod pair;
 
@@ -169,6 +168,17 @@ mod tests {
         assert_eq!(out.get_pixel(6, 0), &Rgba([10, 10, 10, 255]));
         assert_eq!(out.get_pixel(0, 5), &Rgba([20, 20, 20, 255]));
         assert_eq!(out.get_pixel(0, 0), &Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn the_middle_of_a_shared_part_is_the_mean() {
+        let (a, b) = (solid(40, 30, 10), solid(40, 30, 21));
+        let out = stitch_frames_feathered(&[(&a, 0, 0), (&b, 0, 10)], 4).unwrap();
+        // Rows 13 to 26 are at least 4 pixels inside both frames.
+        assert_eq!(out.get_pixel(20, 13), &Rgba([16, 16, 16, 255]));
+        assert_eq!(out.get_pixel(0, 26), &Rgba([16, 16, 16, 255]));
+        assert_eq!(out.get_pixel(20, 10)[0], 12);
+        assert_eq!(out.get_pixel(20, 29)[0], 19);
     }
 
     #[test]

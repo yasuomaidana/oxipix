@@ -1,7 +1,7 @@
 //! Perspective homography quadrilateral unwarping and document dewarping.
 
-use super::canvas::paint;
 use super::error::MosaicError;
+use super::simd::canvas::paint;
 use image::{GrayImage, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
 use oxipix_imgproc::contours::{Retrieval, bounding_rect, contour_area, find_contours};

@@ -1,6 +1,7 @@
 //! Rows of RGBA pixels taken from one, two or more layers, always opaque.
 
-use crate::canvas::Strip;
+use crate::simd::canvas::Strip;
+use crate::simd::fade::make_opaque;
 
 /// Bytes that are computed at once.
 const BLOCK: usize = 64;
@@ -12,14 +13,6 @@ pub(super) struct Layer<'a> {
     pub(super) weights: &'a [f32],
     /// No weight counts for more than this, which is above 0 too.
     pub(super) limit: f32,
-}
-
-/// Sets the opacity of all pixels in `bytes` to 255.
-#[inline(always)]
-pub(super) fn make_opaque(bytes: &mut [u8]) {
-    for pixel in bytes.as_chunks_mut::<4>().0 {
-        *pixel = (u32::from_le_bytes(*pixel) | 0xff00_0000).to_le_bytes();
-    }
 }
 
 /// The block of `values` that starts at `at`, filled up with zeroes behind their end.
@@ -85,7 +78,7 @@ pub(super) fn blend(strip: &mut Strip, len: usize, layers: &[Layer]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::paint;
+    use crate::simd::canvas::paint;
 
     /// The two short cuts give what the weights give, for every pair of bytes and for rows that end inside a block.
     #[test]

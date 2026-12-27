@@ -1,15 +1,12 @@
 //! The cross-fade of two rows. On x86_64 the loop is compiled for AVX2 too and chosen at run time.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
-use super::blend::make_opaque;
-use crate::canvas::Strip;
+use super::canvas::Strip;
 
 /// Bytes that are blended at once.
 const BLOCK: usize = 32;
 
 /// How much of the upper row each byte of a block shows, from 0 to 1.
-pub(super) struct Alphas([f32; BLOCK]);
+pub(crate) struct Alphas([f32; BLOCK]);
 
 impl Alphas {
     /// The weights `depth(byte) / overlap` of a block, at most 1.
@@ -21,12 +18,12 @@ impl Alphas {
     }
 
     /// The same weight, `depth / overlap`, for a whole row.
-    pub(super) fn even(depth: usize, overlap: usize) -> [Self; 1] {
+    pub(crate) fn even(depth: usize, overlap: usize) -> [Self; 1] {
         [Self::new(overlap, |_| depth)]
     }
 
     /// Weights for a row of `overlap` pixels that grow with every pixel.
-    pub(super) fn ramp(overlap: usize) -> Vec<Self> {
+    pub(crate) fn ramp(overlap: usize) -> Vec<Self> {
         (0..(overlap * 4).div_ceil(BLOCK))
             .map(|k| Self::new(overlap, |byte| (k * BLOCK + byte) / 4))
             .collect()
@@ -35,15 +32,18 @@ impl Alphas {
 
 /// Writes the colours of `above` blended over those of `below`, opaque. Both are equally long rows of RGBA pixels.
 /// `alphas` has the weights of every block of the row, or one block of weights for all of them.
-pub(super) fn fade(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
-    #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
-        // SAFETY: the CPU reports AVX2, the only thing the function asks for.
-        unsafe { fade_avx2(strip, below, above, alphas) };
-        return;
-    }
-    fade_blocks(strip, below, above, alphas);
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn fade(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
+    type Fade = fn(&mut Strip, &[u8], &[u8], &[Alphas]);
+    // SAFETY: the AVX2 version is only chosen when the CPU reports AVX2, the only thing it asks for.
+    let vector: Fade = |s, b, a, w| unsafe { fade_avx2(s, b, a, w) };
+    let avx2 = is_x86_feature_detected!("avx2");
+    let run = if avx2 { vector } else { fade_blocks };
+    run(strip, below, above, alphas);
 }
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) use fade_blocks as fade;
 
 /// [`fade_blocks`], compiled for AVX2.
 #[cfg(target_arch = "x86_64")]
@@ -52,8 +52,9 @@ fn fade_avx2(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
     fade_blocks(strip, below, above, alphas);
 }
 
+/// The loop behind `fade`, for whatever the function around it is compiled for.
 #[inline(always)]
-fn fade_blocks(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
+pub(crate) fn fade_blocks(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
     let (blocks_below, rest_below) = below.as_chunks::<BLOCK>();
     let (blocks_above, rest_above) = above.as_chunks::<BLOCK>();
     let blocks = blocks_below.iter().zip(blocks_above);
@@ -70,6 +71,14 @@ fn fade_blocks(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas])
         below[..rest_below.len()].copy_from_slice(rest_below);
         above[..rest_above.len()].copy_from_slice(rest_above);
         strip.copy(&mix(&below, &above, alphas)[..rest_below.len()]);
+    }
+}
+
+/// Sets the opacity of all pixels in `bytes` to 255.
+#[inline(always)]
+pub(crate) fn make_opaque(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        *pixel = (u32::from_le_bytes(*pixel) | 0xff00_0000).to_le_bytes();
     }
 }
 
@@ -90,7 +99,7 @@ fn mix(below: &[u8; BLOCK], above: &[u8; BLOCK], alphas: &Alphas) -> [u8; BLOCK]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::paint;
+    use crate::simd::canvas::paint;
     use rstest::rstest;
 
     /// Both compilations of the loop give the formula for every length, with one weight and with a ramp.
