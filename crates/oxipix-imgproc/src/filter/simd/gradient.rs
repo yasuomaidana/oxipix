@@ -49,14 +49,26 @@ fn band_avx2(raw: &[u8], w: usize, first: usize, band: &mut [MaybeUninit<i16>]) 
     band_portable(raw, w, first, band);
 }
 
+type Band = unsafe fn(&[u8], usize, usize, &mut [MaybeUninit<i16>]);
+type Magnitudes = unsafe fn(&[i16]) -> Vec<u8>;
+
+/// `avx2` when the CPU has AVX2, else `portable`. Both are values, so that a test run on either kind of CPU leaves
+/// no line of the choice unrun.
+#[cfg(target_arch = "x86_64")]
+fn widest<K>(avx2: K, portable: K) -> K {
+    is_x86_feature_detected!("avx2")
+        .then_some(avx2)
+        .unwrap_or(portable)
+}
+
 /// [`band_portable`] with the widest vectors of the CPU.
 fn band(raw: &[u8], w: usize, first: usize, out: &mut [MaybeUninit<i16>]) {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 was detected.
-        return unsafe { band_avx2(raw, w, first, out) };
-    }
-    band_portable(raw, w, first, out);
+    let kernel = widest::<Band>(band_avx2, band_portable);
+    #[cfg(not(target_arch = "x86_64"))]
+    let kernel: Band = band_portable;
+    // SAFETY: the only kernel that needs a CPU feature is chosen after detecting it.
+    unsafe { kernel(raw, w, first, out) }
 }
 
 /// The x derivative of the picture `raw`, `w > 0` pixels wide and at least one row high.
@@ -91,11 +103,11 @@ fn magnitudes_avx2(values: &[i16]) -> Vec<u8> {
 /// `|v|` saturated to 255 for every value.
 pub(in crate::filter) fn magnitudes(values: &[i16]) -> Vec<u8> {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 was detected.
-        return unsafe { magnitudes_avx2(values) };
-    }
-    magnitudes_portable(values)
+    let kernel = widest::<Magnitudes>(magnitudes_avx2, magnitudes_portable);
+    #[cfg(not(target_arch = "x86_64"))]
+    let kernel: Magnitudes = magnitudes_portable;
+    // SAFETY: the only kernel that needs a CPU feature is chosen after detecting it.
+    unsafe { kernel(values) }
 }
 
 #[cfg(test)]
