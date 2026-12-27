@@ -2,7 +2,7 @@
 //!
 //! Lines vote with precomputed sine and cosine tables, at one pixel and one degree resolution ([`hough_lines`]) or in
 //! chosen steps over a chosen range of angles ([`hough_lines_with`]), and keep the accumulator cells that are local
-//! maxima of their four neighbours. Circles let every edge pixel vote only
+//! maxima of their four neighbours. [`hough_sharpness`] sums up the same votes per angle. Circles let every edge pixel vote only
 //! along its gradient direction, which turns the three-dimensional search into a two-dimensional one; the
 //! radius of each centre is then read from the distances to the edge pixels around it. Gradient directions
 //! are taken from a Gaussian-smoothed copy (sigma 2).
@@ -12,7 +12,7 @@ mod lines;
 mod params;
 
 pub use circles::{Circle, CircleParams, hough_circles};
-pub use lines::{hough_lines, hough_lines_with};
+pub use lines::{hough_lines, hough_lines_with, hough_sharpness};
 pub use params::{Line, LineError, LineParams};
 #[doc(hidden)]
 pub use params::{column_term, whole_angles};

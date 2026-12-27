@@ -209,3 +209,51 @@ pub fn hough_lines_with(edges: &GrayImage, params: &LineParams) -> Result<Vec<Li
     let grid = Grid::of(sides(edges), params)?;
     Ok(strongest(edges, &grid, params.threshold))
 }
+
+/// How sharply the edge pixels (non-zero pixels of `edges`) gather on lines, for every angle of `params`: the sum of the
+/// squared votes of all distances with more than `params.threshold` votes, as `(theta, sum)`.
+///
+/// Every pixel votes once per angle, so an even spread gives the smallest sum. At the angle of parallel lines or of rows
+/// of print the votes fall on few distances and the sum has a narrow peak. Angles, votes and limits are those of
+/// [`hough_lines_with`]. OpenCV has no such function: `cv::HoughLines` keeps the votes to itself.
+///
+/// # Errors
+///
+/// As [`hough_lines_with`].
+///
+/// # Examples
+///
+/// ```
+/// use image::{GrayImage, Luma};
+/// use oxipix_imgproc::hough::{LineParams, hough_sharpness};
+///
+/// // Rows of dashes that fall by one pixel in 20, which is 2.9 degrees.
+/// let dashes = GrayImage::from_fn(400, 300, |x, y| {
+///     Luma([if (20 * y + 400 - x) % 240 < 20 && x % 7 < 4 { 255 } else { 0 }])
+/// });
+/// let params = LineParams {
+///     rho: 1.0,
+///     theta: 0.1f64.to_radians(),
+///     min_theta: 45f64.to_radians(),
+///     max_theta: 135f64.to_radians(),
+///     threshold: 0,
+/// };
+/// let sharpness = hough_sharpness(&dashes, &params)?;
+/// let (theta, _) = sharpness.iter().max_by_key(|(_, sum)| sum).unwrap();
+/// assert!((theta.to_degrees() - 92.9).abs() < 0.2);
+/// # Ok::<(), oxipix_imgproc::hough::LineError>(())
+/// ```
+pub fn hough_sharpness(
+    edges: &GrayImage,
+    params: &LineParams,
+) -> Result<Vec<(f32, u64)>, LineError> {
+    let grid = Grid::of(sides(edges), params)?;
+    let accumulator = accumulate(edges, &grid);
+    let rows = accumulator.chunks_exact(grid.stride()).skip(1);
+    let squares = |row: &[u32]| {
+        let counted = row.iter().filter(|v| **v > params.threshold);
+        counted.map(|&v| u64::from(v) * u64::from(v)).sum()
+    };
+    let angles = (0..grid.angles.len()).map(|n| grid.angle(n));
+    Ok(angles.zip(rows.map(squares)).collect())
+}
