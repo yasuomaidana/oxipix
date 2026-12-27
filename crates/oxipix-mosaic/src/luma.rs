@@ -45,11 +45,15 @@ channel_mapper!(
     /// Maps each RGB color channel (indices 0..3) independently through a transforming closure.
     ///
     /// A closure that needs the plane as a picture has to copy it; [`map_rgb_planes`] hands it over instead.
+    ///
+    /// The picture is written after the last call, so it is unchanged when the closure panics.
     map_rgb_channels,
     3
 );
 channel_mapper!(
     /// Maps each RGBA channel (indices 0..4) independently through a transforming closure.
+    ///
+    /// The picture is written after the last call, so it is unchanged when the closure panics.
     map_rgba_channels,
     4
 );
@@ -57,7 +61,8 @@ channel_mapper!(
 /// [`map_rgb_channels`] for a closure that works on pictures, such as the filters of `oxipix_imgproc`: it gets each
 /// plane as its own [`GrayImage`], without a copy, and may change it in place and return it.
 ///
-/// A result of another size is ignored and leaves that channel untouched. The alpha channel stays as it is.
+/// A result of another size is ignored and leaves that channel untouched. The alpha channel stays as it is. The picture
+/// is written after the last call, so it is unchanged when the closure panics.
 ///
 /// # Examples
 ///
@@ -165,6 +170,19 @@ mod tests {
         let inverted = |p: &Rgba<u8>| Rgba([255 - p[0], 255 - p[1], 255 - p[2], p[3]]);
         let by_pixel = RgbaImage::from_fn(width, height, |x, y| inverted(img.get_pixel(x, y)));
         assert_eq!((&mapped, &pictures), (&by_pixel, &by_pixel));
+    }
+
+    #[test]
+    fn a_panic_in_the_closure_leaves_the_picture_unchanged() {
+        let mut img = RgbaImage::from_pixel(3, 2, Rgba([10, 20, 30, 77]));
+        let before = img.clone();
+        let last_panics = |c, plane: &[u8], w, h| {
+            assert!(c < 2, "the last call");
+            invert(c, plane, w, h)
+        };
+        let call = std::panic::AssertUnwindSafe(|| map_rgb_channels(&mut img, last_panics));
+        assert!(std::panic::catch_unwind(call).is_err());
+        assert_eq!(img, before);
     }
 
     /// A turned picture has as many pixels as the plane, but not its size.
