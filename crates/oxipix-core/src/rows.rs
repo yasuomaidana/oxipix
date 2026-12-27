@@ -87,6 +87,26 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Sync,
 {
+    banded(min_elements, out, row_len, work, true);
+}
+
+/// [`for_each_shared_band`] in which a thread of the pool takes bands itself as well, like any other caller,
+/// instead of splitting them as a parallel iterator does.
+#[inline(always)]
+pub fn for_each_taken_band<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    banded(min_elements, out, row_len, work, false);
+}
+
+#[inline(always)]
+fn banded<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F, split_on_pool: bool)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
     #[cfg(any(test, feature = "test-hooks"))]
     let min = FORCED_MIN.get().unwrap_or(min_elements);
     #[cfg(not(any(test, feature = "test-hooks")))]
@@ -97,13 +117,18 @@ where
             let per_band = (out.len() / row_len)
                 .div_ceil(rayon::current_num_threads() * SHARED_BANDS_PER_THREAD)
                 .max(1);
-            share_bands(out, per_band * row_len, &|band, rows| {
+            let share = if split_on_pool {
+                share_bands
+            } else {
+                take_bands
+            };
+            share(out, per_band * row_len, &|band, rows| {
                 work(band * per_band, rows)
             });
             return;
         }
     }
-    let _ = (min, row_len);
+    let _ = (min, row_len, split_on_pool);
     work(0, out);
 }
 
@@ -143,6 +168,12 @@ fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &m
             .for_each(|(band, rows)| work(band, rows));
         return;
     }
+    take_bands(out, band_len, work);
+}
+
+/// The calling thread takes bands, starting at once, alongside one task per other thread.
+#[cfg(feature = "parallel")]
+fn take_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
     let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
     let drain = || {
         // The lock is held only to take a band, never while `work` runs.
@@ -364,6 +395,31 @@ mod tests {
             fine_bands_visit_every_row_once(0, 37);
             shared_bands_visit_every_row_once(0, 37);
         });
+    }
+
+    /// A pool thread takes bands itself here; a pool of one thread leaves it all of them.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1)]
+    #[case(3)]
+    fn taken_bands_visit_every_row_once_from_a_pool_thread(#[case] threads: usize) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a pool builds");
+        let mut out = vec![usize::MAX; 111];
+        pool.install(|| {
+            for_each_taken_band(0, &mut out, 3, |first, band| {
+                for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    row.fill(first + k);
+                }
+            });
+        });
+        assert!(
+            out.chunks(3)
+                .enumerate()
+                .all(|(y, row)| row.iter().all(|v| *v == y))
+        );
     }
 
     /// The first row of every band [`for_each_shared_band`] hands out for `rows` rows of 3, after checking that the

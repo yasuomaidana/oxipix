@@ -304,12 +304,27 @@ pub(super) fn run_rows<'a>(
     row_len: usize,
     work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
 ) -> &'a mut [u8] {
+    run_rows_on::<false>(out, threshold, row_len, work)
+}
+
+/// [`run_rows`]; with `TAKEN` a thread of the pool takes bands itself
+/// ([`crate::rows::for_each_taken_band`]).
+pub(super) fn run_rows_on<'a, const TAKEN: bool>(
+    out: OutBuf<'a>,
+    threshold: usize,
+    row_len: usize,
+    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
+) -> &'a mut [u8] {
     let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
         check_slice(band, |buf| work(first, buf));
     };
     // The same threshold in tests and in production; tests force it through `with_min_elements`.
-    crate::rows::for_each_shared_band(threshold, &mut *out.0, row_len, adapter);
-    // SAFETY: `for_each_shared_band` executed `adapter` across all rows and verified every band's slice.
+    if TAKEN {
+        crate::rows::for_each_taken_band(threshold, &mut *out.0, row_len, adapter);
+    } else {
+        crate::rows::for_each_shared_band(threshold, &mut *out.0, row_len, adapter);
+    }
+    // SAFETY: either function executed `adapter` across all rows and verified every band's slice.
     unsafe { out.assume_init() }
 }
 

@@ -60,9 +60,17 @@ fresh output buffer costs the same as a reused one, and 16-byte lanes read the s
 
 On the stack of OXI-173, OXI-176 and OXI-177 (the caller takes bands, eight bands per thread):
 
-- Sharing the bands of a pool thread the way those of an outside caller are shared was tried and withdrawn. Hosted
-  before/after runs on Linux arm64 read `remap` 4K all threads 1.10 to 1.12 times as slow with it, in two runs, and the
-  median cells pass on Linux without it.
+- Sharing the bands of a pool thread the way those of an outside caller are shared, for every kernel, was tried and
+  withdrawn: hosted before/after runs on Linux arm64 read `remap` 4K all threads 1.10 to 1.12 times as slow with it, in
+  two runs. The median alone does it (`for_each_taken_band`).
+- Hosted before/after for that (runs 52123008830, 52123011925, 52123015000), macOS arm64 without `apple-pool`, all
+  threads: our time is 0.71 of before at 451x300, 0.70 at 640x480, 0.91 at 1080p and 0.99 at 4K. No Linux cell is
+  slower in both passes of a run.
+- Still above 1.05 on the hosted 3-vCPU macOS runner without `apple-pool`: 3x3 all threads at 1080p (0.42 ms against
+  OpenCV's 0.34) and at times 640x480 and 4K. With `apple-pool` the same 1080p cell is at par (0.34 ms) and one thread
+  is at or below OpenCV, so what remains is waking rayon's threads, not the kernel.
+- Spaced cells on that runner are not repeatable: with identical code on both sides of a before/after, one build reads
+  0.6 to 2.1 times the other, and a cell fails in one run and passes in the next.
 - One thread: 1080p 0.66 to 0.67, 4K 0.97 to 1.01 (eleven rounds, load 7). The earlier 1.15 at 4K was load.
 - Spaced calls (2 ms between calls) at 451x300 and 640x480 read from 0.7 to 1.7 across sessions with the same binary.
   OpenCV's own time doubles with the machine load, so the ratio moves with it. Fewer helpers woken (1 or 2 instead of
