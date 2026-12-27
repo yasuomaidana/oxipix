@@ -7,7 +7,7 @@
 //! Only the rows that the columns still need are kept, in a ring per band, instead of a whole intermediate picture.
 
 use super::simd;
-use crate::bands::{OutBuf, filled, for_each_band};
+use crate::bands::{OutBuf, filled, for_each_band_within_limit};
 use crate::rows::{PARALLEL_MIN_ELEMENTS, accumulate, clamp_row, pad_row};
 use image::{ImageBuffer, Pixel};
 
@@ -32,7 +32,8 @@ where
         };
         let unit = unit_rows(radius);
         filled(data.len(), |out| {
-            for_each_band(threshold(), out, unit * row_len, |first, band| {
+            let threshold = threshold(data.len());
+            for_each_band_within_limit(threshold, out, unit * row_len, |first, band| {
                 picture.blur(first * unit, band)
             })
         })
@@ -47,13 +48,15 @@ fn unit_rows(radius: usize) -> usize {
     (4 * side).min(side.max(128))
 }
 
-/// Output bytes from which the picture is split. A pool of one thread gets it whole, because every band filters some rows
-/// of its neighbour again.
-fn threshold() -> usize {
+/// Output bytes from which a picture of `len` bytes is split. One thread, in a pool or outside, gets it whole, because
+/// every band filters some rows of its neighbour again. A small picture does not ask for the number of threads: the
+/// question starts the global pool.
+fn threshold(len: usize) -> usize {
     #[cfg(feature = "parallel")]
-    if crate::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
+    if len >= PARALLEL_MIN_ELEMENTS && rayon::current_num_threads() == 1 {
         return usize::MAX;
     }
+    let _ = len;
     PARALLEL_MIN_ELEMENTS
 }
 
@@ -355,7 +358,8 @@ mod tests {
     fn a_pool_of_one_thread_gets_the_whole_picture() {
         let threshold_in = |threads| {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
-            pool.build().expect("a pool").install(threshold)
+            let pool = pool.build().expect("a pool");
+            pool.install(|| threshold(PARALLEL_MIN_ELEMENTS))
         };
         assert_eq!(threshold_in(1), usize::MAX);
         assert_eq!(threshold_in(2), PARALLEL_MIN_ELEMENTS);

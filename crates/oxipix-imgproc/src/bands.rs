@@ -102,6 +102,34 @@ where
     split(threshold, out, row_len, work)
 }
 
+/// [`for_each_band`] for a kernel that keeps to the threads of the caller's rayon pool. The Apple pool, which has a thread
+/// per core, only gets the bands of a caller outside a pool, and only when the global pool is not limited to fewer.
+#[inline(always)]
+pub(crate) fn for_each_band_within_limit<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    // As for `fine_bands`, unit tests stay on rayon. The number of threads is only asked for a large output, because the
+    // question starts the global pool.
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    if crate::rows::on_pool_thread()
+        || out.len() >= effective(threshold) && rayon::current_num_threads() < pool_threads()
+    {
+        return simd::run_rows(out, effective(threshold), row_len, &work);
+    }
+    for_each_band(threshold, out, row_len, work)
+}
+
 /// Threads of the machine, read once.
 pub(crate) fn pool_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
