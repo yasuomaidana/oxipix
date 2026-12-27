@@ -5,7 +5,13 @@
 //! always the earliest run, so no pixel is looked at twice while labelling. Labels are then numbered in
 //! raster order of the first pixel of each component (the order OpenCV uses) while the runs are written
 //! out with one `fill` each and the statistics are added up per run. Every non-zero pixel is foreground.
+//!
+//! With `parallel`, bands of rows are split into runs and joined on their own, then the runs on both sides of each
+//! border between two bands are joined; the labels are written in bands too. The root of a set is its earliest run
+//! whatever the order of the joins, so the result does not depend on the number of threads.
 
+use crate::bands::filled_cells;
+use crate::rows::map_row_bands;
 use image::GrayImage;
 use std::ops::Range;
 
@@ -115,15 +121,31 @@ impl Accumulator {
     }
 }
 
-/// Sets bit `i` of `bits` for every non-zero byte `i` of `row`, 64 bytes per word.
+/// A bit for every byte of `bytes` that is not zero, the first byte in the lowest bit.
+#[inline(always)]
+fn nonzero_bits(bytes: &[u8; 8]) -> u64 {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let bytes = u64::from_le_bytes(*bytes);
+    // The top bit of each byte says whether the byte is not zero; no sum carries into the next byte.
+    let tops = (((bytes & LOW) + LOW) | bytes) & !LOW;
+    // The product puts the bit of byte `i` at `56 + i`.
+    (tops >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56
+}
+
+/// Sets bit `i` of `bits` for every non-zero byte `i` of `row`, 64 bytes per word. At least one zero bit follows the bits
+/// of the row, so every run of ones has an end.
 fn foreground_bits(row: &[u8], bits: &mut Vec<u64>) {
     bits.clear();
-    bits.extend(row.chunks(64).map(|chunk| {
-        chunk
-            .iter()
-            .enumerate()
-            .fold(0u64, |mask, (i, &v)| mask | (u64::from(v != 0) << i))
-    }));
+    let (words, rest) = row.as_chunks::<64>();
+    let word = |bytes: &[u8; 64]| {
+        let (eights, _) = bytes.as_chunks::<8>();
+        let parts = (0..).step_by(8).zip(eights);
+        parts.fold(0, |word, (at, eight)| word | (nonzero_bits(eight) << at))
+    };
+    bits.extend(words.iter().map(word));
+    let mut last = [0; 64];
+    last[..rest.len()].copy_from_slice(rest);
+    bits.push(word(&last));
 }
 
 /// Appends the runs of non-zero pixels of `row` (row number `y`) to `runs`.
@@ -145,13 +167,6 @@ fn push_runs(row: &[u8], y: u32, bits: &mut Vec<u64>, runs: &mut Vec<Run>) {
                 Some(x0) => runs.push(Run { y, x0, x1: x }),
             }
         }
-    }
-    if let Some(x0) = open {
-        runs.push(Run {
-            y,
-            x0,
-            x1: row.len() as u32,
-        });
     }
 }
 
@@ -189,20 +204,68 @@ fn link_rows(runs: &[Run], parent: &mut [u32], prev: Range<usize>, cur: Range<us
     }
 }
 
-/// Splits the picture into runs and joins the runs that touch; returns both.
-fn label_runs(image: &GrayImage, connectivity: Connectivity) -> (Vec<Run>, Vec<u32>) {
-    let width = image.width() as usize;
-    let slack = connectivity.slack();
-    let (mut runs, mut parent) = (Vec::new(), Vec::new());
-    let (mut prev, mut bits) = (0..0, Vec::new());
-    for (y, row) in image.as_raw().chunks_exact(width).enumerate() {
-        let start = runs.len();
-        push_runs(row, y as u32, &mut bits, &mut runs);
-        parent.extend(start as u32..runs.len() as u32);
-        link_rows(&runs, &mut parent, prev, start..runs.len(), slack);
-        prev = start..runs.len();
+/// The runs of some rows, and for each run another one of its set, as in [`find`].
+#[derive(Default)]
+struct Labelled {
+    runs: Vec<Run>,
+    parent: Vec<u32>,
+}
+
+impl Labelled {
+    /// The runs of row `y`.
+    fn row(&self, y: u32) -> Range<usize> {
+        let before = |y: u32| self.runs.partition_point(|run| run.y < y);
+        before(y)..before(y + 1)
     }
-    (runs, parent)
+
+    /// Splits the rows `rows` of the picture into runs and joins the runs that touch.
+    fn of_rows(image: &GrayImage, rows: Range<usize>, slack: u32) -> Self {
+        let width = image.width() as usize;
+        let mut this = Self::default();
+        let (mut prev, mut bits) = (0..0, Vec::new());
+        for y in rows {
+            let start = this.runs.len();
+            let row = &image.as_raw()[y * width..][..width];
+            push_runs(row, y as u32, &mut bits, &mut this.runs);
+            let cur = start..this.runs.len();
+            this.parent.extend(start as u32..cur.end as u32);
+            link_rows(&this.runs, &mut this.parent, prev, cur.clone(), slack);
+            prev = cur;
+        }
+        this
+    }
+
+    /// Adds the runs of the rows below these.
+    fn append(&mut self, below: Self, slack: u32) {
+        let Some(y) = below.runs.first().map(|run| run.y) else {
+            return;
+        };
+        let offset = self.runs.len();
+        self.runs.extend(below.runs);
+        self.parent
+            .extend(below.parent.iter().map(|run| run + offset as u32));
+        // There is a row above: `below` are not the first rows of the picture.
+        let (prev, cur) = (self.row(y - 1), self.row(y));
+        link_rows(&self.runs, &mut self.parent, prev, cur, slack);
+    }
+}
+
+/// Splits the picture into runs and joins the runs that touch.
+fn label_runs(image: &GrayImage, connectivity: Connectivity) -> Labelled {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let slack = connectivity.slack();
+    let bands = map_row_bands(0..height, width, |rows| {
+        Labelled::of_rows(image, rows, slack)
+    });
+    join_bands(bands, slack)
+}
+
+/// The runs of all `bands`, which follow each other from the top of the picture.
+fn join_bands(bands: Vec<Labelled>, slack: u32) -> Labelled {
+    let mut bands = bands.into_iter();
+    let mut all = bands.next().unwrap_or_default();
+    bands.for_each(|band| all.append(band, slack));
+    all
 }
 
 /// Labels the connected components of the non-zero pixels of `image` and measures each one.
@@ -240,8 +303,7 @@ pub fn connected_components_with_stats(
     if width == 0 || height == 0 {
         return (Vec::new(), Vec::new());
     }
-    let (runs, mut parent) = label_runs(image, connectivity);
-    let mut labels = vec![0u32; width * height];
+    let Labelled { runs, mut parent } = label_runs(image, connectivity);
     let mut label_of_run = vec![0u32; runs.len()];
     let mut totals: Vec<Accumulator> = Vec::new();
     for (i, run) in runs.iter().enumerate() {
@@ -252,11 +314,16 @@ pub fn connected_components_with_stats(
         } else {
             label_of_run[i] = label_of_run[root];
         }
-        let label = label_of_run[i];
-        totals[label as usize - 1].add(run);
-        let start = run.y as usize * width + run.x0 as usize;
-        labels[start..start + (run.x1 - run.x0) as usize].fill(label);
+        totals[label_of_run[i] as usize - 1].add(run);
     }
+    let labels = filled_cells(width * height, width, |first, band| {
+        let from = runs.partition_point(|run| (run.y as usize) < first);
+        let to = runs.partition_point(|run| (run.y as usize) < first + band.len() / width);
+        for (run, &label) in runs[from..to].iter().zip(&label_of_run[from..to]) {
+            let row = &mut band[(run.y as usize - first) * width..][..width];
+            row[run.x0 as usize..run.x1 as usize].fill(label);
+        }
+    });
     (labels, totals.iter().map(Accumulator::finish).collect())
 }
 
@@ -377,6 +444,22 @@ mod tests {
         assert_eq!(stats.len() as u32, count);
     }
 
+    /// Eight pixels are tested in one word: neither the value nor the place of a pixel may matter.
+    #[test]
+    fn every_value_but_zero_is_foreground_at_every_place_of_a_word() {
+        for (value, place) in (1..=255).flat_map(|value| (0..8).map(move |place| (value, place))) {
+            let mut bytes = [0; 8];
+            bytes[place] = value;
+            assert_eq!(nonzero_bits(&bytes), 1 << place, "{value} at {place}");
+            let around = bytes.map(|byte| if byte == 0 { value } else { 0 });
+            assert_eq!(
+                nonzero_bits(&around),
+                0xff ^ (1 << place),
+                "{value} not at {place}"
+            );
+        }
+    }
+
     #[test]
     fn a_full_row_is_one_run_whatever_its_width() {
         for width in [1, 63, 64, 65, 128, 200] {
@@ -424,6 +507,42 @@ mod tests {
                 stats.iter().map(|s| u64::from(s.area)).sum::<u64>(),
                 img.pixels().filter(|p| p.0[0] != 0).count() as u64
             );
+        }
+    }
+
+    /// Teeth that only meet in the last row, or a serpentine, so that sets are joined across every border of the bands.
+    #[rstest]
+    #[case::comb(|x, y| x % 2 == 0 || y == 46)]
+    #[case::comb_upside_down(|x, y| x % 2 == 0 || y == 0)]
+    #[case::serpentine(|x, y| y % 2 == 0 || x == if y % 4 == 1 { 60 } else { 0 })]
+    #[case::diagonals(|x, y| (x + y) % 5 == 0)]
+    #[case::empty_bands(|x, y| y % 20 == 3 && x % 7 != 0)]
+    #[case::nothing_above(|_, y| y > 40)]
+    #[case::noise(|x, y| (x * 7919 + y * 104_729) % 13 < 6)]
+    fn bands_give_the_labels_of_one_pass(
+        #[case] foreground: fn(u32, u32) -> bool,
+        #[values(Connectivity::Four, Connectivity::Eight)] connectivity: Connectivity,
+    ) {
+        let img = GrayImage::from_fn(61, 47, |x, y| Luma([u8::from(foreground(x, y))]));
+        let run = |min| {
+            crate::rows::with_min_elements(min, || {
+                connected_components_with_stats(&img, connectivity)
+            })
+        };
+        assert_eq!(run(0), run(usize::MAX));
+        // Without `parallel` there is only one band above.
+        let roots = |rows: usize| -> Vec<(u32, u32, u32, u32)> {
+            let slack = connectivity.slack();
+            let bands = (0..47).step_by(rows);
+            let bands = bands.map(|y| Labelled::of_rows(&img, y..(y + rows).min(47), slack));
+            let Labelled { runs, mut parent } = join_bands(bands.collect(), slack);
+            let numbered = (0..).zip(&runs);
+            numbered
+                .map(|(i, run)| (run.y, run.x0, run.x1, find(&mut parent, i)))
+                .collect()
+        };
+        for rows in [1, 2, 9, 46] {
+            assert_eq!(roots(rows), roots(47), "bands of {rows} rows");
         }
     }
 
