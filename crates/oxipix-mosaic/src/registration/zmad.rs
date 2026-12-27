@@ -207,14 +207,14 @@ pub(super) fn search(
 
     let limit = bounds.iter().map(|b| b.1).fold(f64::MAX, f64::min);
     let mut best = (least, f64::MAX);
-    for (overlap, _) in (least..).zip(&bounds).filter(|(_, b)| b.0 <= limit) {
+    let mut candidates = (least..).zip(&bounds).filter(|(_, b)| b.0 <= limit);
+    // No score is below 0, so blank pages need no second look.
+    while best.1 > 0.0
+        && let Some((overlap, _)) = candidates.next()
+    {
         let score = search.score(overlap as usize);
         if score < best.1 {
             best = (overlap, score);
-        }
-        // No score is below 0, so blank pages need no second look.
-        if best.1 == 0.0 {
-            break;
         }
     }
     best
@@ -268,5 +268,24 @@ mod tests {
         let part = |x, y| image::imageops::crop_imm(&scene, x, y, w, h).to_image();
         let (a, b) = (part(0, 0), part(left, top));
         assert_eq!(search((&a, &b), axis, 12..=39, 50), (17, 0.0));
+    }
+
+    /// Two plain pages score the same for every overlap but for the rounding. The first of the smallest rounded scores
+    /// wins, which is neither the last one nor one that the exact values alone would pick.
+    #[test]
+    fn the_first_of_equal_scores_wins() {
+        let page = |green| RgbaImage::from_pixel(60, 100, image::Rgba([250, green, 250, 255]));
+        let (a, b) = (page(251), page(250));
+        let (overlap, _) = search((&a, &b), OverlapAxis::Vertical, 20..=60, 60);
+        assert_eq!(overlap, 20);
+    }
+
+    /// The sum of differences does not fit in 32 bits, so it has to be taken in blocks.
+    #[test]
+    fn a_line_of_millions_of_samples_does_not_overflow() {
+        let len = 3 << 20;
+        let (a, b) = (vec![765; len], vec![0; len]);
+        let count = len as u64;
+        assert_eq!(distance(&a, &b, -765), (1530 * count, 0));
     }
 }
