@@ -12,8 +12,10 @@ rayon = "1"
 cpu-time = "1"
 
 [features]
-default = ["apple-pool"]
+default = ["apple-pool", "fft"]
 apple-pool = ["oxipix-imgproc/apple-pool"]
+# The transform behind `template`; `run.sh` always turns it on.
+fft = ["oxipix-imgproc/fft"]
 # One feature per kernel family: `run.sh` leaves out a family that does not compile against the measured ref.
 arith = []
 contours = []
@@ -35,6 +37,7 @@ median = []
 morph = []
 ssim = []
 resize = []
+area = []
 undistort = []
 pyrdown = []
 pyrup = []

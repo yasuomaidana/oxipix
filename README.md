@@ -203,6 +203,7 @@ Requires Rust 1.89 or newer.
 | `gpu` | no | wgpu acceleration | yes, filter and warp only |
 | `parallel` | no | threaded kernels (enables `imgproc`) | no |
 | `apple-pool` | yes | on Apple targets, a spinning-then-parking worker pool for `parallel` (enables `imgproc`); no effect elsewhere | no |
+| `fft` | yes | `imgproc::template::match_template`, `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`, the functions that need a Fourier transform (enables `imgproc`) | no |
 
 With `parallel`, these split large outputs (262,144 elements and up) into bands on the rayon pool: box and
 Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`,
@@ -216,8 +217,12 @@ and the warps use it only when they are called from outside a rayon pool, and bo
 limited to fewer threads than the machine has. That pool is the only place with `Box::leak` in the band code, and its
 `unsafe` is contained as ADR-0006 requires; the code that fills buffers without zeroing them, in `oxipix-imgproc` and
 `oxipix-core`, has `unsafe` too, with and without the pool. Disable the pool with
-`default-features = false` (re-enable `mosaic`, `vectorize` and `imgproc` as needed) and the bands take the portable
-rayon path; the pool code is then not compiled.
+`default-features = false` (re-enable `mosaic`, `vectorize`, `imgproc` and `fft` as needed) and the bands take the
+portable rayon path; the pool code is then not compiled.
+
+Without `fft` (`main` only; for example `default-features = false, features = ["imgproc", "mosaic"]`) the functions in its
+row are absent, and `zaft` with its dependencies (`novtb`, `core_affinity` and, on Windows, `winapi` with prebuilt import
+libraries) is not in the dependency tree. No other result changes.
 
 ## Quickstart
 
