@@ -61,10 +61,15 @@ where
 }
 
 /// [`for_each_band`] for a kernel that stays on a rayon pool of one thread: the caller asked for one thread, so the
-/// Apple pool, which has its own, is left alone.
+/// Apple pool, which has its own, is left alone. There, an output of `single` elements or more is still cut into
+/// bands, for a kernel whose scratch grows with them; `usize::MAX` hands over all rows at once.
+///
+/// Only a thread that is already in a pool asks for the number of threads: the question starts the global pool, which
+/// the program may still want to set up.
 #[inline(always)]
 pub(crate) fn for_each_band_unless_single<'a, F>(
     threshold: usize,
+    single: usize,
     out: OutBuf<'a>,
     row_len: usize,
     work: F,
@@ -72,16 +77,11 @@ pub(crate) fn for_each_band_unless_single<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    // As for `fine_bands`, unit tests stay on rayon.
-    #[cfg(all(
-        feature = "apple-pool",
-        feature = "parallel",
-        target_vendor = "apple",
-        not(test)
-    ))]
+    #[cfg(feature = "parallel")]
     if crate::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
-        return simd::run_rows(out, effective(threshold), row_len, &work);
+        return simd::run_rows(out, effective(single), row_len, &work);
     }
+    let _ = single;
     for_each_band(threshold, out, row_len, work)
 }
 
@@ -270,7 +270,7 @@ mod tests {
     }
 
     /// Fills every row of the band with a value that depends on the number of the row.
-    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+    #[cfg(feature = "parallel")]
     fn stamp<const N: usize>(first: usize, band: OutBuf<'_>) -> &mut [u8] {
         band.write_rows(N, |k, row| {
             let v = ((first + k) % 251) as u8 + 1;
@@ -279,9 +279,37 @@ mod tests {
     }
 
     /// What [`stamp`] leaves in `rows` rows of `N` bytes.
-    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+    #[cfg(feature = "parallel")]
     fn stamped<const N: usize>(rows: usize) -> Vec<u8> {
         (0..rows).flat_map(|r| [(r % 251) as u8 + 1; N]).collect()
+    }
+
+    /// The first rows of the bands of 64 rows of 8 bytes, in a rayon pool of one thread.
+    #[cfg(feature = "parallel")]
+    fn bands_in_a_pool_of_one(single: usize) -> Vec<usize> {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+        let firsts = std::sync::Mutex::new(Vec::new());
+        let out = pool.expect("a pool").install(|| {
+            crate::rows::with_min_elements(single, || {
+                let caller = std::thread::current().id();
+                filled(512, |buf| {
+                    for_each_band_unless_single(0, single, buf, 8, |first, band| {
+                        assert_eq!(std::thread::current().id(), caller);
+                        firsts.lock().expect("no panic").push(first);
+                        stamp::<8>(first, band)
+                    })
+                })
+            })
+        });
+        assert_eq!(out, stamped::<8>(64));
+        firsts.into_inner().expect("no panic")
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_pool_of_one_thread_gets_all_rows_at_once_unless_asked_for_bands() {
+        assert_eq!(bands_in_a_pool_of_one(usize::MAX), [0]);
+        assert_eq!(bands_in_a_pool_of_one(0), [0, 8, 16, 24, 32, 40, 48, 56]);
     }
 
     /// Dispatches `256 * 1024` bytes while recording whether a worker thread ran any band.

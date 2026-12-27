@@ -125,6 +125,11 @@ fn area_whole(image: &RgbImage) -> Vec<u8> {
     resize_area(&page, 32, 15).into_raw()
 }
 
+#[cfg(feature = "parallel")]
+fn area_half(image: &RgbImage) -> Vec<u8> {
+    resize_area(image, image.width() / 2, image.height() / 2).into_raw()
+}
+
 fn area_fractional(image: &RgbImage) -> Vec<u8> {
     resize_area(image, 70, 43).into_raw()
 }
@@ -192,6 +197,25 @@ fn grey_pictures_agree_too() {
     let grey: GrayImage = noise(70, 50, 5);
     let run = |min| with_min_elements(min, || blur::gaussian_blur(&grey, 1.1).into_raw());
     assert_eq!(run(usize::MAX), run(0));
+}
+
+/// A pool of one thread hands every kernel all rows at once; the bytes stay the same.
+#[cfg(feature = "parallel")]
+#[rstest]
+#[case(kleidi_down)]
+#[case(kleidi_up)]
+#[case(portable_down)]
+#[case(exact_up)]
+#[case(area_half)]
+#[case(area_whole)]
+#[case(area_fractional)]
+#[case(area_up)]
+#[case(carotene_down)]
+fn a_pool_of_one_thread_gives_the_sequential_bytes(#[case] kernel: Kernel) {
+    let image = picture();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+    let alone = pool.expect("a pool").install(|| kernel(&image));
+    assert_eq!(alone, with_min_elements(usize::MAX, || kernel(&image)));
 }
 
 /// The FFT kernels band rows, columns and the peak search; every band must give the sequential answer exactly.

@@ -29,6 +29,7 @@ mod simd;
 #[doc(hidden)]
 pub use exact::exact_axis;
 
+use crate::bands::for_each_band_unless_single;
 use image::{ImageBuffer, Pixel};
 use simd::OutBuf;
 
@@ -37,21 +38,12 @@ use simd::OutBuf;
 /// the time it takes one.
 const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
 
-/// [`crate::bands::for_each_band`] for the resize kernels.
-pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+/// The bands of the resize kernels. A pool of one thread gets all rows at once, without the machinery that splits them.
+pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    #[cfg(feature = "parallel")]
-    if rayon::current_num_threads() > 1 {
-        return crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
-    }
-    // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
-    let _ = (PARALLEL_MIN_ELEMENTS, row_len);
-    let (start, len) = (out.as_mut_ptr().cast_const(), out.len());
-    let done = work(0, out);
-    assert!(done.as_ptr() == start && done.len() == len);
-    done
+    for_each_band_unless_single(PARALLEL_MIN_ELEMENTS, usize::MAX, out, row_len, work)
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
