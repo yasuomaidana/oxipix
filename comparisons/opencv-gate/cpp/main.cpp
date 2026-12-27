@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <sys/resource.h>
 #include "common.hpp"
 
 static std::string g_data, g_size;
@@ -41,7 +42,14 @@ static double cpu_ms() {
     clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
     return 1e3 * static_cast<double>(t.tv_sec) + 1e-6 * static_cast<double>(t.tv_nsec);
 }
+static long g_calls = 0;
+static long minor_faults() {
+    rusage u{};
+    getrusage(RUSAGE_SELF, &u);
+    return u.ru_minflt;
+}
 static double batch(double (*now)(), int calls, const Op& op) {
+    g_calls += calls;
     double start = now();
     for (int i = 0; i < calls; ++i) op(nullptr);
     return (now() - start) / calls;
@@ -80,7 +88,12 @@ int main(int argc, char** argv) {
     Op op = build(argv[2]);
     Digest d{};
     op(&d);
+    for (int i = 0; i < 3; ++i) op(nullptr);
+    long before = minor_faults();
+    g_calls = 0;
     double ms = mode == "spaced" ? spaced(op) : sample(mode == "one" ? cpu_ms : wall_ms, op);
+    // `sample` and `spaced` each make one call outside `batch`.
+    if (std::getenv("CVG_DIAG")) std::cerr << "faults_per_call " << double(minor_faults() - before) / double(g_calls + 1) << " calls " << g_calls + 1 << "\n";
     std::cout.precision(12);
     std::cout << "{\"ms\": " << ms << ", \"w\": " << d.w << ", \"h\": " << d.h << ", \"mean\": " << d.mean << "}\n";
     return 0;
