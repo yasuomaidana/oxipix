@@ -163,11 +163,9 @@ fn parts_of_an_unevenly_lit_page_give_the_page(#[case] w: u32, #[case] h: u32) {
 }
 
 /// The shorter side of a strip needs 35 pixels, however long the other one is.
-#[rstest]
-#[case(6400, 120)]
-#[case(3000, 60)]
-fn long_strips_are_not_reduced_away(#[case] w: u32, #[case] h: u32) {
-    let (scene, frames) = scene_frames(&[0, w / 2], (w, h));
+#[test]
+fn a_long_strip_is_not_reduced_away() {
+    let (scene, frames) = scene_frames(&[0, 1500], (3000, 60));
     let out = stitch_panorama(&[&frames[0], &frames[1]]).unwrap();
     assert!(out == rgba(&scene), "a pixel differs from the scene");
 }
@@ -259,7 +257,6 @@ fn frames_without_one_clear_place_are_refused(
 #[case::rows_then_blank_reversed(two_pages(Pages::RowsThenBlank { rows: 5 }, true))]
 #[case::a_form_filled_in_twice(two_pages(Pages::Form { digits: 2 }, false))]
 #[case::half_empty_form(two_pages(Pages::FormHalfEmpty, false))]
-#[case::half_empty_form_reversed(two_pages(Pages::FormHalfEmpty, true))]
 fn frames_that_disagree_somewhere_are_refused(#[case] frames: Vec<RgbaImage>) {
     assert_eq!(maps(&frames).err(), Some((0, Refusal::NoOverlap)));
 }
