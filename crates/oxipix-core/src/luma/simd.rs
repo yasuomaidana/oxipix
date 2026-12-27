@@ -1,21 +1,28 @@
 //! Grey rows with AVX2 (chosen at run time) and NEON.
 //!
-//! The compiler vectorises the plain formula in 32-bit lanes with a division, or a shuffle per colour, which takes two to
-//! three times as many instructions. Both kernels here take the weighted sum divided by 8, which fits 16 bits,
-//! and turn it into the grey level with one rounding multiplication by [`FACTOR`].
+//! The compiler vectorises the plain formula in 32-bit lanes, which takes two to three times as many instructions.
+//! Both kernels here take the weighted sum divided by 8, which fits 16 bits, and turn it into the grey level with one
+//! rounding multiplication by [`FACTOR`].
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::rgb_to_luma_u8;
-use crate::pixels::Rgba;
+use crate::pixels::{Rgba, simd::planes_from};
 use std::mem::MaybeUninit;
 
 /// `n / 125` is `((n * FACTOR + 2^14) >> 15) >> 6` for every `n` up to 31875, the largest weighted sum divided by 8.
 #[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
 const FACTOR: i16 = 16777;
 
+/// The grey level of every pixel.
+pub(super) fn grey(pixels: &[Rgba]) -> Vec<u8> {
+    // SAFETY: `grey_part` writes the grey level of every pixel it gets.
+    let [grey] = unsafe { planes_from(pixels, |from, [to]| grey_part(from, to)) };
+    grey
+}
+
 /// Writes the grey level of every pixel to `out`, which is as long as `pixels`.
-pub(super) fn grey(pixels: &[Rgba], out: &mut [MaybeUninit<u8>]) {
+fn grey_part(pixels: &[Rgba], out: &mut [MaybeUninit<u8>]) {
     assert_eq!(pixels.len(), out.len());
     let done = arch::grey(pixels, out);
     for (o, &[r, g, b, _]) in out[done..].iter_mut().zip(&pixels[done..]) {

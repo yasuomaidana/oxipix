@@ -171,7 +171,7 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 | `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
 | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
 | `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
-| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels`, `MosaicError` | helpers |
+| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels`, `MosaicError` | helpers |
 
 ### Vectorize (`vectorize`)
 

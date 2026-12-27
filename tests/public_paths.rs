@@ -22,6 +22,7 @@ mod mosaic {
     use oxipix::mosaic::{estimate_orthogonal_drift_ecc, map_rgb_channels, map_rgba_channels, rgb_to_luma_u8};
     use oxipix::mosaic::{rgba_to_luma_vec, stitch_frames_feathered, stitch_pair_horizontal};
     use oxipix::mosaic::{stitch_pair_vertical, stitch_panorama, unwarp_quad_rgba};
+    use oxipix::mosaic::map_rgb_planes;
     use oxipix::mosaic::{error, luma, panorama, perspective, registration, stitch};
 }
 

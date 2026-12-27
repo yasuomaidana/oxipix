@@ -2,7 +2,7 @@
 
 mod simd;
 
-use crate::pixels::{pixels, simd::planes_from};
+use crate::pixels::pixels;
 use image::RgbaImage;
 
 /// Calculates ITU-R BT.601 perceived luminance for an RGB triple.
@@ -17,9 +17,7 @@ pub fn rgb_to_luma_u8(r: u8, g: u8, b: u8) -> u8 {
 /// With the `parallel` feature, large pictures are split among the threads of the rayon pool.
 #[must_use]
 pub fn rgba_to_luma_vec(img: &RgbaImage) -> Vec<u8> {
-    // SAFETY: `simd::grey` writes the grey level of every pixel it gets.
-    let [grey] = unsafe { planes_from(pixels(img), |from, [to]| simd::grey(from, to)) };
-    grey
+    simd::grey(pixels(img))
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `pixels`: internal split and merge of RGBA pixels and byte planes, on row bands with `parallel` (OXI-210).
 - `rows::on_pool_thread`: whether the calling thread belongs to a rayon pool (OXI-170).
 - `rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
 - `rows::for_each_shared_band`: about eight bands per thread with the calling thread taking part, for short kernels

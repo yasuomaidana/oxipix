@@ -39,7 +39,7 @@ assert_eq!(page.dimensions(), (40, 50));
 | `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
 | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
 | `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
-| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels`, `MosaicError` | helpers |
+| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels`, `MosaicError` | helpers |
 
 Behaviours to know about are listed under [known limitations](https://github.com/yasuomaidana/oxipix#known-limitations).
 
