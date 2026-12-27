@@ -6,6 +6,7 @@ use super::blocks::{Block, Comparison, inside};
 use super::homography::apply;
 use image::GrayImage;
 use std::collections::BTreeSet;
+use std::f64::consts::SQRT_2;
 
 /// Correlation, relative to what the noise leaves possible, from which a square shows the same in both frames.
 const ALIKE: f32 = 0.7;
@@ -199,10 +200,11 @@ impl Comparison<'_> {
     pub(super) fn survey(&self, ink: f32) -> Survey {
         let (w, h) = self.earlier.picture.dimensions();
         let (half, later) = (self.side / 2, self.later.picture.dimensions());
+        // The later frame may be turned: a corner of the square that is outside it would be black there.
         let shown = |(row, column): &(usize, usize)| {
             let p = ((column * half) as f64, (row * half) as f64);
             inside(p, (w, h), (half + REACH) as f64)
-                && inside(apply(&self.back, p), later, half as f64)
+                && inside(apply(&self.back, p), later, half as f64 * SQRT_2)
         };
         let (rows, columns) = (h as usize / half, w as usize / half);
         let lattice = (0..rows * columns).map(|i| (i / columns, i % columns));
@@ -333,6 +335,15 @@ mod tests {
         assert!(survey(&take(false, [5, 6, 7, 8])).differ.is_empty());
         let word = survey(&take(true, [5, 6, 7, 8])).largest_difference();
         assert!(word > 5, "{word} squares");
+    }
+
+    #[test]
+    fn a_turned_frame_shows_nothing_beyond_its_edge() {
+        let blank = frame(GrayImage::from_pixel(300, 300, image::Luma([200])));
+        let (sin, cos) = 0.1f64.sin_cos();
+        let turned = [cos, -sin, 60.0, sin, cos, 40.0, 0.0, 0.0, 1.0];
+        let compared = Comparison::new(&blank, &blank, &turned).unwrap();
+        assert!(compared.fine().survey(FAINT).differ.is_empty());
     }
 
     /// Else a faint page of rows that repeat has no print at the other offsets, and the first one found is taken.
