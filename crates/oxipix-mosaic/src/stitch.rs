@@ -5,7 +5,7 @@ mod pair;
 
 use super::error::MosaicError;
 use super::registration::OverlapAxis;
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 use oxipix_core::rows::for_each_band;
 
 /// Merges two vertically overlapping document image sections into a unified canvas.
@@ -50,50 +50,6 @@ fn check_dimensions(
     })
 }
 
-/// Where two sections sit on the shared canvas.
-struct PairLayout {
-    axis: OverlapAxis,
-    /// Overlap clamped to both sections' extents along the axis.
-    overlap: u32,
-    /// Position along the axis where the second section starts.
-    seam_start: u32,
-    width: u32,
-    height: u32,
-}
-
-impl PairLayout {
-    fn new(first: &RgbaImage, second: &RgbaImage, overlap: u32, axis: OverlapAxis) -> Self {
-        let (w1, h1) = first.dimensions();
-        let (w2, h2) = second.dimensions();
-        // Along the axis the extents add up minus the overlap; across it the larger one wins.
-        let (extent1, extent2, across) = match axis {
-            OverlapAxis::Vertical => (h1, h2, w1.max(w2)),
-            OverlapAxis::Horizontal => (w1, w2, h1.max(h2)),
-        };
-        let overlap = overlap.min(extent1).min(extent2);
-        let along = extent1 + extent2 - overlap;
-        let (width, height) = match axis {
-            OverlapAxis::Vertical => (across, along),
-            OverlapAxis::Horizontal => (along, across),
-        };
-        Self {
-            axis,
-            overlap,
-            seam_start: extent1 - overlap,
-            width,
-            height,
-        }
-    }
-
-    /// Canvas position of the second section's pixel `(x, y)` and its depth into the overlap.
-    fn place(&self, x: u32, y: u32) -> (u32, u32, u32) {
-        match self.axis {
-            OverlapAxis::Vertical => (x, self.seam_start + y, y),
-            OverlapAxis::Horizontal => (self.seam_start + x, y, x),
-        }
-    }
-}
-
 /// Cross-fades `second` over `first` along `axis`; the overlap is clamped to both extents.
 fn stitch_pair(
     first: &RgbaImage,
@@ -102,33 +58,19 @@ fn stitch_pair(
     axis: OverlapAxis,
 ) -> Result<RgbaImage, MosaicError> {
     check_dimensions(first, second, axis)?;
-    let layout = PairLayout::new(first, second, overlap, axis);
-    let size = (layout.width, layout.height);
-    if axis == OverlapAxis::Vertical {
-        return Ok(pair::stitch_down(first, second, layout.overlap, size));
-    }
-
-    let mut canvas = RgbaImage::from_pixel(layout.width, layout.height, Rgba([255, 255, 255, 255]));
-    image::imageops::replace(&mut canvas, first, 0, 0);
-
-    for (x, y, pixel) in second.enumerate_pixels() {
-        let (canvas_x, canvas_y, depth) = layout.place(x, y);
-        let out = if depth < layout.overlap {
-            let alpha = depth as f32 / layout.overlap as f32;
-            feather(canvas.get_pixel(canvas_x, canvas_y), pixel, alpha)
-        } else {
-            *pixel
-        };
-        canvas.put_pixel(canvas_x, canvas_y, out);
-    }
-
-    Ok(canvas)
-}
-
-/// Linear blend of the colour channels; the result is opaque.
-fn feather(below: &Rgba<u8>, above: &Rgba<u8>, alpha: f32) -> Rgba<u8> {
-    let mix = |c: usize| ((1.0 - alpha) * f32::from(below[c]) + alpha * f32::from(above[c])) as u8;
-    Rgba([mix(0), mix(1), mix(2), 255])
+    let (w1, h1) = first.dimensions();
+    let (w2, h2) = second.dimensions();
+    // Along the axis the extents add up minus the overlap; across it the larger one wins.
+    Ok(match axis {
+        OverlapAxis::Vertical => {
+            let overlap = overlap.min(h1).min(h2);
+            pair::stitch_down(first, second, overlap, (w1.max(w2), h1 + h2 - overlap))
+        }
+        OverlapAxis::Horizontal => {
+            let overlap = overlap.min(w1).min(w2);
+            pair::stitch_across(first, second, overlap, (w1 + w2 - overlap, h1.max(h2)))
+        }
+    })
 }
 
 /// Largest canvas `stitch_frames_feathered` will allocate, in pixels.
@@ -278,6 +220,7 @@ pub fn stitch_frames_feathered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgba;
 
     fn solid(w: u32, h: u32, v: u8) -> RgbaImage {
         RgbaImage::from_pixel(w, h, Rgba([v, v, v, 255]))

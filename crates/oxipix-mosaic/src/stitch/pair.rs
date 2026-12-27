@@ -1,6 +1,6 @@
 //! Two sections on one canvas: rows of the first, a cross-fade over the shared part and rows of the second.
 
-use super::fade::{BLOCK, fade};
+use super::fade::{Alphas, fade};
 use crate::canvas::{Strip, paint};
 use image::RgbaImage;
 use std::ops::Range;
@@ -46,24 +46,49 @@ pub(super) fn stitch_down(
     let white = vec![255; row_len];
     paint(size, |rows, strip| {
         copy_padded(strip, first, clip(&rows, 0..seam), &white[first_len..]);
-        let mut line = vec![0; second_len];
         for depth in clip(&rows, seam..end) {
-            let alphas = [[depth as f32 / overlap as f32; BLOCK]];
+            let alphas = Alphas::even(depth, overlap);
             let (below, above) = (row(first, seam + depth), row(second, depth));
-            let (shared, beside) = line.split_at_mut(common);
-            fade(shared, &below[..common], &above[..common], &alphas);
+            fade(strip, &below[..common], &above[..common], &alphas);
             // Beside a narrower first section the second one fades in over white.
-            fade(
-                beside,
-                &white[common..second_len],
-                &above[common..],
-                &alphas,
-            );
-            strip.copy(&line);
+            let beside = &white[common..second_len];
+            fade(strip, beside, &above[common..], &alphas);
             strip.copy(&below[common..]);
         }
         let own = clip(&rows, end..size.1 as usize);
         let own = own.start + overlap..own.end + overlap;
         copy_padded(strip, second, own, &white[second_len..]);
+    })
+}
+
+/// `second` to the right of `first`, sharing `overlap` columns, on a canvas of `size` that is as high as the higher
+/// one. Neither section is empty and both are at least `overlap` columns wide.
+pub(super) fn stitch_across(
+    first: &RgbaImage,
+    second: &RgbaImage,
+    overlap: u32,
+    size: (u32, u32),
+) -> RgbaImage {
+    let shared = overlap as usize * 4;
+    let seam = first.width() as usize * 4 - shared;
+    let white = vec![255; size.0 as usize * 4];
+    let alphas = Alphas::ramp(overlap as usize);
+    paint(size, |rows, strip| {
+        for y in rows {
+            let below = if y < first.height() as usize {
+                row(first, y)
+            } else {
+                &white[..seam + shared]
+            };
+            if y < second.height() as usize {
+                let above = row(second, y);
+                strip.copy(&below[..seam]);
+                fade(strip, &below[seam..], &above[..shared], &alphas);
+                strip.copy(&above[shared..]);
+            } else {
+                strip.copy(below);
+                strip.copy(&white[seam + shared..]);
+            }
+        }
     })
 }

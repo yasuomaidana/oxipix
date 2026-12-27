@@ -2,85 +2,129 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use crate::canvas::Strip;
+
 /// Bytes that are blended at once.
-pub(super) const BLOCK: usize = 32;
+const BLOCK: usize = 32;
 
-/// How much of the upper row each byte of a block shows.
-pub(super) type Alphas = [f32; BLOCK];
+/// How much of the upper row each byte of a block shows, from 0 to 1.
+pub(super) struct Alphas([f32; BLOCK]);
 
-/// Blends the colours of `above` over those of `below` into `out`, opaque. All three are equally long rows of RGBA
-/// pixels. `alphas` has the weights of every block of the row, or one block of weights for all of them.
-pub(super) fn fade(out: &mut [u8], below: &[u8], above: &[u8], alphas: &[Alphas]) {
+impl Alphas {
+    /// The weights `depth(byte) / overlap` of a block, at most 1.
+    fn new(overlap: usize, depth: impl Fn(usize) -> usize) -> Self {
+        // `min` also turns the NaN of an empty overlap into a 1.
+        Self(std::array::from_fn(|byte| {
+            (depth(byte) as f32 / overlap as f32).min(1.0)
+        }))
+    }
+
+    /// The same weight, `depth / overlap`, for a whole row.
+    pub(super) fn even(depth: usize, overlap: usize) -> [Self; 1] {
+        [Self::new(overlap, |_| depth)]
+    }
+
+    /// Weights for a row of `overlap` pixels that grow with every pixel.
+    pub(super) fn ramp(overlap: usize) -> Vec<Self> {
+        (0..(overlap * 4).div_ceil(BLOCK))
+            .map(|k| Self::new(overlap, |byte| (k * BLOCK + byte) / 4))
+            .collect()
+    }
+}
+
+/// Writes the colours of `above` blended over those of `below`, opaque. Both are equally long rows of RGBA pixels.
+/// `alphas` has the weights of every block of the row, or one block of weights for all of them.
+pub(super) fn fade(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU reports AVX2, the only thing the function asks for.
-        unsafe { fade_avx2(out, below, above, alphas) };
+        unsafe { fade_avx2(strip, below, above, alphas) };
         return;
     }
-    fade_blocks(out, below, above, alphas);
+    fade_blocks(strip, below, above, alphas);
 }
 
 /// [`fade_blocks`], compiled for AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn fade_avx2(out: &mut [u8], below: &[u8], above: &[u8], alphas: &[Alphas]) {
-    fade_blocks(out, below, above, alphas);
+fn fade_avx2(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
+    fade_blocks(strip, below, above, alphas);
 }
 
 #[inline(always)]
-fn fade_blocks(out: &mut [u8], below: &[u8], above: &[u8], alphas: &[Alphas]) {
-    let step = usize::from(alphas.len() > 1);
-    let (blocks, rest) = out.as_chunks_mut::<BLOCK>();
-    let (below, rest_below) = below.as_chunks::<BLOCK>();
-    let (above, rest_above) = above.as_chunks::<BLOCK>();
-    let last = blocks.len();
-    for (k, ((out, below), above)) in blocks.iter_mut().zip(below).zip(above).enumerate() {
-        mix(out, below, above, &alphas[k * step]);
+fn fade_blocks(strip: &mut Strip, below: &[u8], above: &[u8], alphas: &[Alphas]) {
+    let (blocks_below, rest_below) = below.as_chunks::<BLOCK>();
+    let (blocks_above, rest_above) = above.as_chunks::<BLOCK>();
+    let blocks = blocks_below.iter().zip(blocks_above);
+    // Two loops, because the compiler keeps a weight that stays the same in a register.
+    if let [alphas] = alphas {
+        blocks.for_each(|(below, above)| strip.copy(&mix(below, above, alphas)));
+    } else {
+        blocks
+            .zip(alphas)
+            .for_each(|((below, above), alphas)| strip.copy(&mix(below, above, alphas)));
     }
-    if !rest.is_empty() {
-        mix(rest, rest_below, rest_above, &alphas[last * step]);
+    if let (false, Some(alphas)) = (rest_below.is_empty(), alphas.last()) {
+        let (mut below, mut above) = ([0; BLOCK], [0; BLOCK]);
+        below[..rest_below.len()].copy_from_slice(rest_below);
+        above[..rest_above.len()].copy_from_slice(rest_above);
+        strip.copy(&mix(&below, &above, alphas)[..rest_below.len()]);
     }
 }
 
-/// One block, or the shorter one at the end of a row.
+/// `(1 - alpha) * below + alpha * above`, rounded down, with an opacity of 255.
 #[inline(always)]
-fn mix(out: &mut [u8], below: &[u8], above: &[u8], alphas: &Alphas) {
-    for (((out, b), a), alpha) in out.iter_mut().zip(below).zip(above).zip(alphas) {
-        *out = ((1.0 - alpha) * f32::from(*b) + alpha * f32::from(*a)) as u8;
+fn mix(below: &[u8; BLOCK], above: &[u8; BLOCK], alphas: &Alphas) -> [u8; BLOCK] {
+    let mut out = [0; BLOCK];
+    for (((out, b), a), alpha) in out.iter_mut().zip(below).zip(above).zip(&alphas.0) {
+        let blend = (1.0 - alpha) * f32::from(*b) + alpha * f32::from(*a);
+        // SAFETY: `Alphas::new`, the only way to make one, gives weights from 0 to 1, so the blend of two bytes is a
+        // number from 0 to 255 plus a rounding error far below 1, which an `i32` holds.
+        *out = unsafe { blend.to_int_unchecked::<i32>() } as u8;
     }
     for pixel in out.as_chunks_mut::<4>().0 {
-        pixel[3] = 255;
+        *pixel = (u32::from_le_bytes(*pixel) | 0xff00_0000).to_le_bytes();
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::paint;
     use rstest::rstest;
 
     /// Both compilations of the loop give the formula for every length, with one weight and with a ramp.
     #[rstest]
-    #[case::one_weight(1)]
-    #[case::a_ramp(5)]
-    fn every_pixel_is_the_truncated_blend(#[case] blocks: usize) {
-        let alphas: Vec<Alphas> = (0..blocks)
-            .map(|k| std::array::from_fn(|i| ((k * BLOCK + i) / 4) as f32 / 41.0))
-            .collect();
+    #[case::one_weight(|_| Alphas::even(13, 41).into(), |_, _| 13.0 / 41.0)]
+    #[case::a_ramp(Alphas::ramp, |x, width| x as f32 / width as f32)]
+    fn every_pixel_is_the_truncated_blend(
+        #[case] alphas: fn(usize) -> Vec<Alphas>,
+        #[case] alpha: fn(usize, usize) -> f32,
+    ) {
         let below: Vec<u8> = (0..160).map(|i| (i * 37 % 256) as u8).collect();
         let above: Vec<u8> = (0..160).map(|i| (i * 91 % 253) as u8).collect();
-        for len in (0..=160).step_by(4) {
-            let want: Vec<u8> = (0..len)
-                .map(|i| {
-                    let alpha = alphas[i / BLOCK % blocks][i % BLOCK];
-                    let blend = (1.0 - alpha) * f32::from(below[i]) + alpha * f32::from(above[i]);
-                    if i % 4 == 3 { 255 } else { blend as u8 }
-                })
-                .collect();
+        for width in 1..=40 {
+            let blend = |i: usize| {
+                let alpha = alpha(i / 4, width);
+                let v = (1.0 - alpha) * f32::from(below[i]) + alpha * f32::from(above[i]);
+                if i % 4 == 3 { 255 } else { v as u8 }
+            };
+            let want: Vec<u8> = (0..width * 4).map(blend).collect();
             for run in [fade, fade_blocks] {
-                let mut out = vec![0; len];
-                run(&mut out, &below[..len], &above[..len], &alphas);
-                assert_eq!(out, want);
+                let (below, above) = (&below[..width * 4], &above[..width * 4]);
+                let out = paint((width as u32, 1), |_, strip| {
+                    run(strip, below, above, &alphas(width));
+                });
+                assert_eq!(out.into_raw(), want);
             }
         }
+    }
+
+    #[test]
+    fn weights_are_numbers_up_to_one_whatever_the_overlap() {
+        assert_eq!(Alphas::even(0, 0)[0].0, [1.0; BLOCK]);
+        assert_eq!(Alphas::even(9, 3)[0].0, [1.0; BLOCK]);
+        assert!(Alphas::ramp(0).is_empty());
     }
 }

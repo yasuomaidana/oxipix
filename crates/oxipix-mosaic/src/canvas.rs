@@ -19,6 +19,7 @@ pub(crate) struct Strip<'a> {
 
 impl Strip<'_> {
     /// Writes `bytes` after what has been written.
+    #[inline(always)]
     pub(crate) fn copy(&mut self, bytes: &[u8]) {
         let slots = &mut self.slots[self.written..][..bytes.len()];
         // SAFETY: `slots` is as long as `bytes`, and cannot overlap it because it is borrowed mutably. A `u8` is a
