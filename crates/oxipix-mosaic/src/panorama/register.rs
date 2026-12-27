@@ -135,28 +135,32 @@ fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, Survey)> {
     None
 }
 
-/// Pairs of corners that look the same but that `map` does not bring together.
-fn look_alikes(earlier: &Frame, later: &Frame, map: &Mat3) -> Vec<Match> {
+/// Pairs of corners, later and earlier, that look the same but that `map` does not bring together. Four bytes a pair,
+/// and at most `SAMPLE` times the corners of the earlier frame.
+fn look_alikes(earlier: &Frame, later: &Frame, map: &Mat3) -> Vec<(u16, u16)> {
     let mut pairs = Vec::new();
     let step = later.points.len().div_ceil(SAMPLE).max(1);
-    let sample = later.points.iter().zip(&later.descriptors).step_by(step);
-    for (from, own) in sample {
-        let at = apply(map, *from);
-        let others = earlier.points.iter().zip(&earlier.descriptors);
+    for from in (0..later.points.len()).step_by(step) {
+        let (at, own) = (apply(map, later.points[from]), &later.descriptors[from]);
+        let others = earlier.points.iter().zip(&earlier.descriptors).enumerate();
         pairs.extend(
             others
-                .filter(|(to, other)| hamming(own, other) <= SAME_LOOK && distance(at, **to) > BIN)
-                .map(|(to, _)| (*from, *to)),
+                .filter(|(_, (to, other))| {
+                    hamming(own, other) <= SAME_LOOK && distance(at, **to) > BIN
+                })
+                .map(|(to, _)| (from as u16, to as u16)),
         );
     }
     pairs
 }
 
 /// The other places at which most look-alikes would bring the frames together: for each one those pairs.
-fn rivals(pairs: &[Match], map: &Mat3) -> Vec<Vec<Match>> {
-    let offset = |m: &Match| {
-        let at = apply(map, m.0);
-        (m.1.0 - at.0, m.1.1 - at.1)
+fn rivals(earlier: &Frame, later: &Frame, map: &Mat3) -> Vec<Vec<Match>> {
+    let pairs = look_alikes(earlier, later, map);
+    let places: Vec<_> = later.points.iter().map(|p| apply(map, *p)).collect();
+    let offset = |(from, to): &(u16, u16)| {
+        let (at, to) = (places[usize::from(*from)], earlier.points[usize::from(*to)]);
+        (to.0 - at.0, to.1 - at.1)
     };
     let bin = |v: f64| (v / BIN).round() as i32;
     let mut votes: BTreeMap<(i32, i32), u32> = BTreeMap::new();
@@ -175,13 +179,19 @@ fn rivals(pairs: &[Match], map: &Mat3) -> Vec<Vec<Match>> {
             break;
         }
     }
+    let matched = |(from, to): &(u16, u16)| {
+        (
+            later.points[usize::from(*from)],
+            earlier.points[usize::from(*to)],
+        )
+    };
     chosen
         .iter()
         .map(|place| {
             let near = pairs
                 .iter()
-                .filter(|m| distance(offset(m), *place) < 2.0 * BIN);
-            near.copied().collect()
+                .filter(|pair| distance(offset(pair), *place) < 2.0 * BIN);
+            near.map(matched).collect()
         })
         .collect()
 }
@@ -226,7 +236,7 @@ fn rescale(map: &Mat3, earlier: f64, later: f64) -> Mat3 {
 /// The homography from the pixels of `later` to those of `earlier`.
 pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> {
     let (map, survey) = search(earlier, later).ok_or(Refusal::NoOverlap)?;
-    let rivalled = rivals(&look_alikes(earlier, later, &map), &map)
+    let rivalled = rivals(earlier, later, &map)
         .iter()
         .any(|others| rival_share(earlier, later, others) >= RIVAL * survey.share());
     if rivalled {
