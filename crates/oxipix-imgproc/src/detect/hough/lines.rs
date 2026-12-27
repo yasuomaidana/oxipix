@@ -174,8 +174,8 @@ pub fn hough_lines(edges: &GrayImage, threshold: u32) -> Vec<(f32, f32)> {
 /// `params.threshold` edge pixels (non-zero pixels of `edges`), strongest first, and lines with equal support by
 /// `theta` and then by `rho`.
 ///
-/// Lines, votes and order equal OpenCV 5.1.0 on arm64 and on x86_64, each against OpenCV built for it. The two can
-/// differ from each other by single votes, because OpenCV does. Other targets follow x86_64.
+/// Lines, votes and order equal the official builds of OpenCV 5.1.0 on arm64 and on x86_64. The two can differ from each
+/// other by single votes, because OpenCV does. Other targets follow x86_64.
 ///
 /// Time and memory grow with the number of angles: a page of 2480x3508 pixels in steps of one pixel and a tenth of a
 /// degree over half a turn needs 86 MB. On many short lines (print), bins near 45 degrees collect more votes than
@@ -183,8 +183,9 @@ pub fn hough_lines(edges: &GrayImage, threshold: u32) -> Vec<(f32, f32)> {
 ///
 /// # Errors
 ///
-/// [`LineError`] for steps that are not positive and finite, for angles that are not finite or in the wrong order, and
-/// for steps so small that the votes for this picture need more than 256 MiB ([`LineError::TooFine`]).
+/// [`LineError`] for steps that are not positive and finite, for angles that are not finite as an `f32` or in the wrong
+/// order, and for steps so small that the votes for this picture need more than 256 MiB or that there are more than
+/// 2^22 angles or distances ([`LineError::TooFine`]).
 ///
 /// # Examples
 ///
@@ -214,8 +215,9 @@ pub fn hough_lines_with(edges: &GrayImage, params: &LineParams) -> Result<Vec<Li
 /// squared votes of all distances with more than `params.threshold` votes, as `(theta, sum)`.
 ///
 /// Every pixel votes once per angle, so an even spread gives the smallest sum. At the angle of parallel lines or of rows
-/// of print the votes fall on few distances and the sum has a narrow peak. Angles, votes and limits are those of
-/// [`hough_lines_with`]. OpenCV has no such function: `cv::HoughLines` keeps the votes to itself.
+/// of print the votes fall on few distances and the sum has a narrow peak. The shape of the picture and the pixel grid
+/// alone give broad maxima, for example at 0, 45 and 90 degrees, so compare a peak with the angles beside it. Angles,
+/// votes and limits are those of [`hough_lines_with`]. OpenCV has no such function: `cv::HoughLines` keeps the votes to itself.
 ///
 /// # Errors
 ///

@@ -65,6 +65,8 @@ impl Shape {
 }
 
 /// Bits after the point of a term: 43 hold every digit of the products of whole numbers and the 180 cosines.
+/// That leaves 19 bits and the sign before the point, enough for the sides of any picture that the default limit on
+/// workgroups admits.
 const FRACTION: i32 = 44;
 
 /// One term of `x * cos + y * sin`: a function of the position and of the sine and cosine of the angle.
