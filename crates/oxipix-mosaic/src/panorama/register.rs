@@ -7,7 +7,8 @@
 use super::blocks::Comparison;
 use super::features::{Frame, matches};
 use super::homography::{
-    IDENTITY, Mat3, Match, apply, corners, distance, inliers, multiply, similarity, tighten,
+    IDENTITY, Mat3, Match, apply, corners, distance, inliers, looseness, multiply, similarity,
+    tighten,
 };
 use super::survey::Survey;
 use oxipix_imgproc::features::hamming;
@@ -34,6 +35,8 @@ const BLEMISH: usize = 3;
 /// How far the squares that look alike must reach in every direction, as a part of the shorter side. A few equal
 /// rows prove nothing, and one line of print does not tell how the frame is tilted.
 const DEPTH: f64 = 0.165;
+/// Pixels that a corner of the later frame may move for an error of one pixel in every square.
+const LOOSE_END: f64 = 6.0;
 /// Loss of correlation at which another map fits as well.
 const AS_WELL: f32 = 0.001;
 /// Part of the printed squares that may look alike at another offset, relative to the accepted map.
@@ -232,7 +235,9 @@ pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> 
     if let Some(shift) = whole_shift(earlier, later, &full, &survey.alike) {
         return Ok(shift);
     }
-    Ok(full)
+    let corners = corners(later.picture.dimensions()).map(|c| apply(&map, c));
+    let held = looseness(&survey.alike, &corners).is_some_and(|loose| loose <= LOOSE_END);
+    held.then_some(full).ok_or(Refusal::NoOverlap)
 }
 
 /// The maps from every frame to the first one, or the first pair of frames that has none.

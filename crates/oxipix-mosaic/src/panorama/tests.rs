@@ -207,6 +207,7 @@ fn frames_without_one_clear_place_are_refused(
 #[case::at_other_prices(long_invoice(Run::BoughtAgain { rows: 7, same_price: false }))]
 #[case::but_for_one_digit(long_invoice(Run::Alone { rows: 5, other_digit: true }))]
 #[case::below_a_thin_overlap(long_invoice(Run::BelowOverlap { rows: 8 }))]
+#[case::three_rows_alone(long_invoice(Run::Alone { rows: 3, other_digit: false }))]
 #[case::one_row_shared(long_invoice(Run::OneRowShared))]
 #[case::rows_then_blank(two_pages(Pages::RowsThenBlank { rows: 5 }, false))]
 #[case::rows_then_blank_reversed(two_pages(Pages::RowsThenBlank { rows: 5 }, true))]

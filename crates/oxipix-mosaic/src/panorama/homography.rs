@@ -105,6 +105,41 @@ pub(super) fn fit(matches: &[Match]) -> Option<Mat3> {
     Some(multiply(&multiply(&invert(&td)?, &normalised), &ts))
 }
 
+/// How far, in pixels, the worst of `corners` moves when a homography is fitted to matches at `points` and each of
+/// their coordinates has an independent error of one pixel. Points along a line, or in a small part of a frame, leave
+/// its far side loose. `None` when they do not determine a homography at all.
+///
+/// The slopes are those of the identity, which a map between two views of one page resembles closely enough.
+pub(super) fn looseness(points: &[(f64, f64)], corners: &[(f64, f64)]) -> Option<f64> {
+    let normalise = normalisation(points.iter().copied());
+    // How the two coordinates of an image change with each of the eight parameters.
+    let slopes = |p: &(f64, f64)| {
+        let (x, y) = apply(&normalise, *p);
+        [
+            [x, y, 1.0, 0.0, 0.0, 0.0, -x * x, -x * y],
+            [0.0, 0.0, 0.0, x, y, 1.0, -x * y, -y * y],
+        ]
+    };
+    let mut normal = [[0.0f64; 9]; 8];
+    for row in points.iter().flat_map(slopes) {
+        for (sums, own) in normal.iter_mut().zip(row) {
+            sums.iter_mut().zip(row).for_each(|(s, v)| *s += own * v);
+        }
+    }
+    let variance = |slope: [f64; 8]| {
+        let mut system = normal;
+        for (equation, s) in system.iter_mut().zip(slope) {
+            equation[8] = s;
+        }
+        let solved = solve8(system)?;
+        Some(solved.iter().zip(slope).map(|(a, b)| a * b).sum::<f64>())
+    };
+    corners.iter().try_fold(0.0, |worst: f64, corner| {
+        let [across, down] = slopes(corner).map(variance);
+        Some(worst.max((across? + down?).sqrt()))
+    })
+}
+
 /// The matches that `model` maps to within `tolerance` pixels of their partner.
 pub(super) fn inliers(model: &Mat3, matches: &[Match], tolerance: f64) -> Vec<Match> {
     matches
@@ -175,5 +210,18 @@ mod tests {
         assert!(tighten(IDENTITY, &matches, &[f64::MAX], 4).is_some());
         assert!(tighten(IDENTITY, &matches, &[f64::MAX, 3.0], 5).is_none());
         assert!(fit(&[Match::default(); 12]).is_none());
+    }
+
+    #[test]
+    fn matches_along_a_line_leave_the_far_corners_loose() {
+        let strip = |rows: u32| -> Vec<(f64, f64)> {
+            let at = |i: u32| (f64::from(i % 50) * 16.0, f64::from(i / 50) * 8.0);
+            (0..50 * rows).map(at).collect()
+        };
+        let far = corners((800, 1000));
+        let loose = |rows| looseness(&strip(rows), &far);
+        assert_eq!(loose(1), None);
+        let (thin, thick) = (loose(4).unwrap(), loose(25).unwrap());
+        assert!(thin > 20.0 && thick < 3.0, "{thin} {thick}");
     }
 }
