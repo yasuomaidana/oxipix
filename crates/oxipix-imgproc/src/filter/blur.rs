@@ -272,7 +272,10 @@ mod tests {
     fn small_windows_equal_the_general_path(
         #[values(1, 2, 3, 4)] radius: u32,
         #[values(0.1, 1.1, 9.0)] sigma: f32,
-        #[values((1, 1), (2, 7), (9, 3), (8, 1), (37, 41), (129, 70))] size: (u32, u32),
+        #[values((1, 1), (2, 7), (9, 3), (8, 1), (37, 41), (40, 9), (72, 9), (129, 70))] size: (
+            u32,
+            u32,
+        ),
     ) {
         let grey = noise(size.0, size.1, 11);
         let rgb = RgbImage::from_fn(size.0, size.1, |x, y| {
