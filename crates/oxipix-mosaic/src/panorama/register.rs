@@ -1,7 +1,7 @@
 //! The map between two overlapping frames, or the reason why there is none to be trusted.
 //!
 //! Pages of text repeat: letters, words and whole rows. So keypoint matches only propose maps. A map is accepted
-//! only when no printed character in the part that the frames would share contradicts it, when that part is large
+//! only when the survey sees no print that contradicts it in the part that the frames would share, when that part is large
 //! enough, and when no other offset does nearly as well.
 
 use super::blocks::Comparison;

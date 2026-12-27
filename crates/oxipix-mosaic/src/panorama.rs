@@ -153,12 +153,13 @@ fn blend(
 /// Stitches overlapping frames, given in order with each overlapping the one before, into one picture.
 ///
 /// ORB keypoints matched between consecutive frames propose homographies from each frame to the previous one. A
-/// proposal is moved to where small blocks of both frames correlate best. It is taken only when the frames agree all
-/// over the part that they would share: a printed character that only one of them shows there, or that differs, is
-/// enough to refuse. The warped frames are blended with weights that fall towards their edges (see
-/// [`super::stitch_frames_feathered`] for pure translations). The first frame keeps its pixels and the others are
-/// warped into its plane; every pixel that a frame covers appears, uncovered canvas is white and the result is
-/// opaque. One frame is returned as it is.
+/// proposal is moved to where small blocks of both frames correlate best. It is taken only when a comparison in small
+/// squares finds the frames alike all over the part that they would share: print that only one of them shows there, or
+/// that differs over more than a few squares, is a reason to refuse. The comparison is made on frames halved for as
+/// long as 1200x1600 pixels are left, so 12 megapixels are compared at 3. The warped frames are blended with weights
+/// that fall towards their edges (see [`super::stitch_frames_feathered`] for pure translations). The first frame
+/// keeps its pixels and the others are warped into its plane; every pixel that a frame covers appears, uncovered
+/// canvas is white and the result is opaque. One frame is returned as it is.
 ///
 /// It is meant for photos of flat things, pages of text included, which may be turned against each other. **Let
 /// neighbours share at least a quarter of their height or width.** Below a fifth many pairs are refused, and so are
@@ -169,9 +170,13 @@ fn blend(
 /// When the last rows of one photo and the first rows of the next one are printed exactly alike, prices included, and
 /// nothing else is in sight there, the pictures are the same as those of a true overlap: photos that do not overlap
 /// are then stitched, and the repeated rows appear once. Runs of up to about three rows of a page 35 rows high are
-/// too short to be accepted. A single digit that differs in such a run is seen in most cases, not in all: the smaller
-/// the print in the photo, the likelier it goes unnoticed. An overlap of a quarter or more avoids both unless a whole
-/// quarter of a photo is bought again.
+/// too short to be accepted. An overlap of a quarter or more avoids this unless a whole quarter of a photo is bought
+/// again.
+///
+/// A small difference in what is otherwise alike can go unnoticed: a single digit in small print, a full stop, or
+/// print so faint that it hardly stands out from the noise of the photo. The more pixels a character has, the
+/// likelier it is seen, so photos of less than 3 megapixels are the weakest. A panorama is no proof that all print in
+/// the shared part is equal.
 ///
 /// # Errors
 ///
