@@ -46,6 +46,32 @@ pub(crate) fn average_band<'a>(
     unsafe { out.assume_init() }
 }
 
+/// How far ahead of the bytes it reads a shrink by two asks for its source rows, off Apple. The rows of a large
+/// picture are read once, from memory that is not in the cache. On the Arm servers measured (Linux hosted
+/// runners) asking this far ahead, as OpenCV's kernel (KleidiCV) does, saves 4 to 12 % of a 4K picture; Apple
+/// processors fetch far enough ahead by themselves and the same request costs them about 10 %.
+#[cfg(not(target_vendor = "apple"))]
+const AHEAD: usize = 1024;
+
+/// Asks the cache for the line [`AHEAD`] bytes past `at`.
+#[cfg(not(target_vendor = "apple"))]
+#[inline(always)]
+fn fetch_ahead(at: *const u8) {
+    // SAFETY: a prefetch reads nothing and does not fault, whatever the address.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl1keep, [{at}]",
+            at = in(reg) at.wrapping_add(AHEAD),
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+}
+
+/// Nothing on Apple processors, which the request above slows down.
+#[cfg(target_vendor = "apple")]
+#[inline(always)]
+fn fetch_ahead(_at: *const u8) {}
+
 /// Thirty-two output pixels per step from 64 source pixels of each row, `half` making eight of them from 16.
 ///
 /// Four loads per row in one instruction and four independent chains keep the memory system busier than
@@ -63,6 +89,8 @@ fn average_blocks<'a>(
         // SAFETY: `steps` bounds the 64 bytes read from each row and the 32 written within `out` (plain pointer
         // arithmetic: the chunk iterators this replaces ran a third slower).
         unsafe {
+            fetch_ahead(tp.add(64 * i));
+            fetch_ahead(bp.add(64 * i));
             let (t, b) = (vld1q_u8_x4(tp.add(64 * i)), vld1q_u8_x4(bp.add(64 * i)));
             let (a, c) = (
                 vcombine_u8(half(t.0, b.0), half(t.1, b.1)),
@@ -182,7 +210,11 @@ fn average_planes<'a, P: Planes>(top: &[u8], bottom: &[u8], mut out: OutBuf<'a>)
     while i + 2 <= steps {
         // SAFETY: `i + 2 <= steps` keeps the `32 * CHANNELS` bytes read from each row and the `16 * CHANNELS`
         // written within their slices (plain pointer arithmetic: chunk iterators were slower).
-        unsafe { P::average_wide(tp.add(i * src), bp.add(i * src), op.add(i * dst)) };
+        unsafe {
+            fetch_ahead(tp.add(i * src));
+            fetch_ahead(bp.add(i * src));
+            P::average_wide(tp.add(i * src), bp.add(i * src), op.add(i * dst));
+        }
         i += 2;
     }
     if i < steps {
