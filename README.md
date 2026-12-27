@@ -183,8 +183,9 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 | oxipix | What it does |
 |---|---|
 | `vectorize_rgba_to_svg`, `VectorizeConfig` | raster to SVG |
-| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace |
-| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification |
+| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace (the contours of `cv::findContours`) |
+| `approx_closed_polygon` | simplification of a closed contour (`cv::approxPolyDP`) |
+| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification of an open line |
 | `VectorizedGraphic`, `SvgVectorPath` | result types and SVG output |
 
 ## Install
@@ -455,7 +456,7 @@ and are not repeated here. Details:
 - `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.
-- The `vectorize` Moore tracer stops a contour after 1000 steps. (`imgproc::contours` is a separate implementation.)
+- `vectorize_rgba_to_svg` leaves out dots and straight lines one cell wide: their polygons have fewer than three points.
 - `vectorize::otsu_threshold` and `imgproc::threshold::otsu_level` are separate functions.
 - CI tests Linux x86_64, Linux arm64 and macOS arm64. wasm32, iOS and Android builds are not checked.
 
