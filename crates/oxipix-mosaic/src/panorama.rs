@@ -166,8 +166,10 @@ fn blend(
 /// neighbours share at least a quarter of their height or width.** Below a fifth many pairs are refused, and so are
 /// very noisy photos, and photos of which one has glare, a finger or a fold where the other shows print. Noise may
 /// differ from place to place: photos that are partly overexposed, whitened like a scan or shrunk by a messenger
-/// register from about 2 megapixels on. Strong noise that JPEG has compressed much is taken for faint print, and such
-/// photos are often refused. Screenshots that share a fixed header are refused, because it is in both at another place.
+/// register from about 2 megapixels on. Noise that neighbouring pixels share is easily taken for faint print: photos
+/// with strong noise that JPEG has compressed much are often refused, and so are photos of poor light that the phone
+/// has smoothed, most of all below 7.7 megapixels. Screenshots that share a fixed header are refused, because it is
+/// in both at another place.
 ///
 /// # What it cannot tell
 ///
@@ -179,9 +181,10 @@ fn blend(
 ///
 /// A small difference in what is otherwise alike can go unnoticed. **A single changed digit is often missed when a
 /// whole page is in the photo, whatever the size of the photo, so two documents that differ in one digit can be
-/// joined.** Rarely a whole changed amount is missed, and print so faint that it hardly stands out from the noise.
-/// The more pixels a character has after the reduction above, the likelier it is seen. A panorama is no proof that
-/// all print in the shared part is equal; compare the number and the total of an invoice yourself.
+/// joined.** Now and then a whole changed amount is missed too, more often the smaller it is printed, and so is print
+/// that hardly stands out from the noise. The more pixels a character has after the reduction above, the likelier it
+/// is seen. A panorama is no proof that all print in the shared part is equal; compare the number and the total of an
+/// invoice yourself.
 ///
 /// # Errors
 ///

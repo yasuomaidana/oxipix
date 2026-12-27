@@ -75,8 +75,9 @@ impl Block {
     }
 
     /// How much neighbouring pixels deviate from the mean together, and how much each on its own: the parts of the
-    /// variance, without a change of light all over the block. Print is wider than a pixel, so its neighbours deviate
-    /// together. The noise of a sensor is each pixel's own, however strong it is.
+    /// variance, without a change of light all over the block. Print is wider than a pixel of the photo, so its
+    /// neighbours deviate together; after a reduction it may not be. The noise of a sensor is each pixel's own,
+    /// however strong it is.
     pub(super) fn deviation(&self, side: usize) -> (f32, f32) {
         let (n, middle) = (self.values.len() as f32, (side - 1) as f32 / 2.0);
         let (mut across, mut down) = (0.0, 0.0);
