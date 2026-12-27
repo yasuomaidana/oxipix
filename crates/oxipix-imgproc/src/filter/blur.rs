@@ -1,12 +1,15 @@
 //! Box and Gaussian blur on 8-bit images with integer weights.
 //!
-//! Both are separable. Gaussian windows of up to 9 taps sum all taps in one pass (see `fixed`); the others
-//! sum `weight * pixel` over shifted copies of a row into 16-bit lanes (the weights add up to at most 257, so
-//! a sum of 8-bit values cannot overflow) and divide once at the end. Both ways give the same bytes.
+//! Both are separable. Box windows add up the halves of the window along a row and keep running sums down the columns
+//! (see `boxed`). Gaussian windows of up to 9 taps sum all taps in one pass (see `fixed`); the others sum
+//! `weight * pixel` over shifted copies of a row into 16-bit lanes (the weights add up to at most 257, so a sum of 8-bit
+//! values cannot overflow) and divide once at the end. All ways give the same bytes.
 //! Pixels outside the picture repeat the nearest edge pixel. Results differ from an exact floating-point
 //! blur by at most 1 level, because the intermediate image is rounded to 8 bits as well.
 
+mod boxed;
 mod fixed;
+mod simd;
 
 use crate::rows::{accumulate, clamp_row, for_each_band, pad_row};
 use image::{ImageBuffer, Pixel};
@@ -102,7 +105,7 @@ where
         radius <= MAX_RADIUS,
         "the radius must be at most {MAX_RADIUS}"
     );
-    separable(image, &vec![1u16; 2 * radius as usize + 1])
+    boxed::blur(image, radius as usize)
 }
 
 /// Gaussian blur with spread `sigma` and `radius` taps on each side.
