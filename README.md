@@ -206,22 +206,18 @@ Requires Rust 1.89 or newer.
 
 With `parallel`, these split large outputs (262,144 elements and up) into bands on the rayon pool: box and
 Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`,
-`undistort`, the FFTs behind `match_template` and `phase_correlate`, `stitch_frames_feathered`, and, from 262,144
-pixels, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` and `map_rgb_planes` (the closure itself runs on the
-calling thread); functions built on them benefit in those stages. Results are the same with and without it. Choose the
-thread count with `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
-`undistort`, connected components, the FFTs behind `match_template` and `phase_correlate`, and
-`stitch_frames_feathered`; functions built on them benefit in those stages. Results are the same with and without it.
-Choose the thread count with
-`rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
+`undistort`, connected components, the FFTs behind `match_template` and `phase_correlate`, `stitch_frames_feathered`,
+and, from 262,144 pixels, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` and `map_rgb_planes` (the
+closure itself runs on the calling thread); functions built on them benefit in those stages. Results are the same with
+and without it. Choose the thread count with `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
 
-On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. Box blur
-and the warps use it only when they are called from outside a rayon pool, and box blur only when the global pool is not
-limited to fewer threads than the machine has. That pool is the only place with `Box::leak` in the band code, and its
-`unsafe` is contained as ADR-0006 requires; the code that fills buffers without zeroing them, in `oxipix-imgproc` and
-`oxipix-core`, has `unsafe` too, with and without the pool. Disable the pool with
-`default-features = false` (re-enable `mosaic`, `vectorize` and `imgproc` as needed) and the bands take the portable
-rayon path; the pool code is then not compiled.
+On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. Box
+blur, `unsharp_mask`, `hough_lines` and the warps use it only when they are called from outside a rayon pool, and all
+of them but the warps only when the global pool is not limited to fewer threads than the machine has. That pool is the
+only place with `Box::leak` in the band code, and its `unsafe` is contained as ADR-0006 requires; the code that fills
+buffers without zeroing them, in `oxipix-imgproc` and `oxipix-core`, has `unsafe` too, with and without the pool.
+Disable the pool with `default-features = false` (re-enable `mosaic`, `vectorize` and `imgproc` as needed) and the
+bands take the portable rayon path; the pool code is then not compiled.
 
 ## Quickstart
 
