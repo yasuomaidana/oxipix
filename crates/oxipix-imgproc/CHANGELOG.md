@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `blur::gaussian_blur_into` and `gaussian_blur_radius_into`: the Gaussian blur into a picture the caller keeps, with
+  the bytes of `gaussian_blur`. With `warp::warp_affine_into`, a warp followed by a blur then allocates no picture for
+  a call. It matters on Linux with glibc, which gives the two pictures of such a call back to the system when they
+  are freed, so that the next call takes a page fault for every 4 KB again: 4032 a call at 1920x1080 RGBA and none
+  with both pictures kept, which on hosted x86_64 machines was 7.3-9.5 ms against 2.3-3.5 ms for a call from a
+  rayon pool. The library keeps no memory between calls: what is held is the caller's two pictures (8.3 MB each at
+  1920x1080 RGBA, 33.2 MB each at 3840x2160), freed when the caller drops them. Windows of up to 9 taps
+  (`sigma <= 2`) allocate no picture; wider ones still build the pictures of `gaussian_blur` and copy (OXI-223).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
 - `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
