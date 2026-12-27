@@ -2,7 +2,7 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{Output, img, op, picture, values};
+use super::{Output, img, op, picture, values, warp};
 #[allow(unused_imports)]
 use crate::compare::Data;
 use crate::inputs::Inputs;
@@ -48,9 +48,11 @@ fn unwarp(i: &Inputs, kernel: &str) -> Option<Op> {
                 (x, 0.98 * y),
                 (0.0, y),
             ];
-            Some(img(move || {
-                unwarp_quad_rgba(&s, &quad, w, h).expect("a quadrilateral")
-            }))
+            Some(warp(
+                (w, h),
+                move || unwarp_quad_rgba(&s, &quad, w, h).expect("a quadrilateral"),
+                crate::edge::onto(quad, (x, y)),
+            ))
         }
         "page_dewarp" => {
             let s = i.rgba("desk_rgba");

@@ -19,7 +19,7 @@ impl Data {
     pub fn damage(&mut self, kind: &str, height: usize) {
         match self {
             Self::Bytes(v) => damage_picture(v, kind, height, 1),
-            Self::Rgba(v) => damage_picture(v, kind, height, 4),
+            Self::Rgba(v) | Self::Warp(v, _) => damage_picture(v, kind, height, 4),
             Self::Values(v) => damage_numbers(v, kind),
             Self::Rows(v) => damage_rows(v, kind),
             Self::Panorama { ours, .. } => {

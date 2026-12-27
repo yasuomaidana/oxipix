@@ -89,6 +89,19 @@ fn picture<P: Pixel<Subpixel = u8>>(o: &ImageBuffer<P, Vec<u8>>) -> Output {
     }
 }
 
+/// A warp whose output pixels read the `w` x `h` input at `source`.
+#[allow(dead_code)]
+fn warp(
+    size: (u32, u32),
+    call: impl FnMut() -> image::RgbaImage + Send + 'static,
+    source: impl Fn((f64, f64)) -> (f64, f64) + Send + 'static,
+) -> Op {
+    op(call, move |o| Output {
+        digest: picture(o).digest,
+        data: Data::Warp(o.as_raw().clone(), crate::edge::band(size, &source)),
+    })
+}
+
 /// How many things were found.
 #[allow(dead_code)]
 fn count(n: usize) -> Output {

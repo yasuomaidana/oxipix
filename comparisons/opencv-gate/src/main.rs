@@ -9,6 +9,7 @@
 mod cases;
 mod compare;
 mod damage;
+mod edge;
 mod inputs;
 mod page;
 mod placement;

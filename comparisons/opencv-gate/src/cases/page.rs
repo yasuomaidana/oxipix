@@ -2,7 +2,7 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{Output, img, op, picture, rows, values};
+use super::{Output, img, op, picture, rows, values, warp};
 #[allow(unused_imports)]
 use crate::compare::Data;
 use crate::inputs::Inputs;
@@ -136,14 +136,28 @@ fn geometry(i: &Inputs, kernel: &str) -> Option<Op> {
             let (dx, dy) = (cx - cos * cx + sin * cy, cy - sin * cx - cos * cy);
             let s = i.rgba("page_rgba");
             let inverse = [cos, -sin, dx, sin, cos, dy];
-            Some(img(move || warp_affine(&s, &inverse, (w, h))))
+            let [a, b, c, d, e, f] = inverse.map(f64::from);
+            Some(warp(
+                (w, h),
+                move || warp_affine(&s, &inverse, (w, h)),
+                move |(x, y)| (a * x + b * y + c, d * x + e * y + f),
+            ))
         }
         "page_undistort" => {
             let s = i.rgba("page_rgba");
             let camera = Intrinsics::from_fov(w, h, 65f32.to_radians());
-            Some(img(move || {
-                undistort(&s, &camera, &Distortion::barrel(0.15))
-            }))
+            let lens = Distortion::barrel(0.15);
+            let (fx, fy) = (f64::from(camera.fx), f64::from(camera.fy));
+            let (cx, cy) = (f64::from(camera.cx), f64::from(camera.cy));
+            let seen = move |(x, y): (f64, f64)| {
+                let (u, v) = lens.distort(((x - cx) / fx) as f32, ((y - cy) / fy) as f32);
+                (f64::from(u) * fx + cx, f64::from(v) * fy + cy)
+            };
+            Some(warp(
+                (w, h),
+                move || undistort(&s, &camera, &Distortion::barrel(0.15)),
+                seen,
+            ))
         }
         _ => None,
     }

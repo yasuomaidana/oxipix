@@ -9,6 +9,8 @@ pub enum Data {
     Bytes(Vec<u8>),
     /// 8-bit RGBA pixels.
     Rgba(Vec<u8>),
+    /// RGBA pixels of a warp, and which of them show the edge of the source, see [`crate::edge`].
+    Warp(Vec<u8>, Vec<bool>),
     Floats(Vec<f32>),
     /// Measured numbers.
     Values(Vec<f64>),
@@ -37,7 +39,7 @@ impl Data {
     pub fn raw(&self) -> Vec<u8> {
         let bytes = |v: &[f64]| v.iter().flat_map(|x| x.to_le_bytes()).collect();
         match self {
-            Self::Bytes(v) | Self::Rgba(v) => v.clone(),
+            Self::Bytes(v) | Self::Rgba(v) | Self::Warp(v, _) => v.clone(),
             Self::Floats(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
             Self::Values(v) => bytes(v),
             Self::Rows(v) => bytes(&v.concat()),
@@ -49,21 +51,21 @@ impl Data {
 
 /// The differences as JSON: number of samples `n`, share that differs `off`, largest `max`, mean `mean` and
 /// 99.9th percentile `p999` of the absolute differences, and the largest relative one `rel`. For rows, `off` is
-/// the share of rows without an equal row on the other side. A different number of samples is an `error`.
+/// the larger of the shares missing and too many, of OpenCV's number. A different number of samples is an `error`.
 ///
-/// RGBA pictures add `edge`, the share of pixels whose opacity differs (a warp that fades or cuts the edge of its
-/// source), and `inner`, the `p999` of the other pixels. Rows add `top`, the `off` of the first [`TOP`] rows of each
-/// side alone. A panorama reports both sides against the known picture instead, see [`placement::report`], and frames without overlap
-/// report `stitched` and `cv_stitched`, 1 for a side that did not refuse them.
+/// Warps add `edge`, the share of pixels that differ in opacity on the edge of the source, and `inner`, the largest
+/// difference of all other pixels. Rows add `top`, the `off` of the first [`TOP`] rows of each side alone. A
+/// panorama reports both sides against the known picture instead, see [`placement::report`], and frames without
+/// overlap report `stitched` and `cv_stitched`, 1 for a side that did not refuse them.
 pub fn report(ours: &Data, theirs: &[u8]) -> String {
     match ours {
-        Data::Bytes(v) => samples(widen(v), widen(theirs)),
-        Data::Rgba(v) if v.len() == theirs.len() => {
-            let (edge, inner) = by_opacity(v, theirs);
+        Data::Bytes(v) | Data::Rgba(v) => samples(widen(v), widen(theirs)),
+        Data::Warp(v, band) if v.len() == theirs.len() => {
+            let (edge, inner) = by_place(v, theirs, band);
             let all = samples(widen(v), widen(theirs));
             format!("{{\"edge\": {edge}, \"inner\": {inner}, {}", &all[1..])
         }
-        Data::Rgba(v) => samples(widen(v), widen(theirs)),
+        Data::Warp(v, _) => samples(widen(v), widen(theirs)),
         Data::Floats(v) => samples(
             v.iter().map(|&x| f64::from(x)).collect(),
             numbers(theirs, |b| f64::from(f32::from_le_bytes(b))),
@@ -89,23 +91,25 @@ fn numbers<const N: usize>(raw: &[u8], read: fn([u8; N]) -> f64) -> Vec<f64> {
     raw.as_chunks::<N>().0.iter().map(|&b| read(b)).collect()
 }
 
-/// The share of pixels with different alpha, and the 99.9th percentile of the differences of all others.
-fn by_opacity(ours: &[u8], theirs: &[u8]) -> (f64, usize) {
-    let pairs = || {
-        ours.as_chunks::<4>()
-            .0
-            .iter()
-            .zip(theirs.as_chunks::<4>().0)
-    };
-    let mut levels = [0usize; 256];
-    for (a, b) in pairs().filter(|(a, b)| a[3] == b[3]) {
-        a.iter()
-            .zip(b)
-            .for_each(|(x, y)| levels[usize::from(x.abs_diff(*y))] += 1);
+/// The share of pixels in the band that differ in opacity, and the largest difference of all others.
+fn by_place(ours: &[u8], theirs: &[u8], band: &[bool]) -> (f64, u8) {
+    let (mut edge, mut inner) = (0usize, 0u8);
+    let pixels = ours
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(theirs.as_chunks::<4>().0);
+    for ((a, b), on_edge) in pixels.zip(band) {
+        if *on_edge && a[3] != b[3] {
+            edge += 1;
+        } else {
+            inner = a
+                .iter()
+                .zip(b)
+                .fold(inner, |m, (x, y)| m.max(x.abs_diff(*y)));
+        }
     }
-    let same: usize = levels.iter().sum();
-    let edge = 1.0 - (same / 4) as f64 / pairs().count().max(1) as f64;
-    (edge, placement::percentile(&levels))
+    (edge as f64 / band.len().max(1) as f64, inner)
 }
 
 fn samples(ours: Vec<f64>, theirs: Vec<f64>) -> String {
@@ -143,18 +147,18 @@ fn unmatched(ours: &[Vec<f64>], theirs: &[f64]) -> String {
     format!("{{\"n\": {n}, \"opencv_n\": {m}, \"off\": {off}, \"top\": {top}}}")
 }
 
-/// Rows of one side without a partner on the other, as a share of the rows of both.
+/// Rows without an equal one on the other side: the larger of what is missing and what is too many, as a share of
+/// OpenCV's rows.
 fn alone(ours: &[Vec<f64>], theirs: &[Vec<f64>]) -> f64 {
     let key =
         |row: &[f64]| -> Vec<i64> { row.iter().map(|v| (v * 1000.0).round() as i64).collect() };
     let mut open: HashMap<Vec<i64>, i64> = HashMap::new();
-    let signed = ours
+    ours.iter()
+        .for_each(|r| *open.entry(key(r)).or_default() += 1);
+    theirs
         .iter()
-        .map(|r| (r, 1))
-        .chain(theirs.iter().map(|r| (r, -1)));
-    for (row, step) in signed {
-        *open.entry(key(row)).or_default() += step;
-    }
-    let unpaired: u64 = open.values().map(|v| v.unsigned_abs()).sum();
-    unpaired as f64 / (ours.len() + theirs.len()).max(1) as f64
+        .for_each(|r| *open.entry(key(r)).or_default() -= 1);
+    let extra: i64 = open.values().filter(|v| **v > 0).sum();
+    let missing: i64 = -open.values().filter(|v| **v < 0).sum::<i64>();
+    extra.max(missing) as f64 / theirs.len().max(1) as f64
 }

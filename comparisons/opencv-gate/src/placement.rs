@@ -15,6 +15,9 @@ const REACH: isize = 32;
 /// Side of the patches that are looked for, and the step between their samples.
 const PATCH: usize = 128;
 const STEP: usize = 4;
+/// Patches that are looked for: a grid over both frames.
+const ACROSS: usize = 3;
+const DOWN: usize = 6;
 
 impl Canvas {
     pub fn new(picture: RgbaImage) -> Self {
@@ -75,55 +78,90 @@ impl Canvas {
             .sum()
     }
 
-    /// Displacement of the patch of `truth` at `corner` in this picture.
-    fn displacement(&self, truth: &Canvas, corner: (usize, usize)) -> (isize, isize) {
-        (-REACH..=REACH)
-            .flat_map(|dy| (-REACH..=REACH).map(move |dx| (dx, dy)))
-            .min_by_key(|&shift| {
-                (
-                    self.mismatch(truth, corner, shift),
-                    shift.0.abs() + shift.1.abs(),
-                )
-            })
-            .expect("at least one shift")
+    /// Displacement of the patch of `truth` at `corner` in this picture, or `None` where no place stands out: any place
+    /// two or more pixels away must fit less than half as well. On a blank canvas all fit alike.
+    fn displacement(&self, truth: &Canvas, corner: (usize, usize)) -> Option<(isize, isize)> {
+        let shifts = (-REACH..=REACH).flat_map(|dy| (-REACH..=REACH).map(move |dx| (dx, dy)));
+        let fits: Vec<_> = shifts
+            .map(|shift| (self.mismatch(truth, corner, shift), shift))
+            .collect();
+        let &(best, at) = fits.iter().min()?;
+        let apart = |s: (isize, isize)| (s.0 - at.0).abs().max((s.1 - at.1).abs());
+        let rival = fits.iter().filter(|f| apart(f.1) > 1).min()?.0;
+        (best * 2 < rival).then_some(at)
     }
 
-    /// The largest displacement near the corners of the part that only the second frame shows, relative to the first
-    /// frame, and the 99.9th percentile of the differences to `truth` over all its samples.
-    fn error(&self, truth: &Canvas) -> (isize, usize) {
+    /// The largest displacement of the patches of both frames relative to the middle of the first frame, and that one.
+    /// [`REACH`] where a patch is not found.
+    fn farthest(&self, truth: &Canvas) -> (isize, (isize, isize)) {
         let (w, h) = (truth.width, truth.height);
-        // The first frame keeps its pixels; a canvas may start left of or above it.
-        let origin = self.displacement(truth, (w / 2, h / 5));
-        let (left, right) = (w / 10, w * 9 / 10 - PATCH);
-        let (top, bottom) = (h * 3 / 5, h * 9 / 10 - PATCH);
-        let corner = [(left, top), (right, top), (left, bottom), (right, bottom)]
-            .map(|corner| self.displacement(truth, corner))
-            .iter()
-            .map(|d| (d.0 - origin.0).abs().max((d.1 - origin.1).abs()))
-            .max()
-            .unwrap_or(0);
-        (corner, self.percentile(truth, origin))
+        // A canvas may start left of or above the first frame.
+        let Some(origin) = self.displacement(truth, (w / 2, h / 5)) else {
+            return (REACH, (0, 0));
+        };
+        let spread = |n: usize, k: usize, of: usize| n / 10 + (n * 4 / 5 - PATCH) * k / (of - 1);
+        let moved = |corner| {
+            self.displacement(truth, corner).map_or(REACH, |d| {
+                (d.0 - origin.0).abs().max((d.1 - origin.1).abs())
+            })
+        };
+        let farthest = (0..ACROSS * DOWN)
+            .map(|k| moved((spread(w, k % ACROSS, ACROSS), spread(h, k / ACROSS, DOWN))))
+            .max();
+        (farthest.unwrap_or(REACH), origin)
     }
 
-    /// The smallest difference that 99.9 % of the samples of `truth` do not exceed; missing pixels differ by 255.
-    fn percentile(&self, truth: &Canvas, origin: (isize, isize)) -> usize {
-        let mut levels = [0usize; 256];
+    /// By how much `value` is outside of what this picture shows at `(x, y)` and one pixel around it in `channel`.
+    fn beyond(&self, (x, y): (isize, isize), channel: usize, value: u8) -> u8 {
+        let around = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)));
+        let (low, high) = around
+            .filter_map(|(x, y)| self.at(x, y))
+            .fold((255, 0), |(low, high): (u8, u8), p| {
+                (low.min(p[channel]), high.max(p[channel]))
+            });
+        low.saturating_sub(value).max(value.saturating_sub(high))
+    }
+
+    /// How far this picture is from `truth`.
+    fn error(&self, truth: &Canvas) -> Misplaced {
+        let (corner, origin) = self.farthest(truth);
+        let (mut levels, mut far) = ([0usize; 256], 0);
         for (k, want) in truth.pixels.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = ((k % truth.width) as isize, (k / truth.width) as isize);
-            match self.at(x + origin.0, y + origin.1) {
-                Some(have) => have
-                    .iter()
-                    .zip(want)
-                    .for_each(|(a, b)| levels[usize::from(a.abs_diff(*b))] += 1),
-                None => levels[255] += 4,
+            let there = (x + origin.0, y + origin.1);
+            let Some(have) = self.at(there.0, there.1) else {
+                levels[255] += 4;
+                far = 255;
+                continue;
+            };
+            for (channel, (&a, &b)) in have.iter().zip(want).enumerate() {
+                levels[usize::from(a.abs_diff(b))] += 1;
+                if a != b {
+                    let shown = truth.beyond((x, y), channel, a);
+                    far = far.max(shown).max(self.beyond(there, channel, b));
+                }
             }
         }
-        percentile(&levels)
+        let size = (self.width.abs_diff(truth.width)).max(self.height.abs_diff(truth.height));
+        Misplaced {
+            corner,
+            source: percentile(&levels),
+            far,
+            size,
+        }
     }
 }
 
+/// How far a stitched picture is from the known one.
+struct Misplaced {
+    corner: isize,
+    source: usize,
+    far: u8,
+    size: usize,
+}
+
 /// The 99.9th percentile of a histogram of differences.
-pub fn percentile(levels: &[usize; 256]) -> usize {
+fn percentile(levels: &[usize; 256]) -> usize {
     let all: usize = levels.iter().sum();
     let mut seen = 0;
     let reached = |n: &usize| {
@@ -133,19 +171,25 @@ pub fn percentile(levels: &[usize; 256]) -> usize {
     levels.iter().position(reached).unwrap_or(0)
 }
 
-/// Both sides against the known picture as JSON: displacement near the corners in pixels (`corner`, `cv_corner`),
-/// 99.9th percentile of the differences (`source`, `cv_source`), by how much the one of oxipix is
-/// larger (`excess`) and the sizes.
+/// Both sides against the known picture as JSON, each with a `cv_` twin:
+/// - `corner`: the largest displacement of a patch in pixels, [`REACH`] for a patch that is not there;
+/// - `source`: 99.9th percentile of the differences;
+/// - `far`: the largest difference, where a sample may take any value that the other picture shows within a pixel, so
+///   that interpolation between pixels is not an error but a wrong row or block is;
+/// - `size`: by how many pixels the canvas is too wide or too high, or too small; and the sizes themselves.
 pub fn report(ours: &Canvas, theirs: &Canvas, truth: &Canvas) -> String {
-    let (corner, source) = ours.error(truth);
-    let (cv_corner, cv_source) = theirs.error(truth);
-    let excess = source.saturating_sub(cv_source);
-    let size = |c: &Canvas| format!("{}x{}", c.width, c.height);
+    let side = |c: &Canvas, name: &str| {
+        let e = c.error(truth);
+        format!(
+            "\"{name}corner\": {}, \"{name}source\": {}, \"{name}far\": {}, \"{name}size\": {}, \"{name}canvas\": \"{}x{}\"",
+            e.corner, e.source, e.far, e.size, c.width, c.height
+        )
+    };
     format!(
-        "{{\"corner\": {corner}, \"source\": {source}, \"cv_corner\": {cv_corner}, \"cv_source\": {cv_source}, \"excess\": {excess}, \
-         \"canvas\": \"{}\", \"cv_canvas\": \"{}\", \"true_canvas\": \"{}\"}}",
-        size(ours),
-        size(theirs),
-        size(truth)
+        "{{{}, {}, \"true_canvas\": \"{}x{}\"}}",
+        side(ours, ""),
+        side(theirs, "cv_"),
+        truth.width,
+        truth.height
     )
 }

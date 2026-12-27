@@ -27,22 +27,24 @@ class Rule(NamedTuple):
 
 # 5 % of the grey range is 12 levels.
 EXACT = Rule("identical", {"off": 0.0})
-LEVELS = Rule("99.9 % of samples within 12 levels", {"p999": 12.0})
+LEVELS = Rule("every sample within 12 levels", {"max": 12.0}, "99.9th percentile {p999:.0f}")
 # OpenCV fades the outermost pixel of the source into the border and oxipix cuts it off (`undistort` documents it, the
-# warps do not), which changes the opacity of a band of one pixel. Only that band is left out, and it has a limit.
-WARP = Rule("99.9 % of samples within 12 levels where both sides are equally opaque, at most 0.5 % of pixels are not",
-            {"inner": 12.0, "edge": 0.005}, "all pixels {p999:.0f}, left out {edge:.3%}")
+# warps do not). A pixel is left out only if it shows that edge of the source and the two sides differ in opacity.
+WARP = Rule("every sample within 12 levels, but for at most 0.5 % of the pixels: those on the edge of the source that "
+            "differ in opacity", {"inner": 12.0, "edge": 0.005}, "left out {edge:.3%}; all pixels, 99.9th percentile "
+            "{p999:.0f}, largest {max:.0f}")
 # A deskew reads the 100 strongest lines and no others.
 LINES = Rule("the 100 strongest lines are the same", {"top": 0.0}, "of all lines {off:.1%} differ")
 SHARE = Rule("at most 5 % of the bits differ", {"off": 0.05})
-FOUND = Rule("at most 5 % of the things found differ", {"off": 0.05})
+FOUND = Rule("at most 5 % of what OpenCV finds is missing, and at most 5 % is too many", {"off": 0.05})
 RELATIVE = Rule("every number within 5 %; equal counts do not prove equal paths", {"rel": 0.05})
 ONE = Rule("at most 1 apart", {"max": 1.0})
-# Against the picture the frames were cut from, because neither side is the truth.
-PLACED = Rule("content within 1 pixel of its true place, 99.9th percentile error at most 12 levels above OpenCV's",
-              {"corner": 1.0, "excess": 12.0},
-              "OpenCV {cv_corner} px; 99.9th percentile {source}, OpenCV {cv_source}; canvas {canvas}, "
-              "OpenCV {cv_canvas}, true {true_canvas}")
+# Against the picture the frames were cut from, because neither side is the truth. OpenCV's numbers are only shown.
+PLACED = Rule("content within 1 pixel of its true place, 99.9 % of samples within 12 levels, and every sample within 12 "
+              "levels of the true picture within 1 pixel; canvas within 1 pixel",
+              {"corner": 1.0, "source": 12.0, "far": 12.0, "size": 1.0},
+              "99.9th percentile {source}, farthest sample {far}, canvas {canvas}, true {true_canvas}; OpenCV "
+              "{cv_corner} px, {cv_source}, {cv_far}, {cv_canvas}")
 # The known answer is an error, whatever OpenCV does.
 REFUSED = Rule("two halves of a page without overlap are refused: 0, a wrong stitch is 1", {"stitched": 0.0},
                "OpenCV {cv_stitched:.0f}")
@@ -80,7 +82,10 @@ def judge(kernel, found):
     if "error" in found or "failed" in found:
         return dict(row, ok=False)
     field = next(iter(rule.most))
-    return dict(row, field=field, value=found[field], limit=rule.most[field], note=rule.note.format(**found),
+    note = rule.note.format(**found)
+    if any(found.get(f"cv_{name}", 0) > most for name, most in rule.most.items()):
+        note += "; OpenCV itself misses the limit"
+    return dict(row, field=field, value=found[field], limit=rule.most[field], note=note,
                 ok=all(found[name] <= most for name, most in rule.most.items()))
 
 
