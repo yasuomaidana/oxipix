@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   now refused, and the error texts gain "look the same at more than one offset".
 - `stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- **Breaking with `default-features = false`:** `estimate_orthogonal_drift_ecc` is behind the new feature `fft`, which
+  is on by default; add `"fft"` to your features to keep it. Nothing changes with default features (OXI-216).
 
 ## [0.2.1] - 2026-12-15
 

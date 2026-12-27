@@ -7,7 +7,10 @@ use crate::op::sealed::{Kernel, KernelId, Step};
 use oxipix_imgproc::gradient::{laplacian, normalize_abs, scale_abs};
 
 /// WGSL source of both passes.
-const WGSL: &str = include_str!("../../shaders/filter/laplacian.wgsl");
+const WGSL: &str = concat!(
+    include_str!("../../shaders/filter/derivative.wgsl"),
+    include_str!("../../shaders/filter/laplacian.wgsl"),
+);
 
 /// The measuring pass of a normalized Laplacian and the writing pass of both kinds.
 pub(crate) struct Pipelines {
@@ -17,7 +20,12 @@ pub(crate) struct Pipelines {
 
 impl Pipelines {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let entry = |name| compile_entry(device, "oxipix laplacian", WGSL, name);
+        Self::compile(device, "oxipix laplacian", WGSL)
+    }
+
+    /// Both entry points of a shader that starts with `derivative.wgsl`.
+    pub(crate) fn compile(device: &wgpu::Device, label: &str, source: &str) -> Self {
+        let entry = |name| compile_entry(device, label, source, name);
         Self {
             measure: entry("measure"),
             write: entry("main"),

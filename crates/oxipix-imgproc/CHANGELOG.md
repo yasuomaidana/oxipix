@@ -8,9 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
+- `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
+  OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
+- `geometry::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
+  any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
 
 ### Performance
 
+- `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
+  picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
+- `geometry::resize`: a resize too small to be split no longer starts rayon's global pool, so a program can still set
+  it up afterwards (OXI-192).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
@@ -23,9 +31,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- **Breaking with `default-features = false`:** `template::match_template` and the module `phase` are behind the new
+  feature `fft`, which is on by default; add `"fft"` to your features to keep them. `zaft` and `num-complex` are now
+  optional. `template::{Method, Scores}` need no feature. Nothing changes with default features (OXI-216).
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
   a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
   (OXI-182).
+- `resize` is faster. On AArch64 `ResizeCompat::Exact` computes the rows first and picks the sources of eight output
+  bytes with two table lookups (about four times faster on grey, three on colour); `ResizeCompat::Portable` resamples sixteen
+  bytes per step on NEON and blends rows in vector code; the setups of the latest resizes (taps and gather windows)
+  are kept; the halving by two works on a whole band; the work runs in 32 KB stripes that the calling thread helps
+  with; a grey picture shrunk by two loads even and odd bytes with one de-interleaving load. With `parallel` and
+  without `apple-pool` on Apple targets, every thread of the rayon pool takes the next stripe that is left (a counter,
+  no parallel iterator), and the threads keep looking for work for 300 µs after a resize. On Apple targets an output
+  past 1.5 MB is cut in 48 stripes, not 128. Off Apple, the halving on AArch64 asks for its source rows 1 KB ahead.
+  Every output byte is unchanged (OXI-187).
 - `equalize::equalize_hist` is faster: the lookup of every pixel uses NEON `tbl` on AArch64, and with `parallel` the
   histogram and the lookup run on row bands from a quarter of a megapixel. Every output byte is unchanged (OXI-180).
 - `threshold::histogram`, `threshold::otsu_level` and `equalize::equalize_hist` are faster (up to 30 % on photos with

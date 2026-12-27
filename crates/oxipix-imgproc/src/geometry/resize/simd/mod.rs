@@ -7,6 +7,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use super::exact;
 use super::generic::Columns;
 use super::plan::Plan;
 
@@ -14,6 +15,8 @@ pub(crate) use crate::bands::{OutBuf, filled};
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "aarch64")]
+mod neon_exact;
 #[cfg(target_arch = "aarch64")]
 mod neon_gather;
 #[cfg(target_arch = "aarch64")]
@@ -129,6 +132,33 @@ pub(crate) fn gather_pair_and_blend<'a>(
     }
 }
 
+/// Two output rows of `rows = [top0, bottom0, top1, bottom1]` with the weights `w`, into `out` (the two rows),
+/// as [`gather_pair_and_blend`] twice (the caches then hold what the second left in them: its bottom row in
+/// `cache1`).
+#[cfg_attr(target_arch = "aarch64", allow(unused_variables))]
+pub(crate) fn gather_quad_and_blend<'a>(
+    rows: [&[u8]; 4],
+    plan: &Plan,
+    (cache0, cache1): (&mut [u8], &mut [u8]),
+    w: (u16, u16),
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    assert!(
+        rows.iter().all(|r| r.len() >= plan.src_len)
+            && cache1.len() >= plan.dst_len
+            && out.len() == 2 * plan.dst_len
+    );
+    #[cfg(target_arch = "aarch64")]
+    return arch::gather_quad_and_blend(rows, plan, cache1, w, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    out.write_two(plan.dst_len, |first, second| {
+        let a = gather_pair_and_blend(rows[0], rows[1], plan, cache0, cache1, w.0, first);
+        let b = gather_pair_and_blend(rows[2], rows[3], plan, cache0, cache1, w.1, second);
+        (a, b)
+    })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 /// One row of a shrink by two: `(t[2x] + t[2x+1] + b[2x] + b[2x+1] + 2) >> 2` per channel.
 pub(crate) fn average_rows<'a>(
     top: &[u8],
@@ -137,6 +167,35 @@ pub(crate) fn average_rows<'a>(
     out: OutBuf<'a>,
 ) -> &'a mut [u8] {
     arch::average_rows(top, bottom, channels, out)
+}
+
+/// [`average_band`] one row pair at a time, for the targets without a faster one.
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) fn average_band_rows<'a>(
+    src: &[u8],
+    stride: usize,
+    channels: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    let row_len = stride / 2;
+    out.write_rows(row_len, |y, row| {
+        let pair = &src[2 * y * stride..][..2 * stride];
+        arch::average_rows(&pair[..stride], &pair[stride..], channels, row)
+    })
+}
+
+/// The rows of `out` (each half the `stride` bytes of a source row) shrunk by two from the `2 * rows` source rows
+/// of `src`: [`average_rows`] on each pair, without the checks of a row at a time.
+pub(crate) fn average_band<'a>(
+    src: &[u8],
+    stride: usize,
+    channels: usize,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    #[cfg(target_arch = "aarch64")]
+    return arch::average_band(src, stride, channels, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    average_band_rows(src, stride, channels, out)
 }
 
 /// One row of an exact 2x or 4x enlargement from the row of vertical blends `v` (see
@@ -203,12 +262,30 @@ pub(crate) fn horizontal(line: &[u8], columns: &Columns, channels: usize, out: &
     );
 }
 
+/// One source row resampled to the destination columns: [`horizontal_double`] for a `doubling` of three or four
+/// channels where the target has a vector kernel for it (x86-64), [`horizontal`] otherwise.
+pub(crate) fn resample(
+    line: &[u8],
+    columns: &Columns,
+    (channels, doubling): (usize, bool),
+    out: &mut [i16],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if doubling {
+        return horizontal_double(line, channels, out);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = doubling;
+    horizontal(line, columns, channels, out);
+}
+
 /// [`horizontal`] for a row resampled to twice its width, whose weights are fixed (see
 /// [`generic::double_scalar`]): `out` holds `2 * line.len()` values.
 ///
 /// # Panics
 ///
 /// If `channels` is not 3 or 4, or `out` is not twice as long as `line`.
+#[cfg_attr(not(any(test, target_arch = "x86_64")), allow(dead_code))]
 pub(crate) fn horizontal_double(line: &[u8], channels: usize, out: &mut [i16]) {
     assert!(
         matches!(channels, 3 | 4) && out.len() == 2 * line.len() && !line.is_empty(),
@@ -218,6 +295,37 @@ pub(crate) fn horizontal_double(line: &[u8], channels: usize, out: &mut [i16]) {
     arch::horizontal_double(line, channels, out);
     #[cfg(not(target_arch = "x86_64"))]
     super::generic::double_scalar(line, channels, 0..line.len() / channels, out);
+}
+
+/// `out[i] = top[i] * (256 - weight) + bottom[i] * weight` (the vertical blend of an exact resize, see
+/// [`exact::vertical_scalar`]).
+pub(crate) fn exact_vertical(top: &[u8], bottom: &[u8], weight: u16, out: &mut [u16]) {
+    assert!(weight <= 256 && top.len() == out.len() && bottom.len() == out.len());
+    #[cfg(target_arch = "aarch64")]
+    neon_exact::vertical(top, bottom, weight, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    exact::vertical_scalar(top, bottom, weight, out);
+}
+
+/// One row of an exact resize from the vertically blended source row `v` (see [`exact::horizontal_scalar`]).
+///
+/// # Panics
+///
+/// If `v` is too short for the columns or `out` is not as long as them.
+pub(crate) fn exact_horizontal<'a>(
+    v: &[u16],
+    columns: &exact::Columns,
+    out: OutBuf<'a>,
+) -> &'a mut [u8] {
+    // The vector code reads without further checks within these extents.
+    assert!(
+        v.len() >= columns.reach() && out.len() == columns.len(),
+        "the row does not fit the columns"
+    );
+    #[cfg(target_arch = "aarch64")]
+    return neon_exact::horizontal(v, columns, out);
+    #[cfg(not(target_arch = "aarch64"))]
+    exact::horizontal_scalar(v, columns, 0, out)
 }
 
 /// Runs `fill` over `out` and verifies every byte was written.
@@ -231,7 +339,7 @@ pub(crate) fn write_into(out: &mut [u8], fill: impl FnOnce(OutBuf<'_>) -> &mut [
 }
 
 /// Yields `(out_ptr, top_chunk, bottom_chunk)` for each full step of `I` source values and `O` output bytes.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(super) fn blocks<'a, T, const I: usize, const O: usize>(
     (top, bottom): (&'a [T], &'a [T]),
     out: &mut OutBuf<'_>,
