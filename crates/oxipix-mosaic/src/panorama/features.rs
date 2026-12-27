@@ -1,7 +1,7 @@
 //! What a frame is recognised by: ORB keypoints of a reduced copy, spread over the whole frame.
 
 use super::homography::{Match, distance};
-use super::survey::Noise;
+use super::survey::noise_variance;
 use image::{GrayImage, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
 use oxipix_imgproc::features::{Descriptor, MARGIN, hamming};
@@ -29,8 +29,8 @@ pub(super) struct Frame {
     pub(super) picture: GrayImage,
     /// Pixels of the frame per pixel of `picture`.
     pub(super) shrink: f64,
-    /// The noise of `picture`.
-    pub(super) noise: Noise,
+    /// The variance of the noise of `picture`.
+    pub(super) noise: f32,
     pub(super) points: Vec<(f64, f64)>,
     pub(super) descriptors: Vec<Descriptor>,
 }
@@ -77,7 +77,7 @@ impl Frame {
                 .iter()
                 .map(|k| (f64::from(k.x), f64::from(k.y)))
                 .collect(),
-            noise: Noise::of(&picture),
+            noise: noise_variance(&picture),
             picture,
             shrink,
             descriptors,

@@ -74,10 +74,21 @@ impl Block {
         (xx + yy) / 2.0 - ((xx - yy) / 2.0).hypot(xy)
     }
 
-    /// The mean squared grey level step.
-    pub(super) fn steps(&self, side: usize) -> f32 {
+    /// How much neighbouring pixels deviate from the mean together, and how much each on its own: the parts of the
+    /// variance, without a change of light all over the block. Print is wider than a pixel, so its neighbours deviate
+    /// together. The noise of a sensor is each pixel's own, however strong it is.
+    pub(super) fn deviation(&self, side: usize) -> (f32, f32) {
+        let (n, middle) = (self.values.len() as f32, (side - 1) as f32 / 2.0);
+        let (mut across, mut down) = (0.0, 0.0);
+        for (i, v) in self.values.iter().enumerate() {
+            across += ((i % side) as f32 - middle) * v;
+            down += ((i / side) as f32 - middle) * v;
+        }
+        let light = (across.powi(2) + down.powi(2)) * 12.0 / (n * (n - 1.0));
+        // The mean squared step of neighbours is twice what they deviate on their own, here in two directions.
         let [xx, yy, _] = self.tensor(side);
-        xx + yy
+        let alone = (xx + yy) / 4.0 * n / ((side - 1) * (side - 1)) as f32;
+        ((self.energy - light) / n - alone, alone)
     }
 
     /// The correlation with a window of the same size, given row by row.
@@ -124,6 +135,17 @@ pub(super) struct Comparison<'a> {
 /// Whether `p` is in a picture of this size, `margin` pixels from its border.
 pub(super) fn inside(p: (f64, f64), (w, h): (u32, u32), margin: f64) -> bool {
     (margin..f64::from(w) - margin).contains(&p.0) && (margin..f64::from(h) - margin).contains(&p.1)
+}
+
+/// The rows of the square of `side` pixels whose top left corner is `(left, top)`.
+fn window(
+    picture: &GrayImage,
+    side: usize,
+    left: usize,
+    top: usize,
+) -> impl Iterator<Item = &[u8]> {
+    let width = picture.width() as usize;
+    (top..top + side).map(move |y| &picture.as_raw()[y * width + left..][..side])
 }
 
 impl<'a> Comparison<'a> {
@@ -182,11 +204,18 @@ impl<'a> Comparison<'a> {
         Block::new(warp_perspective(&self.later.picture, &map, (side, side)).as_raw())
     }
 
+    /// The pixels of the later frame nearest to that block, as they were taken: turning them would smooth the noise.
+    pub(super) fn taken_later(&self, left: usize, top: usize) -> Block {
+        let half = (self.side - 1) as f64 / 2.0;
+        let (x, y) = apply(&self.back, (left as f64 + half, top as f64 + half));
+        let (left, top) = ((x - half).round() as usize, (y - half).round() as usize);
+        let rows = window(&self.later.picture, self.side, left, top);
+        Block::new(&rows.flatten().copied().collect::<Vec<u8>>())
+    }
+
     /// The rows of the earlier frame's window whose top left corner is `(left, top)`.
     pub(super) fn window(&self, left: usize, top: usize) -> impl Iterator<Item = &'a [u8]> {
-        let (picture, side): (&'a GrayImage, usize) = (&self.earlier.picture, self.side);
-        let width = picture.width() as usize;
-        (top..top + side).map(move |y| &picture.as_raw()[y * width + left..][..side])
+        window(&self.earlier.picture, self.side, left, top)
     }
 
     /// Looks for the block at `(x, y)` up to `reach` pixels around it: its best place if it looks alike there,
@@ -241,7 +270,6 @@ impl<'a> Comparison<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::homography::IDENTITY;
-    use super::super::survey::Noise;
     use super::*;
 
     #[test]
@@ -272,7 +300,7 @@ mod tests {
                 image::Luma([if dark { 40 } else { 235 }])
             }),
             shrink: 1.0,
-            noise: Noise::default(),
+            noise: 0.0,
             points: points.to_vec(),
             descriptors: Vec::new(),
         };

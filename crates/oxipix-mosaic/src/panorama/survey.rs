@@ -9,13 +9,18 @@ use std::collections::BTreeSet;
 
 /// Correlation, relative to what the noise leaves possible, from which a square shows the same in both frames.
 const ALIKE: f32 = 0.7;
-/// Least mean squared grey level step of a square with dark print, less that of the noise.
-const DARK: f32 = 150.0;
-/// The same for the faintest print that counts: light grey on white, or black in a deep shadow.
-const FAINT: f32 = 20.0;
-/// Where there is much noise, faint print has to be this many times the squared step of the noise.
-const ABOVE_NOISE: f32 = 1.5;
-/// Print with less than this part of the squared step that is usual in the shared part is left out when offsets are
+/// Least variance that neighbouring pixels have in common, see [`Block::deviation`], in a square with dark print.
+const DARK: f32 = 80.0;
+/// The same for the faintest print that counts: light grey on white, or black in a deep shadow. What JPEG or a phone
+/// makes of moderate noise stays below it.
+pub(super) const FAINT: f32 = 16.0;
+/// The pixels of print deviate together at least this many times as much as each on its own. Noise gets to 0.3, by
+/// chance and because a turned frame is read between its pixels.
+const TOGETHER: f32 = 0.4;
+/// What each pixel has on its own from here on is no noise but texture, and counts like print: a standard deviation of
+/// 40 grey levels.
+const TEXTURE: f32 = 1600.0;
+/// Print with less than this part of what is usual in the shared part is left out when offsets are
 /// compared: on ruled pages the faint edges of the lines look alike at many of them.
 const BESIDE_PRINT: f32 = 0.3;
 /// Pixels that a square may be off: paper is not perfectly flat.
@@ -30,28 +35,10 @@ const WITHIN_TWO: f64 = 0.774;
 /// Times that differences beyond two deviations are left out of the noise.
 const CLIPPINGS: usize = 12;
 
-/// Grey level differences on blank paper: what the squares are measured against.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Noise {
-    /// Variance of a pixel.
-    pub(super) variance: f32,
-    /// Mean squared difference of neighbours. Twice the variance when every pixel has noise of its own, and less when
-    /// the picture was halved or the camera smoothed it.
-    pub(super) step: f32,
-}
-
-impl Noise {
-    pub(super) fn of(picture: &GrayImage) -> Self {
-        // Two pixels apart the noise of a halved picture is independent.
-        Self {
-            variance: blank_difference(picture, 2) / 2.0,
-            step: blank_difference(picture, 1),
-        }
-    }
-}
-
-/// The mean squared difference of blank pixels `lag` apart, across and down, from the quietest quarter of all.
-fn blank_difference(picture: &GrayImage, lag: usize) -> f32 {
+/// The variance of the noise of a pixel, from the quietest quarter of all differences across and down.
+pub(super) fn noise_variance(picture: &GrayImage) -> f32 {
+    // Two pixels apart the noise of a halved picture is independent.
+    let lag = 2;
     let (raw, width) = (picture.as_raw(), picture.width().max(1) as usize);
     let mut counts = [0usize; 256];
     let mut count = |a: &[u8], b: &[u8]| {
@@ -82,7 +69,7 @@ fn blank_difference(picture: &GrayImage, lag: usize) -> f32 {
         let (sum, all) = within().fold((0.0, 0.0), |(s, a), (d, n)| (s + d * n, a + n));
         square = sum / f64::max(all, 1.0) / WITHIN_TWO;
     }
-    (square as f32).min(2.0 * MOST_NOISE.powi(2))
+    (square as f32 / 2.0).min(MOST_NOISE.powi(2))
 }
 
 /// What the squares of the shared part say.
@@ -90,8 +77,8 @@ pub(super) struct Survey {
     side: usize,
     /// Middles of the squares with the same print in both frames, in the earlier one.
     pub(super) alike: Vec<(f64, f64)>,
-    /// The squared grey level steps of these squares.
-    steps: Vec<f32>,
+    /// The variance that neighbouring pixels of these squares have in common.
+    prints: Vec<f32>,
     /// Places in the lattice of the squares whose print differs or is in one frame only.
     pub(super) differ: BTreeSet<(usize, usize)>,
 }
@@ -103,13 +90,13 @@ impl Survey {
         self.alike.len() as f64 / all.max(1) as f64
     }
 
-    /// The step from which print counts at the offsets that compete with this one: that of dark print, or less when
-    /// most of what the frames share is faint.
+    /// What counts as print at the offsets that compete with this one: dark print, or fainter when most of what the
+    /// frames share is faint.
     pub(super) fn telling(&self) -> f32 {
-        let mut steps = self.steps.clone();
-        steps.sort_by(f32::total_cmp);
-        let usual = steps.get(steps.len() / 2);
-        usual.map_or(DARK, |step| (BESIDE_PRINT * step).clamp(FAINT, DARK))
+        let mut prints = self.prints.clone();
+        prints.sort_by(f32::total_cmp);
+        let usual = prints.get(prints.len() / 2);
+        usual.map_or(DARK, |print| (BESIDE_PRINT * print).clamp(FAINT, DARK))
     }
 
     /// The most squares that differ side by side.
@@ -150,33 +137,29 @@ impl Survey {
 /// What one square shows.
 enum Finding {
     Nothing,
-    /// The same print, with these steps.
+    /// The same print, and how much of it.
     Alike(f32),
     Different,
 }
 
 impl Comparison<'_> {
-    /// The step from which a square has print that the noise does not explain.
-    pub(super) fn faintest(&self) -> f32 {
-        let step = self.earlier.noise.step.max(self.later.noise.step);
-        (ABOVE_NOISE * step).clamp(FAINT, DARK)
-    }
-
-    /// Compares the square whose top left corner is `(left, top)`. Print is what has steps of `ink`.
+    /// Compares the square whose top left corner is `(left, top)`. Print is what neighbouring pixels have in common,
+    /// from `ink` on: that needs no measure of the noise, which may differ from place to place.
     fn judge(&self, left: usize, top: usize, ink: f32) -> Finding {
         let (side, noise) = (self.side, [self.earlier.noise, self.later.noise]);
         let own: Vec<u8> = self.window(left, top).flatten().copied().collect();
         let blocks = [Block::new(&own), self.seen_later(left, top)];
-        let steps = blocks
-            .iter()
-            .zip(noise)
-            .map(|(b, n)| b.steps(side) - 2.0 * n.step);
-        let steps = steps.fold(f32::MIN, f32::max);
-        if steps < ink {
+        let taken = [&blocks[0], &self.taken_later(left, top)];
+        let print = blocks.iter().zip(taken).filter_map(|(b, taken)| {
+            let (together, alone) = (b.deviation(side).0, taken.deviation(side).1);
+            let print = together >= ink.max(TOGETHER * alone) || alone > TEXTURE;
+            print.then_some(together.max(alone))
+        });
+        let Some(print) = print.max_by(f32::total_cmp) else {
             return Finding::Nothing;
-        }
-        let signal = |(b, n): (&Block, Noise)| {
-            (1.0 - n.variance * own.len() as f32 / b.energy.max(1.0)).max(LEAST_SIGNAL)
+        };
+        let signal = |(b, n): (&Block, f32)| {
+            (1.0 - n * own.len() as f32 / b.energy.max(1.0)).max(LEAST_SIGNAL)
         };
         let possible: f32 = blocks.iter().zip(noise).map(signal).product();
         let enough = ALIKE * possible.sqrt();
@@ -190,12 +173,12 @@ impl Comparison<'_> {
             let mut texture = blocks
                 .iter()
                 .zip(noise)
-                .map(|(b, n)| b.texture(side) - n.step);
+                .map(|(b, n)| b.texture(side) - 2.0 * n);
             texture.any(|t| t >= ink / 10.0)
         };
         match alike {
             false => Finding::Different,
-            true if textured() => Finding::Alike(steps),
+            true if textured() => Finding::Alike(print),
             true => Finding::Nothing,
         }
     }
@@ -211,8 +194,8 @@ impl Comparison<'_> {
         middles.iter().map(one).sum::<f32>() / middles.len().max(1) as f32
     }
 
-    /// Compares the frames in squares, half a square apart, all over the shared part. Squares without steps of `ink`
-    /// say nothing.
+    /// Compares the frames in squares, half a square apart, all over the shared part. Squares with less print than
+    /// `ink` say nothing.
     pub(super) fn survey(&self, ink: f32) -> Survey {
         let (w, h) = self.earlier.picture.dimensions();
         let (half, later) = (self.side / 2, self.later.picture.dimensions());
@@ -226,16 +209,16 @@ impl Comparison<'_> {
         let mut result = Survey {
             side: self.side,
             alike: Vec::new(),
-            steps: Vec::new(),
+            prints: Vec::new(),
             differ: BTreeSet::new(),
         };
         for (row, column) in lattice.filter(shown) {
             match self.judge((column - 1) * half, (row - 1) * half, ink) {
                 Finding::Nothing => (),
-                Finding::Alike(steps) => {
+                Finding::Alike(print) => {
                     let middle = ((column * half) as f64, (row * half) as f64);
                     result.alike.push(middle);
-                    result.steps.push(steps);
+                    result.prints.push(print);
                 }
                 Finding::Different => {
                     result.differ.insert((row, column));
@@ -248,8 +231,11 @@ impl Comparison<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::features::Frame;
+    use super::super::homography::IDENTITY;
     use super::*;
     use oxipix_core::testing::noise;
+    use oxipix_imgproc::pyramid::pyr_down;
     use rstest::rstest;
 
     /// Paper with noise of a standard deviation of about 10, half of it covered by dark print.
@@ -271,48 +257,92 @@ mod tests {
     }
 
     /// An even deviate from 0 to 17 has a variance of 24 to 27. Halving weighs 25 pixels: 7.5 % of the variance is
-    /// left, and neighbours share 40 % of it.
+    /// left.
     #[rstest]
-    #[case::as_taken(false, 100.0, 200.0)]
-    #[case::halved(true, 7.5, 9.0)]
-    fn noise_is_measured_beside_print(
-        #[case] halved: bool,
-        #[case] variance: f32,
-        #[case] step: f32,
-    ) {
+    #[case::as_taken(false, 100.0)]
+    #[case::halved(true, 7.5)]
+    fn noise_is_measured_beside_print(#[case] halved: bool, #[case] variance: f32) {
         let page = match halved {
-            true => oxipix_imgproc::pyramid::pyr_down(&noisy_page()),
+            true => pyr_down(&noisy_page()),
             false => noisy_page(),
         };
-        let found = Noise::of(&page);
-        assert_near(found.variance, variance);
-        assert_near(found.step, step);
+        assert_near(noise_variance(&page), variance);
     }
 
     #[test]
     fn noise_has_a_limit_and_a_clean_picture_has_none() {
-        let limit = 2.0 * MOST_NOISE * MOST_NOISE;
-        assert_eq!(blank_difference(&noise(200, 150, 5), 1), limit);
-        let clean = GrayImage::from_pixel(9, 9, image::Luma([7]));
-        let none = Noise {
-            variance: 0.0,
-            step: 0.0,
+        let limit = MOST_NOISE * MOST_NOISE;
+        assert_eq!(noise_variance(&noise(200, 150, 5)), limit);
+        let clean = |w, h| GrayImage::from_pixel(w, h, image::Luma([7]));
+        assert_eq!(noise_variance(&clean(9, 9)), 0.0);
+        assert_eq!(noise_variance(&clean(1, 2)), 0.0);
+    }
+
+    fn frame(picture: GrayImage) -> Frame {
+        Frame {
+            noise: noise_variance(&picture),
+            picture,
+            shrink: 1.0,
+            points: Vec::new(),
+            descriptors: Vec::new(),
+        }
+    }
+
+    /// Paper that is `light` in the left third, noise of a standard deviation of about 10 times `strength` by level,
+    /// and, if asked for, a word in light grey in the noisy part.
+    fn paper(light: u8, strength: fn(u8) -> f32, word: bool, seeds: [u32; 4]) -> GrayImage {
+        let grain = seeds.map(|seed| noise(600, 400, seed));
+        GrayImage::from_fn(600, 400, |x, y| {
+            let stroke = word && (400..460).contains(&x) && (200..220).contains(&y) && x % 8 < 3;
+            let level = match (x < 200, stroke) {
+                (true, _) => light,
+                (false, true) => 150,
+                (false, false) => 190,
+            };
+            let sum: f32 = grain
+                .iter()
+                .map(|g| f32::from(g.get_pixel(x, y).0[0]) / 15.0 - 8.5)
+                .sum();
+            image::Luma([(f32::from(level) + strength(level) * sum) as u8])
+        })
+    }
+
+    /// The noise of a photo is seldom the same all over. Where it is stronger than in the quietest part it is still
+    /// not print, and print in it is still seen.
+    #[rstest]
+    #[case::even(190, |_| 1.0, false)]
+    #[case::overexposed_in_part(255, |level| f32::from(u8::from(level < 250)), false)]
+    #[case::on_a_dark_table(12, |level| f32::from(level) / 190.0, false)]
+    #[case::brightened_by_a_filter(90, |level| if level < 100 { 1.5 } else { 0.3 }, false)]
+    #[case::halved(255, |level| f32::from(u8::from(level < 250)), true)]
+    fn only_print_counts_however_uneven_the_noise_is(
+        #[case] light: u8,
+        #[case] strength: fn(u8) -> f32,
+        #[case] halved: bool,
+    ) {
+        let take = |word, seeds| {
+            let photo = paper(light, strength, word, seeds);
+            frame(if halved { pyr_down(&photo) } else { photo })
         };
-        assert_eq!(Noise::of(&clean), none);
-        assert_eq!(
-            Noise::of(&GrayImage::from_pixel(1, 2, image::Luma([7]))),
-            none
-        );
+        let blank = take(false, [1, 2, 3, 4]);
+        let survey = |later: &Frame| {
+            let compared = Comparison::new(&blank, later, &IDENTITY).unwrap();
+            compared.fine().survey(FAINT)
+        };
+        // The edge between the two parts is in both frames.
+        assert!(survey(&take(false, [5, 6, 7, 8])).differ.is_empty());
+        let word = survey(&take(true, [5, 6, 7, 8])).largest_difference();
+        assert!(word > 5, "{word} squares");
     }
 
     /// Else a faint page of rows that repeat has no print at the other offsets, and the first one found is taken.
     #[test]
     fn faint_print_counts_at_other_offsets_when_the_page_is_faint() {
-        let telling = |steps: &[f32]| {
+        let telling = |prints: &[f32]| {
             let survey = Survey {
                 side: 16,
                 alike: Vec::new(),
-                steps: steps.to_vec(),
+                prints: prints.to_vec(),
                 differ: BTreeSet::new(),
             };
             survey.telling()
@@ -332,7 +362,7 @@ mod tests {
         let survey = Survey {
             side: 16,
             alike: strip.collect(),
-            steps: Vec::new(),
+            prints: Vec::new(),
             differ: [(0, 0), (1, 1), (1, 2), (0, 4), (5, 5), (6, 4)].into(),
         };
         assert_eq!(survey.largest_difference(), 3);

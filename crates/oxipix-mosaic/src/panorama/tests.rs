@@ -231,6 +231,21 @@ fn photos_of_faint_print_register() {
     assert_registered(&frames, &truth(&shots), 2.0);
 }
 
+/// Overexposed paper has no noise, and the paper beside it has: neither is print.
+#[test]
+fn photos_that_are_overexposed_in_part_register() {
+    let shots = handheld((660, 880), 2, 0.3, 4.0);
+    let mut frames = photos(&shots, &invoice(200, 1));
+    for level in frames
+        .iter_mut()
+        .flat_map(|f| f.pixels_mut())
+        .flat_map(|p| &mut p.0[..3])
+    {
+        *level = (f32::from(*level) * 1.3).min(255.0) as u8;
+    }
+    assert_registered(&frames, &truth(&shots), 2.0);
+}
+
 /// Every usual size of photo is compared with at least the detail of one of 1200x1600 pixels.
 #[rstest]
 #[case::two_megapixels((1200, 1600), 1.0)]
