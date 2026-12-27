@@ -1,7 +1,9 @@
 //! Contour boundary tracing, polyline simplification, and SVG path synthesis.
 
-use image::RgbaImage;
+use crate::polygon::Simplifier;
+use image::{GrayImage, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
+use oxipix_imgproc::contours::{Retrieval, find_contours};
 
 /// Single vectorized contour path.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +80,7 @@ impl VectorizedGraphic {
 pub struct VectorizeConfig {
     /// Target grid downsampling factor for contour extraction (default: 4.0).
     pub grid_step: f32,
-    /// RDP simplification tolerance (epsilon in pixels, default: 2.0).
+    /// Simplification tolerance (epsilon in pixels, default: 2.0).
     pub rdp_epsilon: f32,
 }
 
@@ -91,8 +93,12 @@ impl Default for VectorizeConfig {
     }
 }
 
-/// Vectorizes an RGBA image into an SVG graphic using Otsu thresholding,
-/// Moore-Neighbor contour tracing, and RDP simplification.
+/// Vectorizes an RGBA image: the outlines of its dark shapes, and of the holes in them, as closed polygons.
+///
+/// Every `grid_step`-th pixel at or below the [`otsu_threshold`] is ink. The outlines are those of
+/// [`trace_moore_neighbor_contours`], simplified by [`approx_closed_polygon`](crate::approx_closed_polygon) with a
+/// tolerance of `rdp_epsilon` pixels of the image. Polygons of fewer than three points are left out: dots, and straight
+/// lines one cell wide.
 #[must_use]
 pub fn vectorize_rgba_to_svg(img: &RgbaImage, config: VectorizeConfig) -> VectorizedGraphic {
     let (width, height) = img.dimensions();
@@ -111,26 +117,24 @@ pub fn vectorize_rgba_to_svg(img: &RgbaImage, config: VectorizeConfig) -> Vector
     let grid_w = ((width as f32 / step).ceil() as usize).max(1);
     let grid_h = ((height as f32 / step).ceil() as usize).max(1);
 
-    let mut binary_grid = vec![false; grid_w * grid_h];
-    for gy in 0..grid_h {
-        let py = ((gy as f32 * step) as u32).min(height - 1);
-        for gx in 0..grid_w {
-            let px = ((gx as f32 * step) as u32).min(width - 1);
-            let val = gray[(py * width + px) as usize];
-            if val <= thresh {
-                binary_grid[gy * grid_w + gx] = true;
-            }
+    let mut grid = vec![0u8; grid_w * grid_h];
+    for (gy, row) in grid.chunks_exact_mut(grid_w).enumerate() {
+        let py = ((gy as f32 * step) as u32).min(height - 1) as usize;
+        let line = &gray[py * width as usize..][..width as usize];
+        for (gx, cell) in row.iter_mut().enumerate() {
+            let px = ((gx as f32 * step) as u32).min(width - 1) as usize;
+            *cell = u8::from(line[px] <= thresh);
         }
     }
 
-    let raw_contours = trace_moore_neighbor_contours(&binary_grid, grid_w, grid_h, step, step);
-
-    let mut paths = Vec::with_capacity(raw_contours.len());
-    for raw in raw_contours {
-        let simplified = simplify_rdp(&raw, config.rdp_epsilon);
-        if simplified.len() >= 3 {
+    let epsilon = f64::from(config.rdp_epsilon) / f64::from(step);
+    let mut simplifier = Simplifier::default();
+    let mut paths = Vec::new();
+    for border in borders(grid, grid_w, grid_h) {
+        let polygon = simplifier.simplify(&border, epsilon);
+        if polygon.len() >= 3 {
             paths.push(SvgVectorPath {
-                points: simplified,
+                points: to_pixels(polygon, (step, step)),
                 is_closed: true,
             });
         }
@@ -190,84 +194,32 @@ pub fn otsu_threshold(gray: &[u8]) -> u8 {
     best_thresh
 }
 
-/// Neighbour offsets in the order the Moore tracer probes them, starting north and going clockwise.
-const MOORE_DIRS: [(isize, isize); 8] = [
-    (0, -1),
-    (1, -1),
-    (1, 0),
-    (1, 1),
-    (0, 1),
-    (-1, 1),
-    (-1, 0),
-    (-1, -1),
-];
-
-/// A contour is cut off after this many steps (and never exceeds the grid's cell count).
-const MAX_CONTOUR_STEPS: usize = 1000;
-
-/// Row-major boolean grid.
-struct Grid<'a> {
-    cells: &'a [bool],
-    width: usize,
-    height: usize,
+/// The borders of the set cells of a row-major grid in the order OpenCV follows them, in raster order of their first
+/// cells.
+fn borders(cells: Vec<u8>, width: usize, height: usize) -> impl Iterator<Item = Vec<(i32, i32)>> {
+    let side = |cells: usize| u32::try_from(cells).expect("a grid side within u32");
+    let grid = GrayImage::from_raw(side(width), side(height), cells).expect("one byte per cell");
+    let found = find_contours(&grid, Retrieval::Tree);
+    found.into_iter().map(|contour| contour.points)
 }
 
-impl Grid<'_> {
-    fn is_set(&self, x: usize, y: usize) -> bool {
-        self.cells[y * self.width + x]
-    }
-
-    /// A set cell on the grid edge or with an unset 4-neighbour.
-    fn is_boundary(&self, x: usize, y: usize) -> bool {
-        let on_edge = x == 0 || y == 0 || x + 1 == self.width || y + 1 == self.height;
-        on_edge
-            || !self.is_set(x - 1, y)
-            || !self.is_set(x + 1, y)
-            || !self.is_set(x, y - 1)
-            || !self.is_set(x, y + 1)
-    }
-
-    /// First set neighbour of `(x, y)` probing clockwise from `dir`. Returns it with the direction
-    /// to resume probing from.
-    fn next_neighbor(&self, (x, y): (usize, usize), dir: usize) -> Option<((usize, usize), usize)> {
-        (0..MOORE_DIRS.len()).find_map(|step| {
-            let probe = (dir + step) % MOORE_DIRS.len();
-            let nx = usize::try_from(x as isize + MOORE_DIRS[probe].0).ok()?;
-            let ny = usize::try_from(y as isize + MOORE_DIRS[probe].1).ok()?;
-            let in_bounds = nx < self.width && ny < self.height;
-            (in_bounds && self.is_set(nx, ny)).then_some(((nx, ny), (probe + 6) % MOORE_DIRS.len()))
-        })
-    }
-
-    /// Walks the boundary from `start`, marking every cell it visits, until it returns to `start`,
-    /// runs out of neighbours or hits the step limit.
-    fn trace(
-        &self,
-        start: (usize, usize),
-        scale: (f32, f32),
-        visited: &mut [bool],
-    ) -> Vec<(f32, f32)> {
-        let mut contour = Vec::new();
-        let mut at = start;
-        let mut dir = 0usize;
-
-        for _ in 0..(self.width * self.height).min(MAX_CONTOUR_STEPS) {
-            visited[at.1 * self.width + at.0] = true;
-            contour.push((at.0 as f32 * scale.0, at.1 as f32 * scale.1));
-
-            let Some((next, next_dir)) = self.next_neighbor(at, dir) else {
-                break;
-            };
-            (at, dir) = (next, next_dir);
-            if at == start && contour.len() > 2 {
-                break;
-            }
-        }
-        contour
-    }
+/// Grid positions in the pixels of the picture, `(sx, sy)` per cell.
+fn to_pixels(points: &[(i32, i32)], (sx, sy): (f32, f32)) -> Vec<(f32, f32)> {
+    let scale = |&(x, y): &(i32, i32)| (x as f32 * sx, y as f32 * sy);
+    points.iter().map(scale).collect()
 }
 
-/// Traces contours across a downsampled 2D boolean grid using the Moore-Neighbor algorithm.
+/// Traces every outline of the set cells of a row-major grid of `gw` by `gh` cells, those of holes too. A cell at
+/// `(x, y)` gives the point `(x * sx, y * sy)`.
+///
+/// The outlines are the ones of OpenCV's `findContours` with `RETR_LIST` and `CHAIN_APPROX_NONE`: the same points from
+/// the same first one in the same direction. Only the list runs the other way, from the top of the grid to the bottom.
+/// The points of a hole are the cells around it. A single cell is an outline of one point, and a line one cell wide is
+/// followed there and back. Cells that touch at a corner belong together.
+///
+/// # Panics
+///
+/// If `grid` has fewer than `gw * gh` cells.
 #[must_use]
 pub fn trace_moore_neighbor_contours(
     grid: &[bool],
@@ -276,30 +228,15 @@ pub fn trace_moore_neighbor_contours(
     sx: f32,
     sy: f32,
 ) -> Vec<Vec<(f32, f32)>> {
-    let grid = Grid {
-        cells: grid,
-        width: gw,
-        height: gh,
-    };
-    let mut visited = vec![false; gw * gh];
-    let mut contours = Vec::new();
-
-    for y in 0..gh {
-        for x in 0..gw {
-            if !grid.is_set(x, y) || visited[y * gw + x] || !grid.is_boundary(x, y) {
-                continue;
-            }
-            let contour = grid.trace((x, y), (sx, sy), &mut visited);
-            if contour.len() >= 3 {
-                contours.push(contour);
-            }
-        }
-    }
-
-    contours
+    let cells = grid[..gw * gh].iter().map(|&set| u8::from(set)).collect();
+    borders(cells, gw, gh)
+        .map(|points| to_pixels(&points, (sx, sy)))
+        .collect()
 }
 
-/// Simplifies a polygonal chain of 2D points using the Ramer-Douglas-Peucker (RDP) algorithm.
+/// Simplifies an open chain of 2D points using the Ramer-Douglas-Peucker (RDP) algorithm. Both ends stay.
+///
+/// For closed contours use [`approx_closed_polygon`](crate::approx_closed_polygon).
 #[must_use]
 pub fn simplify_rdp(points: &[(f32, f32)], epsilon: f32) -> Vec<(f32, f32)> {
     if points.len() <= 2 {
@@ -416,10 +353,19 @@ mod tests {
     }
 
     #[test]
-    fn a_single_set_cell_yields_no_contour() {
+    fn a_single_set_cell_is_a_contour_of_one_point_and_no_path() {
         let mut grid = vec![false; 9];
         grid[4] = true;
-        assert!(trace_moore_neighbor_contours(&grid, 3, 3, 1.0, 1.0).is_empty());
+        let traced = trace_moore_neighbor_contours(&grid, 3, 3, 1.0, 2.0);
+        assert_eq!(traced, [[(1.0, 2.0)]]);
+        let dot = RgbaImage::from_fn(3, 3, |x, y| {
+            Rgba([if (x, y) == (1, 1) { 0 } else { 255 }; 4])
+        });
+        let config = VectorizeConfig {
+            grid_step: 1.0,
+            rdp_epsilon: 0.0,
+        };
+        assert!(vectorize_rgba_to_svg(&dot, config).paths.is_empty());
     }
 
     #[test]

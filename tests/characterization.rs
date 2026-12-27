@@ -1,6 +1,8 @@
 //! Golden-output tests that pin the observable behaviour of the mosaic and vectorize APIs.
 //!
-//! Refactors for the duplication and complexity gates must leave every value here unchanged. The
+//! Refactors for the duplication and complexity gates must leave every value here unchanged. The `moore_*` and `svg_*`
+//! values changed once, when the outlines became those of OpenCV (OXI-212); `crates/oxipix-vectorize/tests` compares
+//! them with OpenCV. The
 //! `gpu` feature changes which warp runs inside `unwarp_quad_rgba`, so these run on the CPU build.
 #![cfg(not(feature = "gpu"))]
 
@@ -374,17 +376,17 @@ const GOLDEN: &[Golden] = &[
     ("otsu_two_levels", 0x000000000000001e),
     ("otsu_empty", 0x0000000000000080),
     ("otsu_flat", 0x0000000000000080),
-    ("moore_block", 0x46d4874241b4a3d4),
-    ("moore_all_set", 0xbb34bc5b57b62171),
+    ("moore_block", 0xca64e2fe8276ee14),
+    ("moore_all_set", 0x44f43eaa43ecbeb1),
     ("moore_empty", 0xcbf29ce484222325),
     ("rdp_wave_tight", 0x47c7257f834c81db),
     ("rdp_wave_loose", 0x7d7bf806c7bc04c7),
     ("rdp_two_points", 0x7f70298c7025e762),
     ("perp_distance_line", 0x0000000040000000),
     ("perp_distance_point", 0x0000000040a00000),
-    ("svg_ring_step_1", 0x94f1a0f038a9a14c),
-    ("svg_ring_step_2", 0x2b0f817c853741ff),
-    ("svg_box", 0xb585c36f9a0913ac),
+    ("svg_ring_step_1", 0x073a49e9579e12b9),
+    ("svg_ring_step_2", 0x91a9ee5a91711a55),
+    ("svg_box", 0x280124d686799aeb),
     ("svg_empty_image", 0x906c175e44164d91),
 ];
 

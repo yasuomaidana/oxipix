@@ -29,6 +29,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
 - `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
   of a resident grey mask, bit for bit equal to the CPU (OXI-160).
+- `vectorize::approx_closed_polygon`: `cv::approxPolyDP` for closed contours, point for point (OXI-212).
 - `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
 - `imgproc::threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact
   with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
@@ -43,6 +44,11 @@ All notable changes to this project are documented here. The format follows
 - Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
 - Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
 - Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).
+- **`vectorize` returns different outlines, now those of OpenCV** (OXI-212, issue #4): `trace_moore_neighbor_contours`
+  gives the contours of `cv::findContours`, holes included, and `vectorize_rgba_to_svg` their `cv::approxPolyDP` polygons.
+  Before, holes gave small loops inside the ink, borders were followed several times and a contour ended after 1000
+  steps. A page of text has about a third of the points. The [crate's README](crates/oxipix-vectorize/README.md) lists
+  what equals OpenCV and what does not. The `vectorize` feature now builds `oxipix-imgproc` too.
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,

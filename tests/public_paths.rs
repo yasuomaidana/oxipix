@@ -30,7 +30,7 @@ mod mosaic {
 #[rustfmt::skip]
 mod vectorize {
     use oxipix::vectorize::{SvgVectorPath, VectorizeConfig, VectorizedGraphic, contour, otsu_threshold};
-    use oxipix::vectorize::{perpendicular_distance, simplify_rdp, trace_moore_neighbor_contours};
+    use oxipix::vectorize::{approx_closed_polygon, perpendicular_distance, simplify_rdp, trace_moore_neighbor_contours};
     use oxipix::vectorize::vectorize_rgba_to_svg;
 }
 

@@ -122,6 +122,8 @@ def chains():
     yield "two_points", [(3, 4), (9, 4)]
     yield "three_points", [(0, 0), (6, 1), (12, 0)]
     yield "equal_points", [(5, 5)] * 4
+    # The last walk around the polygon leaves two vertices.
+    yield "thin_triangle", [(5, 20), (0, 1), (19, 10), (17, 14)]
     # The farthest point of a chain lies beyond the end of its chord.
     yield "beyond_the_chord", [(0, 0), (10, 1), (24, 2), (12, 3), (11, 9), (-8, 5), (-3, 2)]
 

@@ -1,6 +1,6 @@
 # oxipix-vectorize
 
-Raster-to-vector tracing on `image` buffers: Otsu thresholding, Moore-neighbour contours, Ramer-Douglas-Peucker
+Raster-to-vector tracing on `image` buffers: Otsu thresholding, the outlines of shapes and their holes, polygon
 simplification and SVG output. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is `oxipix::vectorize`.
 
 Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
@@ -32,10 +32,33 @@ assert!(graphic.to_svg_string().starts_with("<svg"));
 |---|---|
 | `vectorize_rgba_to_svg`, `VectorizeConfig` | raster to SVG |
 | `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace |
-| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification |
+| `approx_closed_polygon` | simplification of a closed contour (`cv::approxPolyDP`) |
+| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification of an open line |
 | `VectorizedGraphic`, `SvgVectorPath` | result types and SVG output |
 
-The tracer stops a contour after 1000 steps.
+### What equals OpenCV
+
+Compared with OpenCV 5.1.0 by `tests/opencv_golden.rs`:
+
+- `trace_moore_neighbor_contours` gives the contours of `findContours` with `RETR_LIST` and `CHAIN_APPROX_NONE`, holes
+  included: the same points from the same first point in the same direction. The list is in the opposite order (top to
+  bottom), and the points are multiplied by the scale. The hierarchy is not returned. (The name is historical: it
+  follows borders as Suzuki and Abe describe.)
+- `approx_closed_polygon` gives the polygon of `approxPolyDP(contour, epsilon, true)`, point for point, for coordinates
+  from 0 to 32767. With larger ones some polygons differ.
+- `vectorize_rgba_to_svg` applies both to a grid of every `grid_step`-th pixel, with the tolerance `rdp_epsilon` in
+  pixels of the picture.
+
+Not equal, or without a counterpart:
+
+- `vectorize_rgba_to_svg` leaves out polygons of fewer than three points: dots, and straight lines one cell wide.
+- The brightness is `(299 R + 587 G + 114 B) / 1000` rounded down. `cvtColor` rounds to nearest, so a pixel can be one
+  level brighter there, and a pixel close to the threshold can be ink on one side only.
+- `otsu_threshold` can return another level than `threshold` with `THRESH_OTSU` where several levels separate the
+  picture equally well. For a picture of one grey level it returns 128, OpenCV 0.
+- `simplify_rdp` is the textbook algorithm for open lines. It is not `approxPolyDP`.
+
+Holes are separate paths. Fill them with `fill-rule="evenodd"` to see them as holes; `to_svg_string` draws outlines only.
 
 ## Measured against OpenCV
 

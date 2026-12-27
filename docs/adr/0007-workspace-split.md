@@ -20,6 +20,7 @@ ADR-0005 and [04 §3](../research/opencv-parity/04_ARCHITECTURE.md) stage the sp
   Otsu stay future work.
 - Unlike 04 §3, `mosaic` depends on `imgproc` (it has used its kernels since OXI-100), and `gpu` needs `core` for
   nothing yet, so it does not depend on it.
+- Since OXI-212 `vectorize` depends on `imgproc` too, for its border following. The publish order allows it.
 
 ## Alternatives considered
 
