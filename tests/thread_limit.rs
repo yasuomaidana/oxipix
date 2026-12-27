@@ -7,8 +7,11 @@
     any(target_os = "linux", target_os = "macos")
 ))]
 
-use image::{Rgba, RgbaImage};
+use image::{GrayImage, Luma, Rgba, RgbaImage};
 use oxipix::imgproc::blur::box_blur;
+use oxipix::imgproc::components::{Connectivity, connected_components_with_stats};
+use oxipix::imgproc::hough::hough_lines;
+use oxipix::imgproc::sharpen::unsharp_mask;
 use oxipix::mosaic::{map_rgb_channels, map_rgb_planes, map_rgba_channels, rgba_to_luma_vec};
 use rstest::rstest;
 use std::process::Command;
@@ -50,6 +53,18 @@ fn no_function_starts_a_thread() {
     check("map_rgb_planes");
     let _ = box_blur(&page, 15);
     check("box_blur");
+    let stripes = GrayImage::from_fn(1024, 1024, |x, y| {
+        Luma([if (x + y) % 9 < 3 { 255 } else { 0 }])
+    });
+    let _ = connected_components_with_stats(&stripes, Connectivity::Eight);
+    check("connected_components_with_stats");
+    let _ = hough_lines(&stripes, 100);
+    check("hough_lines");
+    // A window of the kernel for small windows, and one of the kernel for all others.
+    for sigma in [1.0, 3.0] {
+        let _ = unsharp_mask(&stripes, sigma, 1.2, 2);
+        check("unsharp_mask");
+    }
 }
 
 /// The global pool can be set up once per process, and other tests would add threads, so each case is a process.

@@ -49,6 +49,13 @@ All notable changes to this project are documented here. The format follows
 - Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
 - Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
 - Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).
+- `imgproc::hough::hough_lines` and `oxipix_gpu::hough_lines` order lines with equal votes by `theta` and then by `rho`,
+  as OpenCV does, instead of by `rho` first. The set of lines is unchanged; code that keeps only the first lines can get
+  another one of several equally strong lines (OXI-212).
+- Faster `imgproc::hough::hough_lines` on x86_64 (OXI-212).
+- `imgproc::components::connected_components_with_stats` is threaded with `parallel`; outputs unchanged (OXI-212).
+- Faster `imgproc::sharpen::unsharp_mask`, above all with `parallel`; outputs unchanged (OXI-212).
+- `hough_lines` and `unsharp_mask` keep to the threads of the caller's rayon pool, also with `apple-pool` (OXI-212).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,
