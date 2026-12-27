@@ -27,7 +27,7 @@ Request: `thin_regions(mask, width, options) -> ThinReport`. The input is a bina
 1. **Foreground.** The thin foreground is the mask minus its morphological opening by a disc of diameter `t`: the pixels that no disc of that size, lying wholly inside the mask, covers.
 2. **Background gaps.** The same on the complement of the mask, restricted to a band of pixels within `2t` of the mask. The band leaves the open background around the shapes out, and includes gaps open on one side.
 3. **Corners.** Opening also rounds off convex corners. A residue pixel counts only if its distance to the opened set is more than `t / 4` plus one pixel. The rounded-off tip of a corner of 90 degrees or more is at most (√2 − 1) × `t` / 2 deep, so such corners are not reported; a sharper tip is.
-4. **Regions.** A thin region is a connected part of the residue that contains at least one counting pixel. For each region the report gives its area in pixels, a bounding box, and its width `2d − 1`, where `d` is the largest value of the exact distance transform of the mask (or of the complement) inside the region, measured between pixel centres.
+4. **Regions.** A thin region is a connected part of the residue, diagonal neighbours joined, that contains at least one counting pixel. For each region the report gives its area in pixels, a bounding box, its width `2d − 1`, where `d` is the largest value of the exact distance transform of the mask (or of the complement), measured between pixel centres, over the counting pixels of the region, and its place: the first counting pixel, in reading order, at that distance. When no disc fits anywhere, every residue pixel counts.
 5. **Smallest width.** The report gives the smallest region width for the foreground and for the background, with the pixel location of each.
 
 Options: ignore regions smaller than an area; ignore pixels closer than a margin to the frame; report the first K regions by width. The discrete form of the disc is fixed with the first implementation so that the criteria below hold. Widths are in pixels; converting to a physical length is the caller's business.
@@ -54,7 +54,9 @@ Fixed with the first implementation, `imgproc::thin::thin_regions`:
 - **Band.** A pixel of a gap is at most `t / 2` from the mask, so the band of `2t` holds without being computed.
 - **Corners.** The distance to the opened set is taken as the distance to the nearest disc centre minus the radius. A
   thin bridge or a gap open at both ends is reported if it is longer than about `t / 2` plus two pixels.
-- **Order.** Diagonal neighbours are connected. The regions are sorted by width, then in the reading order of their first pixels.
+- **Order.** The regions are sorted by width, then in the reading order of their first pixels.
+- **Short parts.** In a stub or notch that is hardly long enough to be reported only the pixels at its end count, so it
+  measures less than its width: 1 for a stub 5 pixels wide and 6 long at `t` = 6, and 5 from 8 pixels of length on.
 - **Benchmark budget.** 1 second on one thread of an Apple M3, for the case `thin_regions_4000x4000` of
   `cargo bench --bench imgproc_vs_imageproc`.
 

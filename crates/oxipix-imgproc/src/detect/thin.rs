@@ -32,13 +32,16 @@ pub struct ThinOptions {
 /// for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThinRegion {
-    /// Width in pixels where the region is widest: `2 * d - 1`, with `d` the largest distance from a pixel of the
-    /// region to the nearest pixel on the other side of the edge, between pixel centres.
+    /// Width in pixels: `2 * d - 1`, where `d` is the largest distance from a counting pixel of the region to the nearest
+    /// pixel on the other side of the edge, between pixel centres. A pixel counts if it is more than a quarter of the
+    /// width asked for plus one pixel away from every disc that fits, so the place where a thin bar widens into a thick
+    /// part does not make the bar wider.
     ///
-    /// An upright bar of `w` pixels has the width `w` if `w` is odd and `w - 1` if it is even. A small round spot with
-    /// an even diameter measures up to 2.4 pixels less than its diameter, because no pixel lies at its centre.
+    /// An upright bar of `w` pixels has the width `w` if `w` is odd and `w - 1` if it is even. A round spot with an even
+    /// diameter measures up to 2.4 pixels less than its diameter, because no pixel lies at its centre. In a stub or
+    /// notch that is hardly long enough to be reported only the pixels at its end count: it measures less than its width.
     pub width: f32,
-    /// The pixel `(x, y)` at that distance, the first one in reading order.
+    /// The counting pixel `(x, y)` at that distance, the first one in reading order.
     pub location: (u32, u32),
     /// Number of pixels.
     pub area: u32,
@@ -112,48 +115,42 @@ impl Side {
             )])
         });
         let (labels, stats) = connected_components_with_stats(&thin, Connectivity::Eight);
+        // The disc also misses the tip of a corner, up to 0.21 widths deep if the corner is 90 degrees or more.
+        let corner = radius + width / 4.0 + 1.0;
         let mut deepest = vec![Deepest::default(); stats.len()];
         let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
         for ((x, y), label) in pixels.zip(labels).filter(|(_, label)| *label != 0) {
             let i = self.index(x, y);
-            deepest[label as usize - 1].add((x, y), depth[i], away[i]);
+            if away[i] > corner {
+                deepest[label as usize - 1].add((x, y), depth[i]);
+            }
         }
-        // The disc also misses the tip of a corner, up to 0.21 widths deep if the corner is 90 degrees or more.
-        let corner = radius + width / 4.0 + 1.0;
-        select(&stats, &deepest, corner, options)
+        select(&stats, &deepest, options)
     }
 }
 
-/// The largest distances in a region.
+/// The largest distance from the other side among the counting pixels of a region, 0 if it has none.
 #[derive(Clone, Copy, Default)]
 struct Deepest {
     depth: f32,
     /// The first pixel at `depth`.
     location: (u32, u32),
-    /// From the nearest centre of a disc.
-    away: f32,
 }
 
 impl Deepest {
-    fn add(&mut self, pixel: (u32, u32), depth: f32, away: f32) {
-        self.away = self.away.max(away);
+    fn add(&mut self, pixel: (u32, u32), depth: f32) {
         if depth > self.depth {
             (self.depth, self.location) = (depth, pixel);
         }
     }
 }
 
-/// The regions that reach farther than `corner` from the discs and that `options` keeps, the thinnest first.
-fn select(
-    stats: &[ComponentStats],
-    deepest: &[Deepest],
-    corner: f32,
-    options: &ThinOptions,
-) -> Vec<ThinRegion> {
+/// The regions that have a counting pixel and that `options` keeps, the thinnest first.
+fn select(stats: &[ComponentStats], deepest: &[Deepest], options: &ThinOptions) -> Vec<ThinRegion> {
     let mut regions: Vec<ThinRegion> = stats
         .iter()
         .zip(deepest)
-        .filter(|(stats, deepest)| deepest.away > corner && stats.area >= options.min_area)
+        .filter(|(stats, deepest)| deepest.depth > 0.0 && stats.area >= options.min_area)
         .map(|(stats, deepest)| ThinRegion {
             width: 2.0 * deepest.depth - 1.0,
             location: deepest.location,

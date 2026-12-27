@@ -187,6 +187,40 @@ fn a_bridge_between_squares_has_its_own_width() {
     assert!(report.background.is_empty());
 }
 
+/// A bar of 3 pixels that widens by one pixel per column into a block. The region reaches into the join, 7 pixels high,
+/// where the distance is largest (4.66 pixels wide), but the width is taken at the counting pixels only: the bar's.
+#[test]
+fn a_rounded_join_does_not_widen_a_bar() {
+    let img = mask(90, 60, |x, y| {
+        let half = 1 + (x - 29).max(0) / 2;
+        (5..80).contains(&x) && (y - 30).abs() <= half.min(20)
+    });
+    let found = thin(&img, 9.0).foreground;
+    assert_eq!(found.len(), 1);
+    let ThinRegion {
+        width,
+        location,
+        bbox,
+        ..
+    } = found[0];
+    assert_eq!((width, location, bbox), (3.0, (6, 30), (5, 27, 29, 7)));
+}
+
+/// A stub 5 pixels wide on a block: only the pixels near its end count while it is short, so it measures less than 5.
+#[rstest]
+#[case(5, &[])]
+#[case(6, &[1.0])]
+#[case(7, &[3.0])]
+#[case(8, &[5.0])]
+#[case(30, &[5.0])]
+fn a_short_stub_is_measured_near_its_end(#[case] long: i64, #[case] expected: &[f32]) {
+    let img = mask(90, 80, |x, y| {
+        within((10, 10, 40, 60), x, y) || within((50, 36, long, 5), x, y)
+    });
+    let found: Vec<f32> = thin(&img, 6.0).foreground.iter().map(|r| r.width).collect();
+    assert_eq!(found, expected);
+}
+
 /// The frame cuts a shape off: bars along it and up to it have the width that is in the picture.
 #[rstest]
 #[case::along_the_left(|x, _| x < 4, 3.0, 120)]
