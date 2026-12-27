@@ -15,11 +15,14 @@ use super::error::MosaicError;
 use features::Frame;
 use homography::{Mat3, apply, invert, multiply};
 use image::{GrayImage, Luma, RgbaImage};
-use oxipix_imgproc::warp::warp_perspective;
+use oxipix_imgproc::warp::remap;
 use register::{Refusal, register_all};
 
-/// Part of a pixel by which a frame may stand out of the canvas.
-const SLACK: f64 = 0.25;
+/// How far from the middle of its outermost pixels a frame still covers a canvas pixel. A little over half a pixel,
+/// so that rounding does not decide about a pixel that is covered by half.
+const EDGE: f64 = 0.5 + 1e-6;
+/// Canvas rows blended at a time, which bounds the memory for the positions read.
+const BAND: u32 = 64;
 
 /// Weight of a frame pixel: 1 from `blend` pixels inside its edges, falling to nearly 0 at the edge. It is rounded
 /// up, so that no pixel of a large frame is left without weight.
@@ -31,44 +34,70 @@ fn edge_weights(w: u32, h: u32) -> GrayImage {
     })
 }
 
+/// The left, top, right and bottom of a frame of size `(w, h)` under `map`.
+fn bounds(map: &Mat3, (w, h): (u32, u32)) -> [f64; 4] {
+    let (right, bottom) = (
+        f64::from(w.saturating_sub(1)),
+        f64::from(h.saturating_sub(1)),
+    );
+    let corners = [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)].map(|c| apply(map, c));
+    let (x, y) = (corners.map(|c| c.0), corners.map(|c| c.1));
+    let least = |v: [f64; 4]| v.into_iter().fold(f64::MAX, f64::min);
+    let most = |v: [f64; 4]| v.into_iter().fold(f64::MIN, f64::max);
+    [least(x), least(y), most(x), most(y)]
+}
+
 /// Canvas holding every frame under the maps `to_first`: its top-left corner and size.
 fn canvas(sizes: &[(u32, u32)], to_first: &[Mat3]) -> Result<(i64, i64, u32, u32), MosaicError> {
-    let bad = || {
-        MosaicError::RegistrationError("The frames do not form a plausible panorama".to_string())
-    };
-    let mut bounds = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for ((w, h), m) in sizes.iter().zip(to_first) {
-        let (right, bottom) = (
-            f64::from(w.saturating_sub(1)),
-            f64::from(h.saturating_sub(1)),
-        );
-        for corner in [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)] {
-            let (x, y) = apply(m, corner);
-            if !(x.is_finite() && y.is_finite()) {
-                return Err(bad());
-            }
-            bounds = (
-                bounds.0.min(x),
-                bounds.1.min(y),
-                bounds.2.max(x),
-                bounds.3.max(y),
-            );
-        }
-    }
-    // A frame that is a fraction of a pixel off must not add a row or column that is nearly empty.
-    let (left, top) = ((bounds.0 + SLACK).floor(), (bounds.1 + SLACK).floor());
-    let (w, h) = (
-        (bounds.2 - SLACK).ceil() - left + 1.0,
-        (bounds.3 - SLACK).ceil() - top + 1.0,
-    );
+    let all = sizes.iter().zip(to_first).map(|(size, m)| bounds(m, *size));
+    let [left, top, right, bottom] = all
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+        .unwrap_or_default()
+        // A frame that is a fraction of a pixel off must not add a row or column that it does not fill.
+        .map(f64::round);
+    let (w, h) = (right - left + 1.0, bottom - top + 1.0);
     let frames: f64 = sizes
         .iter()
         .map(|(w, h)| f64::from(*w) * f64::from(*h))
         .sum();
-    if w * h > 4.0 * frames {
-        return Err(bad());
+    // False also for an area that is not a number.
+    let plausible = w * h <= 4.0 * frames;
+    if !plausible {
+        return Err(MosaicError::RegistrationError(
+            "The frames do not form a plausible panorama".to_string(),
+        ));
     }
     Ok((left as i64, top as i64, w as u32, h as u32))
+}
+
+/// Where each canvas pixel of the rectangle at `(left, top)` reads a frame of size `(w, h)`. A pixel that the edge
+/// of the frame covers reads its outermost pixels, however little the map is off; the others read nothing.
+fn positions(
+    to_frame: &Mat3,
+    (w, h): (u32, u32),
+    (left, top): (u32, u32),
+    (across, down): (u32, u32),
+) -> Vec<(f32, f32)> {
+    let (right, bottom) = (f64::from(w) - 1.0, f64::from(h) - 1.0);
+    let covered = |v: f64, last: f64| (-EDGE..=last + EDGE).contains(&v);
+    (top..top + down)
+        .flat_map(|y| (left..left + across).map(move |x| (f64::from(x), f64::from(y))))
+        .map(|canvas| {
+            let (x, y) = apply(to_frame, canvas);
+            if covered(x, right) && covered(y, bottom) {
+                (x.clamp(0.0, right) as f32, y.clamp(0.0, bottom) as f32)
+            } else {
+                (-1.0, -1.0)
+            }
+        })
+        .collect()
 }
 
 /// Adds every frame warped onto the canvas to running sums and normalises. Uncovered pixels are white.
@@ -80,25 +109,29 @@ fn blend(
     let pixels = cw as usize * ch as usize;
     let (mut colour, mut weight) = (vec![0f32; pixels * 3], vec![0f32; pixels]);
     for (frame, map) in frames.iter().zip(to_canvas) {
-        let inverse = invert(map)
+        let to_frame = invert(map)
             .ok_or_else(|| MosaicError::RegistrationError("A frame map is singular".to_string()))?;
-        let m: [f32; 9] = inverse.map(|v| v as f32);
-        let warped = warp_perspective(*frame, &m, (cw, ch));
-        let weights = warp_perspective(&edge_weights(frame.width(), frame.height()), &m, (cw, ch));
-        for (i, (px, wv)) in warped
-            .as_raw()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(weights.iter())
-            .enumerate()
-        {
-            let w = f32::from(*wv) / 255.0;
-            weight[i] += w;
-            colour[i * 3..][..3]
-                .iter_mut()
-                .zip(px)
-                .for_each(|(c, v)| *c += w * f32::from(*v));
+        let size = frame.dimensions();
+        let weights = edge_weights(size.0, size.1);
+        // The canvas pixels that the frame can reach.
+        let [left, top, right, bottom] = bounds(map, size);
+        let clip = |v: f64, side: u32| v.clamp(0.0, f64::from(side)) as u32;
+        let (left, right) = (clip(left - 1.0, cw), clip(right + 2.0, cw));
+        let (top, bottom) = (clip(top - 1.0, ch), clip(bottom + 2.0, ch));
+        for y in (top..bottom).step_by(BAND as usize) {
+            let part = (right - left, BAND.min(bottom - y));
+            let read = positions(&to_frame, size, (left, y), part);
+            let warped = remap(*frame, &read, part);
+            let warped_weights = remap(&weights, &read, part);
+            for (x, y_in, wv) in warped_weights.enumerate_pixels() {
+                let i = (y + y_in) as usize * cw as usize + (left + x) as usize;
+                let w = f32::from(wv.0[0]) / 255.0;
+                weight[i] += w;
+                colour[i * 3..][..3]
+                    .iter_mut()
+                    .zip(warped.get_pixel(x, y_in).0)
+                    .for_each(|(c, v)| *c += w * f32::from(v));
+            }
         }
     }
     let mut out = vec![255u8; pixels * 4];

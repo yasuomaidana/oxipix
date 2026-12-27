@@ -105,6 +105,24 @@ fn a_large_frame_keeps_its_outermost_pixels() {
     );
 }
 
+/// A refitted map is never exact: at 1240x1754 it put column 0 of the second frame at -0.007, where a frame has no
+/// pixels to read. Whatever the rounding, every row and column of both frames has to be there.
+#[rstest]
+#[case::left_and_up(-0.01, -0.01)]
+#[case::right_and_down(0.01, 0.01)]
+#[case::almost_half_a_pixel(-0.45, 0.45)]
+fn a_frame_a_little_off_the_pixels_keeps_its_edges(#[case] x: f64, #[case] y: f64) {
+    let frame = grey_frame(90, 70);
+    let mut off = IDENTITY;
+    (off[2], off[5]) = (x, 50.0 + y);
+    let maps = [IDENTITY, off];
+    let (left, top, w, h) = canvas(&[(90, 70); 2], &maps).unwrap();
+    assert_eq!((left, top, w, h), (0, 0, 90, 120));
+    let out = blend(&[&frame, &frame], &maps, (w, h)).unwrap();
+    let white = out.pixels().filter(|p| p[0] == 255).count();
+    assert_eq!(white, 0);
+}
+
 /// The registration of `frames`, as `stitch_panorama` does it.
 fn maps(frames: &[RgbaImage]) -> Result<Vec<Mat3>, (usize, Refusal)> {
     register_all(&frames.iter().map(Frame::new).collect::<Vec<_>>())
