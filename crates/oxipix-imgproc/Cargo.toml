@@ -19,15 +19,18 @@ all-features = true
 rayon = { workspace = true, optional = true }
 image.workspace = true
 oxipix-core.workspace = true
-zaft = "0.3.17"
-num-complex = "0.4"
+zaft = { version = "0.3.17", optional = true }
+num-complex = { version = "0.4", optional = true }
 wide.workspace = true
 
 [features]
-default = ["apple-pool"]
+default = ["apple-pool", "fft"]
 # The spinning-then-parking worker pool for Apple targets. Only effective with `parallel`; without it, or off
 # Apple, bands take the portable rayon path. Disabling it removes the pool and its `unsafe` code (ADR-0006).
 apple-pool = []
+# `template::match_template` and the module `phase`, the kernels that need a Fourier transform. Without it `zaft` and
+# its dependencies (on Windows, prebuilt import libraries) are not in the tree.
+fft = ["dep:zaft", "dep:num-complex"]
 # Run the kernels on the worker pool when the picture is large enough (off by default)
 parallel = ["oxipix-core/parallel", "dep:rayon"]
 

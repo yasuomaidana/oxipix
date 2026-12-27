@@ -6,7 +6,7 @@
 //! `F(b) * conj(F(a)) / |F(b) * conj(F(a))|` is transformed back; for a pure shift it is a single sharp peak
 //! at the shift. As in OpenCV, the shift is the weighted centroid of the 5 x 5 correlation values around the
 //! highest one, and the response is their sum. The transforms are those of the crate's `fft` module,
-//! multithreaded with the `parallel` feature.
+//! multithreaded with the `parallel` feature. The module needs the feature `fft` (on by default).
 
 use crate::fft;
 use image::GrayImage;
