@@ -36,8 +36,12 @@ WARP = Rule("every sample within 12 levels, but for at most 0.5 % of the pixels:
 # A deskew reads the 100 strongest lines and no others.
 LINES = Rule("the 100 strongest lines are the same", {"top": 0.0}, "of all lines {off:.1%} differ")
 SHARE = Rule("at most 5 % of the bits differ", {"off": 0.05})
-COMPONENTS = Rule("identical boxes and areas", {"off": 0.0})
-CONTOURS = Rule("at most 5 % of what OpenCV finds is missing, and at most 5 % is too many", {"off": 0.05})
+# Neither side promises how it numbers components, nor in which order, from which point and which way round it follows
+# contours, so these are matched first.
+COMPONENTS = Rule("every pixel has the same component, whatever its number, and every component the same box, area and "
+                  "centre", {"pixels": 0.0, "off": 0.0}, "{renumbered} numbered otherwise")
+CONTOURS = Rule("the same contours, each with the same area, box and points, whatever its start and direction",
+                {"off": 0.0}, "{turned:.1%} start or run otherwise")
 RELATIVE = Rule("every number within 5 %; equal counts do not prove equal paths", {"rel": 0.05})
 ONE = Rule("at most 1 apart", {"max": 1.0})
 # Against the picture the frames were cut from, because neither side is the truth. OpenCV's numbers are only shown.

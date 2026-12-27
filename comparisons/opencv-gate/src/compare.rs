@@ -59,8 +59,8 @@ impl Data {
             Self::Floats(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
             Self::Values(v) => bytes(v),
             Self::Rows(v) => bytes(&v.concat()),
-            Self::Components(c) => bytes(&c.rows().concat()),
-            Self::Contours(c) => bytes(&found::measured(c).concat()),
+            Self::Components(c) => c.raw(),
+            Self::Contours(c) => found::raw_contours(c),
             Self::Panorama { ours, .. } => ours.raw(),
             Self::Stitched { apart, .. } => bytes(&[f64::from(*apart)]),
         }
@@ -74,7 +74,8 @@ impl Data {
 /// Warps add `edge`, the share of pixels that differ in opacity on the edge of the source, and `inner`, the largest
 /// difference of all other pixels. Rows add `top`, the `off` of the first 100 rows of each side alone. A
 /// panorama reports both sides against the known picture instead, see [`placement::report`], and frames without
-/// overlap report `stitched` and `cv_stitched`, 1 for a side that did not refuse them.
+/// overlap report `stitched` and `cv_stitched`, 1 for a side that did not refuse them. Components and contours have
+/// their own fields, see [`crate::found`].
 pub fn report(ours: &Data, theirs: &[u8]) -> String {
     match ours {
         Data::Bytes(v) | Data::Rgba(v) => samples(widen(v), widen(theirs)),
@@ -89,11 +90,9 @@ pub fn report(ours: &Data, theirs: &[u8]) -> String {
             numbers(theirs, |b| f64::from(f32::from_le_bytes(b))),
         ),
         Data::Values(v) => samples(v.clone(), numbers(theirs, f64::from_le_bytes)),
-        Data::Rows(v) => found::report_rows(v, &numbers(theirs, f64::from_le_bytes)),
-        Data::Components(c) => found::report_rows(&c.rows(), &numbers(theirs, f64::from_le_bytes)),
-        Data::Contours(c) => {
-            found::report_rows(&found::measured(c), &numbers(theirs, f64::from_le_bytes))
-        }
+        Data::Rows(v) => found::report_rows(v, theirs),
+        Data::Components(c) => c.report(theirs),
+        Data::Contours(c) => found::report_contours(c, theirs),
         Data::Panorama { ours, truth } => placement::report(ours, &Canvas::from_raw(theirs), truth),
         Data::Stitched { apart, .. } => {
             let theirs = numbers(theirs, f64::from_le_bytes)[0];

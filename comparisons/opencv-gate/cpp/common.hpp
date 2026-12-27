@@ -1,6 +1,7 @@
 // Shared by the OpenCV side. Each case file adds its kernels to the registry; names match `src/cases/`.
 #pragma once
 
+#include <cstring>
 #include <functional>
 #include <map>
 #include <sstream>
@@ -40,6 +41,15 @@ inline Digest of_image(const cv::Mat& m) {
 inline Digest of_count(size_t n) { return {double(n), 1.0, 0.0, cv::Mat(1, 1, CV_64F, cv::Scalar(double(n)))}; }
 // Things found, one row of CV_64F each.
 inline Digest of_rows(const cv::Mat& m) { return {double(m.rows), 1.0, 0.0, m}; }
+// Numbers and then the raw bytes of a picture as one output.
+inline cv::Mat packed(const std::vector<double>& head, const cv::Mat& body) {
+    cv::Mat whole = body.isContinuous() ? body : body.clone();
+    size_t first = head.size() * sizeof(double), rest = whole.total() * whole.elemSize();
+    cv::Mat all(1, int(first + rest), CV_8U);
+    std::memcpy(all.data, head.data(), first);
+    std::memcpy(all.data + first, whole.data, rest);
+    return all;
+}
 inline Digest of_values(const std::vector<double>& v) {
     cv::Mat m(v, true);
     return {double(v.size()), 0.0, cv::mean(m)[0], m, v};

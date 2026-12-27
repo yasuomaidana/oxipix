@@ -48,16 +48,23 @@ static Op otsu_level() {
     };
 }
 
+// How many, then box, area and centre of each and the label of every pixel. The first row of OpenCV is the background,
+// which oxipix does not return. oxipix keeps its centres as floats.
+static Digest of_components(const cv::Mat& labels, const cv::Mat& stats, const cv::Mat& centroids) {
+    std::vector<double> head = {double(stats.rows - 1)};
+    for (int i = 1; i < stats.rows; ++i) {
+        for (int k = 0; k < 5; ++k) head.push_back(stats.at<int>(i, k));
+        for (int k = 0; k < 2; ++k) head.push_back(static_cast<float>(centroids.at<double>(i, k)));
+    }
+    return {double(stats.rows - 1), 1.0, 0.0, packed(head, labels)};
+}
+
 static Op components(const std::string& name, int connectivity) {
     cv::Mat s = load(name, 1);
     return [s, connectivity](Digest* d) {
         cv::Mat labels, stats, centroids;
         cv::connectedComponentsWithStats(s, labels, stats, centroids, connectivity, CV_32S);
-        if (!d) return;
-        // Without the background, which oxipix does not return.
-        cv::Mat found;
-        stats.rowRange(1, stats.rows).convertTo(found, CV_64F);
-        *d = of_rows(found);
+        if (d) *d = of_components(labels, stats, centroids);
     };
 }
 
@@ -88,19 +95,23 @@ static Measure measured(const std::vector<cv::Point>& c) {
     return {cv::contourArea(c), double(box.x), double(box.y), double(box.width), double(box.height)};
 }
 
+// Number of points, area, box and all points of each contour.
+static Digest of_contours(const Contours& found) {
+    std::vector<double> all;
+    for (const auto& c : found) {
+        Measure m = measured(c);
+        all.push_back(double(c.size()));
+        all.insert(all.end(), m.val, m.val + 5);
+        for (const auto& p : c) all.insert(all.end(), {double(p.x), double(p.y)});
+    }
+    return {double(found.size()), 1.0, 0.0, cv::Mat(all, true)};
+}
+
 static Op contours() {
     cv::Mat s = load("text", 1);
     return [s](Digest* d) {
         Contours found = outlines(s);
-        if (!d) return;
-        cv::Mat all(static_cast<int>(found.size()), 6, CV_64F);
-        for (int i = 0; i < all.rows; ++i) {
-            const auto& c = found[static_cast<size_t>(i)];
-            Measure m = measured(c);
-            for (int k = 0; k < 5; ++k) all.at<double>(i, k) = m[k];
-            all.at<double>(i, 5) = double(c.size());
-        }
-        *d = of_rows(all);
+        if (d) *d = of_contours(found);
     };
 }
 

@@ -2,7 +2,6 @@
 // Same names as `src/cases/mosaic.rs`.
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include "common.hpp"
 
 static cv::Mat page_rgba() { return load("page_rgba", 4); }
@@ -238,13 +237,8 @@ static cv::Rect canvas(const cv::Mat& a, const cv::Mat& b, const cv::Mat& map) {
 
 // The size as two CV_64F and then the pixels; the canvas of oxipix may have another size.
 static Digest of_canvas(const cv::Mat& m) {
-    const double size[2] = {double(m.cols), double(m.rows)};
-    Digest d = of_values({size[0], size[1], of_image(m).mean});
-    cv::Mat pixels = m.isContinuous() ? m : m.clone();
-    cv::Mat all(1, int(sizeof size + pixels.total() * pixels.elemSize()), CV_8U);
-    std::memcpy(all.data, size, sizeof size);
-    std::memcpy(all.data + sizeof size, pixels.data, pixels.total() * pixels.elemSize());
-    d.out = all;
+    Digest d = of_values({double(m.cols), double(m.rows), of_image(m).mean});
+    d.out = packed({double(m.cols), double(m.rows)}, m);
     return d;
 }
 
