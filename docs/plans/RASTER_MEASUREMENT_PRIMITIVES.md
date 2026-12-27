@@ -45,6 +45,19 @@ Acceptance criteria:
 - Equal inputs produce identical outputs across runs and platforms.
 - A 4,000 by 4,000 image completes within the benchmark budget recorded with the first implementation.
 
+Fixed with the first implementation, `imgproc::thin::thin_regions`:
+
+- **Disc.** The radius is `t / 2` between pixel centres. An upright bar is reported exactly when its reported width is
+  below `t`, so for an even `t` a bar of `t` pixels, which measures `t - 1`, is reported too. A disc one pixel wider than
+  `t` may be reported, and a disc with an even diameter measures up to 2.4 pixels less than it (an odd one at most 1).
+- **Frame.** Everything outside the frame is background, for the foreground and for the background.
+- **Band.** A pixel of a gap is at most `t / 2` from the mask, so the band of `2t` holds without being computed.
+- **Corners.** The distance to the opened set is taken as the distance to the nearest disc centre minus the radius. A
+  thin bridge or a gap open at both ends is reported if it is longer than about `t / 2` plus two pixels.
+- **Order.** Diagonal neighbours are connected. The regions are sorted by width, then in the reading order of their first pixels.
+- **Benchmark budget.** 1 second on one thread of an Apple M3, for the case `thin_regions_4000x4000` of
+  `cargo bench --bench imgproc_vs_imageproc`.
+
 **MEAS-2: channel coverage.**
 Request: `coverage(image, mask?, threshold) -> CoverageReport`. For each channel: the mean value weighted by alpha, as a
 fraction of full scale; the count of pixels whose alpha-weighted value exceeds the threshold; and the pixel count of

@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
   print (OXI-219).
+- `imgproc::thin::thin_regions`: the parts of a binary mask that are thinner than a given width and the gaps in its
+  background that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `mosaic::map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane
   (OXI-210).
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to

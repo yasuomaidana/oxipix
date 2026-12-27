@@ -254,6 +254,7 @@ criterion_group!(
     contours_bench,
     sharpen_bench,
     components_bench,
+    thin_bench,
     hash_bench,
     undistort_bench,
     features_bench
@@ -301,6 +302,16 @@ fn components_bench(c: &mut Criterion) {
             group.finish();
         }
     }
+}
+
+use oxipix::imgproc::thin::{ThinOptions, thin_regions};
+
+/// `thin_regions` on the 4,000 x 4,000 picture of its acceptance criteria; `imageproc` and OpenCV have no such function.
+fn thin_bench(c: &mut Criterion) {
+    let img = blobs(4000, 4000);
+    c.bench_function("thin_regions_4000x4000", |b| {
+        b.iter(|| thin_regions(black_box(&img), 12.0, &ThinOptions::default()))
+    });
 }
 
 use oxipix::imgproc::hash::{dhash, phash};
