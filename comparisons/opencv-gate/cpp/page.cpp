@@ -81,6 +81,20 @@ static Op lines() {
     };
 }
 
+// Edges of text in steps of a tenth of a degree, up to 45 degrees off both axes, with the votes of each line.
+static Op fine_lines() {
+    cv::Mat s = load("text_edges", 1);
+    return [s](Digest* d) {
+        std::vector<cv::Vec3f> l;
+        cv::HoughLines(s, l, 1.0, CV_PI / 1800.0, s.cols / 8, 0, 0, -CV_PI / 4.0, 3.0 * CV_PI / 4.0);
+        if (!d) return;
+        cv::Mat found;
+        cv::Mat(l).reshape(1, static_cast<int>(l.size())).convertTo(found, CV_64F);
+        for (int i = 0; i < found.rows; ++i) found.at<double>(i, 1) *= 180.0 / CV_PI;
+        *d = of_rows(found);
+    };
+}
+
 using Contours = std::vector<std::vector<cv::Point>>;
 using Measure = cv::Vec<double, 5>;
 
@@ -188,6 +202,7 @@ void add_page(Registry& r) {
     r["page_components4"] = [] { return components("text", 4); };
     r["page_components8"] = [] { return components("bright", 8); };
     r["page_hough"] = lines;
+    r["page_hough_fine"] = fine_lines;
     r["page_contours"] = contours;
     r["page_measures"] = measures;
     r["page_skew"] = on_rgba(skew);

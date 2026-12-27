@@ -18,6 +18,8 @@ pub const FAMILIES: &[Family] = &[
     },
     #[cfg(feature = "pageresize")]
     enlarged,
+    #[cfg(feature = "pagehough")]
+    fine_lines,
 ];
 
 /// Neighbourhood filters on one plane.
@@ -170,6 +172,33 @@ fn geometry(i: &Inputs, kernel: &str) -> Option<Op> {
         }
         _ => None,
     }
+}
+
+/// Lines in steps of a tenth of a degree, up to 45 degrees off both axes, with their votes.
+#[cfg(feature = "pagehough")]
+fn fine_lines(i: &Inputs, kernel: &str) -> Option<Op> {
+    use oxipix_imgproc::hough::{LineParams, hough_lines_with};
+    use std::f64::consts::PI;
+    if kernel != "page_hough_fine" {
+        return None;
+    }
+    let s = i.gray("text_edges");
+    let params = LineParams {
+        rho: 1.0,
+        theta: PI / 1800.0,
+        min_theta: -PI / 4.0,
+        max_theta: 3.0 * PI / 4.0,
+        threshold: i.w / 8,
+    };
+    Some(op(
+        move || hough_lines_with(&s, &params).expect("valid steps"),
+        |lines| {
+            rows(lines.iter().map(|l| {
+                let degrees = f64::from(l.theta).to_degrees();
+                [f64::from(l.rho), degrees, f64::from(l.votes)]
+            }))
+        },
+    ))
 }
 
 /// `page_resize_<num>_<den>`: bilinear, RGBA.

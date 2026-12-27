@@ -52,6 +52,7 @@ or a few numbers. The rules:
   with one thread.
 - `page_hough`: the 100 strongest lines are the same, because a deskew reads no others. The table also shows the share
   of all lines that differ.
+- `page_hough_fine`: every line that is found is the same and has the same votes.
 - `page_components*`: every pixel belongs to the same component once the numbers are matched, and every component has
   the same box, area and centre. The table shows how many are numbered otherwise.
 - `page_contours`: the same contours with the same area, box and points, in any order, from any start point and either
@@ -71,7 +72,7 @@ Within the rules:
 - Differences up to the limits: 12 levels, 5 % of the bits of `page_dhash`, 5 % of the numbers of `page_vectorize`, 1 of
   `page_overlap` and of the level of `page_otsu_vectorize`, 1 pixel in a panorama. A picture that is 12 levels too dark
   everywhere passes. A stroke of one pixel that a panorama loses on less than 0.1 % of the samples passes.
-- Wrong lines of `page_hough` after the first 100, and the order of those 100.
+- Wrong lines of `page_hough` after the first 100, the order of those 100, and the order of `page_hough_fine`.
 - Equal numbers of wrong paths in `page_vectorize`: the paths themselves are not compared.
 - A wrong opacity on the one-pixel edge of a warped source, on up to 0.5 % of the pixels.
 - The order of components, contours and measures, the numbers of the components, and the start and direction of a
@@ -84,7 +85,7 @@ Within the rules:
 What no cell shows:
 
 - Other inputs: one synthetic page of upright text, one texture, one angle, one lens, one odd width, and no odd width
-  for `page_measures`, `page_hough`, the hashes, `page_overlap`, `page_drift`, the panoramas and `page_vectorize`.
+  for `page_measures`, `page_hough`, `page_hough_fine`, the hashes, `page_overlap`, `page_drift`, the panoramas and `page_vectorize`.
 - Panorama frames are exact crops of one picture, without tilt, change of light or noise between them.
 - `page_panorama_apart` is one layout per size. It does not measure how often wrong pairs are stitched.
 - The horizontal axis of the overlap and the drift, and the small crops that a document pipeline vectorises and hashes.

@@ -1,6 +1,8 @@
 //! Synthetic document pages: rows of small glyphs and ruled lines on unevenly lit paper with sensor noise.
 
 use crate::inputs::noise;
+use image::GrayImage;
+use oxipix_imgproc::canny::canny;
 
 /// Rows and columns of characters on a page.
 const COLUMNS: u32 = 110;
@@ -90,14 +92,21 @@ fn scene(w: u32, h: u32) -> Vec<u8> {
         .collect()
 }
 
+/// The outlines of everything on the page, as a deskew looks for them.
+fn edges(grey: &[u8], (w, h): (u32, u32)) -> Vec<u8> {
+    let page = GrayImage::from_raw(w, h, grey.to_vec()).expect("size");
+    canny(&page, 50.0, 150.0).into_raw()
+}
+
 /// Every page input by name.
-pub fn inputs(w: u32, h: u32) -> [(&'static str, Vec<u8>); 6] {
+pub fn inputs(w: u32, h: u32) -> [(&'static str, Vec<u8>); 7] {
     let page = grey(w, h);
     let desk = on_desk(&page, (w, h));
     let mask =
         |v: &[u8], ink: fn(u8) -> bool| v.iter().map(|&p| if ink(p) { 255 } else { 0 }).collect();
     [
         ("text", mask(&page, |p| p < 128)),
+        ("text_edges", edges(&page, (w, h))),
         ("bright", mask(&desk, |p| p > 60)),
         ("page_rgba", tinted(&page)),
         ("desk_rgba", tinted(&desk)),

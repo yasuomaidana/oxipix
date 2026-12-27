@@ -47,6 +47,8 @@ TABLE = [
              "page_laplacian"]),
     (PAGES, ["page_components4", "page_components8", "page_contours", "page_measures", "page_hough"]),
     (PAGES, ["page_skew", "page_undistort", "page_unwarp", "page_crop", "page_dewarp", "page_resize_1_2"]),
+    # Edges of text in steps of a tenth of a degree. A photo is not levelled.
+    ([A4, A4_300], ["page_hough_fine"]),
     # A photo is not enlarged.
     ([A4, A4_300], ["page_resize_2_1", "page_resize_3_2"]),
     (PAGES, ["page_phash", "page_dhash", "page_overlap", "page_drift", "page_stitch_down", "page_stitch_across",

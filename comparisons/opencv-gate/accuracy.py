@@ -36,6 +36,8 @@ WARP = Rule("every sample within 12 levels, but for at most 0.5 % of the pixels:
             "{p999:.0f}, largest {max:.0f}")
 # A deskew reads the 100 strongest lines and no others.
 LINES = Rule("the 100 strongest lines are the same", {"top": 0.0}, "of all lines {off:.1%} differ")
+# Every line that is found, with its votes. The order is not compared.
+FINE = Rule("the same lines with the same votes", {"off": 0.0})
 SHARE = Rule("at most 5 % of the bits differ", {"off": 0.05})
 # Neither side promises how it numbers components, nor in which order, from which point and which way round it follows
 # contours, so these are matched first.
@@ -64,6 +66,7 @@ RULES = [
               "page_stitch_across", "page_stitch_frames"]),
     (WARP, ["page_skew", "page_undistort", "page_unwarp"]),
     (LINES, ["page_hough"]),
+    (FINE, ["page_hough_fine"]),
     (SHARE, ["page_dhash"]),
     (COMPONENTS, ["page_components4", "page_components8"]),
     (CONTOURS, ["page_contours"]),

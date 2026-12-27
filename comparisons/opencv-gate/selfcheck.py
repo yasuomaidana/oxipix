@@ -21,6 +21,7 @@ import tally
 DAMAGE = {rule.text: kinds for rule, kinds in [
     (accuracy.EXACT, ["one"]), (accuracy.LEVELS, ["shift", "row", "seam", "block"]),
     (accuracy.WARP, ["shift", "alpha", "row", "seam", "block", "hole"]), (accuracy.LINES, ["one", "rotate"]),
+    (accuracy.FINE, ["one", "rotate"]),
     (accuracy.SHARE, ["more"]), (accuracy.COMPONENTS, ["one", "pixel", "swap", "same"]),
     (accuracy.CONTOURS, ["one", "point", "lost", "extra", "same"]), (accuracy.RELATIVE, ["more"]),
     (accuracy.ONE, ["one"]),

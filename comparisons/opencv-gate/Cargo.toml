@@ -46,6 +46,7 @@ circles = []
 # Whole A4 pages and 12 MP photos, with the parameters of a document pipeline.
 page = []
 pageresize = []
+pagehough = []
 mosaic = []
 vectorize = []
 
