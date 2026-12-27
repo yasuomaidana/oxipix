@@ -40,6 +40,10 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with
   `parallel`, splits large pictures among threads. On x86-64 CPUs with AVX2, it and `scale_abs` use 256-bit
   vectors. The results are unchanged (OXI-195).
+- **Breaking with `default-features = false`:** the functions that need a Fourier transform are behind the new feature
+  `fft`, which is on by default. Add `"fft"` to your features to keep `imgproc::template::match_template`,
+  `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`. Without it `zaft`, `novtb`, `core_affinity` and
+  `winapi` are no longer dependencies. Nothing changes with default features (OXI-216).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,

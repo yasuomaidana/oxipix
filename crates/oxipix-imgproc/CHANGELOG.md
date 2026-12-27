@@ -31,6 +31,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- **Breaking with `default-features = false`:** `template::match_template` and the module `phase` are behind the new
+  feature `fft`, which is on by default; add `"fft"` to your features to keep them. `zaft` and `num-complex` are now
+  optional. `template::{Method, Scores}` need no feature. Nothing changes with default features (OXI-216).
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
   a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
   (OXI-182).

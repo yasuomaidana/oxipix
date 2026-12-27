@@ -219,6 +219,7 @@ fn a_pool_of_one_thread_gives_the_sequential_bytes(#[case] kernel: Kernel) {
 }
 
 /// The FFT kernels band rows, columns and the peak search; every band must give the sequential answer exactly.
+#[cfg(feature = "fft")]
 #[rstest]
 #[case(97, 61)]
 #[case(64, 48)]
