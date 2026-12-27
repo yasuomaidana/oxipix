@@ -47,6 +47,17 @@ jobs:
       - run: loom-gate rstest --format github
         if: steps.scope.outputs.code == 'true'
 
+  opencv-tables:
+    name: OpenCV tables equal the stored gate results
+    runs-on: ubuntu-latest
+    # Not skipped for documentation-only changes: a README edit is exactly what this job checks.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests of the gate's report and table code
+        run: python3 -B -m unittest discover -s comparisons/opencv-gate/tests
+      - name: The marked blocks of the READMEs are what table.py generates
+        run: python3 -B comparisons/opencv-gate/table.py --check
+
   lint:
     name: Format and clippy (all features)
     runs-on: ubuntu-latest

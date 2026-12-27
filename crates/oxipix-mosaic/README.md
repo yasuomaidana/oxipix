@@ -45,14 +45,10 @@ Behaviours to know about are listed under [known limitations](https://github.com
 
 ## Measured against OpenCV
 
-No `mosaic` function has been measured on its own. The closest row is the CPU kernel under `unwarp_quad_rgba`
-(2026-12-05, Apple M3, OpenCV 5.1.0, **indicative**: load average 4 to 19), a 640x480 RGB four-point perspective warp:
-
-| | oxipix `warp_perspective` | OpenCV `warpPerspective` | ratio (above 1: oxipix slower) |
-|---|---:|---:|---:|
-| 1 thread (ms) | 0.884 | 0.586 | 1.51 |
-| all threads (ms) | 0.277 | 0.152 | 1.82 |
-
-`unwarp_quad_rgba` works on RGBA and adds its own set-up, so do not read this as its time. Method: [root README](https://github.com/yasuomaidana/oxipix#readme).
+No `mosaic` function has been measured on its own. The CPU kernel under `unwarp_quad_rgba` is
+`imgproc::warp::warp_perspective`; its measured ratios against `cv::warpPerspective` on three platforms are the
+`warp_perspective` row of the table in the
+[root README](https://github.com/yasuomaidana/oxipix#performance-against-opencv). `unwarp_quad_rgba` adds its own
+set-up, so do not read that row as its time.
 
 Licensed under MIT OR Apache-2.0, at your option.

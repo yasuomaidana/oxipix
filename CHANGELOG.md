@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The performance tables of the READMEs are generated from the stored results of an `opencv-gate` run on macOS arm64,
+  Linux arm64 and Linux x86_64 (`comparisons/opencv-gate/table.py`), and CI fails when they differ. The table timed by
+  hand on one Apple M3 is removed.
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,
