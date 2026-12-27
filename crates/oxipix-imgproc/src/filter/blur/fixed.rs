@@ -143,7 +143,7 @@ fn combine<const N: usize>(rows: [&[u8]; N], weights: &[u16; N], out: &mut [u8])
     for (b, block) in out.as_chunks_mut().0.iter_mut().enumerate() {
         *block = weigh_block(blocks.map(|row| &row[b]), weights);
     }
-    if n % BLOCK == 0 {
+    if n.is_multiple_of(BLOCK) {
         return;
     }
     match out.last_chunk_mut() {
