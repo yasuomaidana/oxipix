@@ -10,6 +10,8 @@ pub const FAMILIES: &[Family] = &[
     warps,
     #[cfg(all(feature = "warp", feature = "blur"))]
     warp_blur,
+    #[cfg(all(feature = "warp", feature = "blurinto"))]
+    warp_blur_into,
     #[cfg(feature = "undistort")]
     undistort,
     #[cfg(feature = "resize")]
@@ -69,6 +71,31 @@ fn warp_blur(i: &Inputs, kernel: &str) -> Option<Op> {
             rotation(w, h),
         );
         img(move || blur::gaussian_blur(&warp::warp_affine(&s, &m, (w, h)), 1.4))
+    })
+}
+
+/// `warp_blur` with both pictures kept between calls, as on the OpenCV side of this cell.
+#[cfg(all(feature = "warp", feature = "blurinto"))]
+fn warp_blur_into(i: &Inputs, kernel: &str) -> Option<Op> {
+    use image::RgbaImage;
+    use oxipix_imgproc::{blur, warp};
+    (kernel == "warp_blur_into").then(|| {
+        let (w, h) = (i.w, i.h);
+        let (s, m) = (
+            RgbaImage::from_raw(w, h, i.raw("rgba")).expect("size"),
+            rotation(w, h),
+        );
+        let (mut warped, mut out) = (RgbaImage::new(w, h), RgbaImage::new(w, h));
+        let op: Op = Box::new(move |want| {
+            warp::warp_affine_into(&s, &m, &mut warped);
+            blur::gaussian_blur_into(&warped, 1.4, &mut out);
+            let raw = std::hint::black_box(&out).as_raw();
+            want.then(|| {
+                let sum: u64 = raw.iter().map(|&v| u64::from(v)).sum();
+                (f64::from(w), f64::from(h), sum as f64 / raw.len() as f64)
+            })
+        });
+        op
     })
 }
 

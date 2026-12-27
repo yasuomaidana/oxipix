@@ -1,5 +1,6 @@
 // Warps, resizes and pyramids.
 #include <cmath>
+#include <memory>
 #include "common.hpp"
 
 // The inverse rotation by 30 degrees and scale 0.6, in float as in Rust.
@@ -35,6 +36,18 @@ static Op warp_blur() {
         affine(s, m, warped);
         cv::GaussianBlur(warped, o, cv::Size(7, 7), 1.4);
     });
+}
+
+// `warp_blur` with both pictures kept between calls, as on the oxipix side of this cell.
+static Op warp_blur_into() {
+    cv::Mat s = rgba();
+    cv::Matx23f m = rotation();
+    auto warped = std::make_shared<cv::Mat>(), out = std::make_shared<cv::Mat>();
+    return [s, m, warped, out](Digest* d) {
+        affine(s, m, *warped);
+        cv::GaussianBlur(*warped, *out, cv::Size(7, 7), 1.4);
+        if (d) *d = of_image(*out);
+    };
 }
 
 static Op warp_perspective() {
@@ -96,6 +109,7 @@ static Op pyramid_up() {
 void add_geometry(Registry& r) {
     r["warp_affine"] = warp_affine;
     r["warp_blur"] = warp_blur;
+    r["warp_blur_into"] = warp_blur_into;
     r["warp_perspective"] = warp_perspective;
     r["remap"] = remap;
     r["undistort"] = undistort;

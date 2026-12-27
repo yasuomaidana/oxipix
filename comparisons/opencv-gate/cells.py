@@ -32,7 +32,7 @@ TABLE = [
     ([T, HD], ["contours_dense", "approx_poly_dense"]),
     (STD + [TUT], ["gaussian14_gray", "gaussian10_rgb", "gaussian11r2_rgb", "canny", "hough_lines", "canny_hough",
                    "equalize_hist", "ssim"]),
-    ([T, HD, UHD], ["warp_affine", "warp_perspective", "warp_blur"]),
+    ([T, HD, UHD], ["warp_affine", "warp_perspective", "warp_blur", "warp_blur_into"]),
     ([T, V, HD, UHD], ["remap", "median3_rgb", "median5_rgb", "pyrdown_c1", "pyrdown_c3"] + _resize() + _area()),
     (WIDE, ["hough_circles", "otsu"] + _morph()),
     (STD, ["match_t40", "match_t128", "filter2d_box_rgb", "filter2d_box_gray", "filter2d_sharpen_rgb",
