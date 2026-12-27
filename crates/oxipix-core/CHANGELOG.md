@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `luma::rgba_to_luma_vec`: AVX2 (chosen at run time) and NEON kernels that need no division, on row bands with
   `parallel`, into a buffer that is not zeroed first. Every output byte is unchanged (OXI-210).
+- `rows::map_row_bands`: a pool of one thread gets all rows in one band (OXI-212).
 - `rows::for_each_fine_band`: the calling thread takes bands too, so calls of a few hundred microseconds do not
   wait for the rayon pool to wake (OXI-170).
 - `rows::for_each_fine_band`: a caller outside a rayon pool and its helpers spin for the next band, and the caller

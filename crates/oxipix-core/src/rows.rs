@@ -220,8 +220,8 @@ where
 /// Calls `work` on bands of consecutive rows that together cover `rows`, and returns the results in row order.
 ///
 /// For kernels whose output length is not known in advance (point lists). With the `parallel` feature and at
-/// least [`PARALLEL_MIN_ELEMENTS`] elements (`rows.len() * row_len`) the bands run on the rayon pool; otherwise
-/// `work` gets every row at once.
+/// least [`PARALLEL_MIN_ELEMENTS`] elements (`rows.len() * row_len`) the bands run on the rayon pool; otherwise, and on
+/// a pool of one thread, `work` gets every row at once.
 pub fn map_row_bands<R, F>(rows: Range<usize>, row_len: usize, work: F) -> Vec<R>
 where
     R: Send,
@@ -234,7 +234,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        if !rows.is_empty() && rows.len() * row_len >= min {
+        let large = !rows.is_empty() && rows.len() * row_len >= min;
+        if large && rayon::current_num_threads() > 1 {
             let per_band = rows.len().div_ceil(rayon::current_num_threads() * 4);
             return (0..rows.len().div_ceil(per_band))
                 .into_par_iter()
@@ -429,6 +430,23 @@ mod tests {
             map_row_bands(rows.clone(), 5, Iterator::collect::<Vec<_>>)
         });
         assert_eq!(bands.concat(), rows.collect::<Vec<_>>());
+    }
+
+    /// Several bands on one thread only add the work of joining their results.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, 1)]
+    #[case(2, 8)]
+    fn mapped_bands_are_four_per_thread_and_one_on_a_single_thread(
+        #[case] threads: usize,
+        #[case] bands: usize,
+    ) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a small pool");
+        let got = pool.install(|| with_min_elements(0, || map_row_bands(0..64, 5, |rows| rows)));
+        assert_eq!(got.len(), bands);
     }
 
     #[rstest]

@@ -170,8 +170,28 @@ pub(crate) fn extend_filled(
 }
 
 /// `len` cells filled by `work(first_row, band)` on bands of whole rows of `row_len` cells, on the rayon pool of
-/// [`crate::rows`]. Each band is cleared by the thread that takes it, just before `work` gets it.
+/// [`crate::rows`]. Each cell is zero when `work` gets it.
+///
+/// One thread gets the rows of a large output at once, in memory that is zero from the start: the system hands out large
+/// blocks cleared, so clearing the bands would be a second pass over all of it.
 pub(crate) fn filled_cells<F>(len: usize, row_len: usize, work: F) -> Vec<u32>
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    // The number of threads is only asked for a large output, because the question starts the global pool.
+    #[cfg(feature = "parallel")]
+    if len < PARALLEL_MIN_ELEMENTS || rayon::current_num_threads() > 1 {
+        return shared_cells(len, row_len, work);
+    }
+    let _ = row_len;
+    let mut out = vec![0; len];
+    work(0, &mut out);
+    out
+}
+
+/// [`filled_cells`] on bands, each cleared by the thread that takes it, just before `work` gets it.
+#[cfg(feature = "parallel")]
+fn shared_cells<F>(len: usize, row_len: usize, work: F) -> Vec<u32>
 where
     F: Fn(usize, &mut [u32]) + Sync,
 {

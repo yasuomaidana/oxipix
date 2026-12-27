@@ -257,6 +257,26 @@ mod tests {
         }
     }
 
+    /// Clearing them band by band would be a second pass over memory that the system has cleared.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn one_thread_fills_many_cells_in_one_call() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one thread");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cells = pool.install(|| {
+            filled_cells(1 << 18, 1 << 9, |first, rows| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(first == 0 && rows.iter().all(|&cell| cell == 0));
+                rows.fill(7);
+            })
+        });
+        assert_eq!(calls.into_inner(), 1);
+        assert_eq!(cells, vec![7; 1 << 18]);
+    }
+
     #[test]
     fn fill_zeroed_hands_over_a_zeroed_slice_and_keeps_what_is_written() {
         let out = filled(300, |buf| {
