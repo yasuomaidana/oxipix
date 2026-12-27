@@ -8,6 +8,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+mod canvas;
 /// Error type for mosaic operations.
 pub mod error;
 /// Luminance and per-channel helpers.

@@ -1,0 +1,102 @@
+//! New pictures that are written once, from the first row to the last, without clearing their memory first.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use image::RgbaImage;
+use oxipix_core::rows::for_each_shared_band;
+use std::mem::MaybeUninit;
+use std::ops::Range;
+
+/// Bytes of a new picture below which the calling thread writes it alone.
+const PARALLEL_MIN_BYTES: usize = 1 << 20;
+
+/// A band of whole rows of a new picture, written from its first byte to its last.
+pub(crate) struct Strip<'a> {
+    slots: &'a mut [MaybeUninit<u8>],
+    /// How many of the slots have been written, from the first one on.
+    written: usize,
+}
+
+impl Strip<'_> {
+    /// Writes `bytes` after what has been written.
+    pub(crate) fn copy(&mut self, bytes: &[u8]) {
+        let slots = &mut self.slots[self.written..][..bytes.len()];
+        // SAFETY: `slots` is as long as `bytes`, and cannot overlap it because it is borrowed mutably. A `u8` is a
+        // valid `MaybeUninit<u8>`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr().cast(), slots.as_mut_ptr(), slots.len());
+        }
+        self.written += bytes.len();
+    }
+
+    /// Writes the given columns of the given rows of `img`.
+    pub(crate) fn copy_rows(&mut self, img: &RgbaImage, rows: Range<usize>, columns: Range<usize>) {
+        let stride = img.width() as usize * 4;
+        if columns.len() * 4 == stride {
+            self.copy(&img.as_raw()[rows.start * stride..rows.end * stride]);
+            return;
+        }
+        for y in rows {
+            self.copy(&img.as_raw()[y * stride..][columns.start * 4..columns.end * 4]);
+        }
+    }
+}
+
+/// A picture of `width` x `height` pixels, neither of them 0. `work` gets bands of rows, with the `parallel` feature
+/// on several threads, and must write each of them to its end.
+pub(crate) fn paint(
+    (width, height): (u32, u32),
+    work: impl Fn(Range<usize>, &mut Strip) + Sync,
+) -> RgbaImage {
+    let row_len = width as usize * 4;
+    let len = row_len
+        .checked_mul(height as usize)
+        .expect("a picture that fits in memory");
+    let mut out: Vec<u8> = Vec::with_capacity(len);
+    let slots = &mut out.spare_capacity_mut()[..len];
+    for_each_shared_band(PARALLEL_MIN_BYTES, slots, row_len, |first, slots| {
+        let rows = first..first + slots.len() / row_len;
+        let mut strip = Strip { slots, written: 0 };
+        work(rows, &mut strip);
+        assert_eq!(strip.written, strip.slots.len(), "a band has a gap");
+    });
+    // SAFETY: the bands cover the first `len` bytes of the capacity. `Strip` counts a byte as written only after
+    // writing it and every one before it, and each band was just checked to be written to its end. A panic in a band
+    // does not get here.
+    unsafe { out.set_len(len) };
+    RgbaImage::from_raw(width, height, out).expect("four bytes per pixel")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+    use oxipix_core::testing::with_min_elements;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::whole_rows(0..7)]
+    #[case::some_columns(2..5)]
+    fn rows_are_copied_in_order(#[case] columns: Range<usize>) {
+        let img = RgbaImage::from_fn(7, 40, |x, y| Rgba([x as u8, y as u8, 3, 4]));
+        let width = columns.len() as u32;
+        for min in [usize::MAX, 0] {
+            let copy = with_min_elements(min, || {
+                paint((width, 40), |rows, strip| {
+                    strip.copy_rows(&img, rows, columns.clone());
+                })
+            });
+            let left = columns.start as u32;
+            assert_eq!(
+                copy,
+                RgbaImage::from_fn(width, 40, |x, y| *img.get_pixel(left + x, y))
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a band has a gap")]
+    fn a_band_that_is_not_full_is_refused() {
+        paint((3, 3), |_, strip| strip.copy(&[1; 35]));
+    }
+}

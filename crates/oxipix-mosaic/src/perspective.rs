@@ -1,5 +1,6 @@
 //! Perspective homography quadrilateral unwarping and document dewarping.
 
+use super::canvas::paint;
 use super::error::MosaicError;
 use image::{GrayImage, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
@@ -94,7 +95,11 @@ fn crop_axis_aligned(
     let y0 = (quad[0].1.max(0.0) as u32).min(src_h.saturating_sub(1));
     let w = dst_w.min(src_w.saturating_sub(x0));
     let h = dst_h.min(src_h.saturating_sub(y0));
-    image::imageops::crop_imm(parent, x0, y0, w, h).to_image()
+    let (left, top) = (x0 as usize, y0 as usize);
+    paint((w, h), |rows, strip| {
+        let columns = left..left + w as usize;
+        strip.copy_rows(parent, top + rows.start..top + rows.end, columns);
+    })
 }
 
 /// Black and white picture of the page: the pixels on the minority side of Otsu's level are white, so a bright
