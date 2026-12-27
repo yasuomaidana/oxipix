@@ -16,7 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 ### Performance
 
 - `geometry::resize`: halving both sides runs on whole row bands with plain pointer loops on AArch64, and skips the
-  band machinery on one thread. Every output byte is unchanged (OXI-192).
+  band machinery in a rayon pool of one thread. With four channels it also prefetches the source rows. Every output
+  byte is unchanged (OXI-192).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).

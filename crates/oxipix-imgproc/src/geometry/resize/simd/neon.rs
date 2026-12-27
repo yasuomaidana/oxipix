@@ -46,10 +46,23 @@ pub(crate) fn average_band<'a>(
     unsafe { out.assume_init() }
 }
 
+/// Bytes ahead of the loads of [`average_blocks`] to fetch, the distance of KleidiCV.
+const AHEAD: usize = 1024;
+
+/// Asks for the cache line at `address`, which need not be valid: a prefetch reads nothing and never faults.
+#[inline(always)]
+fn prefetch(address: *const u8) {
+    // SAFETY: `prfm` is a hint without effect on memory, registers or flags. (Its intrinsic is not stable in Rust 1.89.)
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{}]", in(reg) address, options(readonly, nostack, preserves_flags));
+    }
+}
+
 /// Thirty-two output pixels per step from 64 source pixels of each row, `half` making eight of them from 16.
 ///
 /// Four loads per row in one instruction and four independent chains keep the memory system busier than
-/// half the step did (a quarter faster on four channels, which are bound by it).
+/// half the step did (a quarter faster on four channels, which are bound by it). Four channels also fetch both rows
+/// [`AHEAD`]: at 4K their pictures are far larger than the caches.
 #[inline(always)]
 fn average_blocks<'a>(
     (top, bottom): (&[u8], &[u8]),
@@ -60,6 +73,10 @@ fn average_blocks<'a>(
     let steps = (out.len() / 32).min(top.len() / 64).min(bottom.len() / 64);
     let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
     for i in 0..steps {
+        if channels == 4 {
+            prefetch(tp.wrapping_add(64 * i + AHEAD));
+            prefetch(bp.wrapping_add(64 * i + AHEAD));
+        }
         // SAFETY: `steps` bounds the 64 bytes read from each row and the 32 written within `out` (plain pointer
         // arithmetic: the chunk iterators this replaces ran a third slower).
         unsafe {
