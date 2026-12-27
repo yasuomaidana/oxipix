@@ -33,6 +33,8 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
 - `imgproc::threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact
   with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
+- `imgproc::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
+  any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
 
 ### Changed
 
@@ -41,6 +43,10 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with
   `parallel`, splits large pictures among threads. On x86-64 CPUs with AVX2, it and `scale_abs` use 256-bit
   vectors. The results are unchanged (OXI-195).
+- **Breaking with `default-features = false`:** the functions that need a Fourier transform are behind the new feature
+  `fft`, which is on by default. Add `"fft"` to your features to keep `imgproc::template::match_template`,
+  `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`. Without it `zaft`, `novtb`, `core_affinity` and
+  `winapi` are no longer dependencies. Nothing changes with default features (OXI-216).
 - Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
 - Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
 - Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).

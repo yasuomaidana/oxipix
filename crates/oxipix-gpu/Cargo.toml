@@ -32,4 +32,6 @@ pollster = "1"
 imgproc = ["dep:oxipix-imgproc"]
 
 [dev-dependencies]
+# The CPU twin of `match_template`
+oxipix-imgproc = { workspace = true, features = ["fft"] }
 rstest.workspace = true

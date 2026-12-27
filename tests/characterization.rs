@@ -4,7 +4,12 @@
 //! values changed once, when the outlines became those of OpenCV (OXI-212); `crates/oxipix-vectorize/tests` compares
 //! them with OpenCV. The
 //! `gpu` feature changes which warp runs inside `unwarp_quad_rgba`, so these run on the CPU build.
-#![cfg(not(feature = "gpu"))]
+#![cfg(all(
+    feature = "fft",
+    feature = "mosaic",
+    feature = "vectorize",
+    not(feature = "gpu")
+))]
 
 use image::{Rgba, RgbaImage};
 use oxipix::mosaic::{
