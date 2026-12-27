@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `Sobel` chain operation (with `imgproc`): `scale_abs` or `normalize_abs` of `gradient::sobel_x` or `sobel_y` on a
+  resident grey picture, byte-equal to the CPU twin. The signed 16-bit response is not kept on the device (OXI-222).
 - `Filter2d` chain operation (with `imgproc`): `filter2d::filter2d` of resident grey and RGBA pictures for kernels with
   an integer form (`IntegerKernel`), byte-equal to the CPU twin (OXI-182).
 - `Resize` chain operation (with `imgproc`): `INTER_LINEAR` of OpenCV's generic code on resident grey and RGBA
