@@ -37,13 +37,15 @@ prepare() {
 
 # build <side> <variant>: with every kernel family that compiles against that ref.
 build() {
-  local dir="$WORK/$1/comparisons/opencv-gate" target="$H/target-$2" pool="" all good="" f
+  local dir="$WORK/$1/comparisons/opencv-gate" target="$H/target-$2" pool="fft" all good="" f
   all=$(sed -n 's/^\([a-z0-9]*\) = \[\]$/\1/p' "$dir/Cargo.toml")
-  if [ "$2" = pool ]; then pool=apple-pool; fi
-  # A ref from before the `apple-pool` feature has nothing to turn on.
-  if ! grep -q '^apple-pool' "$WORK/$1/crates/oxipix-imgproc/Cargo.toml"; then
-    sed -i.bak 's|^apple-pool = .*|apple-pool = []|' "$dir/Cargo.toml"
-  fi
+  if [ "$2" = pool ]; then pool="fft apple-pool"; fi
+  # A ref from before the `apple-pool` or the `fft` feature has nothing to turn on.
+  for f in apple-pool fft; do
+    if ! grep -q "^$f = " "$WORK/$1/crates/oxipix-imgproc/Cargo.toml"; then
+      sed -i.bak "s|^$f = .*|$f = []|" "$dir/Cargo.toml"
+    fi
+  done
   local args=(--release --manifest-path "$dir/Cargo.toml" --target-dir "$target" --no-default-features)
   if ! cargo build -q "${args[@]}" --features "$pool $(echo $all)" 2>"$WORK/build.log"; then
     for f in $all; do

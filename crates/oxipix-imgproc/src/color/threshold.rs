@@ -1,4 +1,8 @@
-//! Histograms, Otsu's level, binary thresholds and a fused HSV range test.
+//! Histograms, Otsu's level, binary and adaptive thresholds and a fused HSV range test.
+
+mod adaptive;
+
+pub use adaptive::adaptive_threshold;
 
 use super::hsv::{BLOCK, mask_block};
 use crate::bands::{filled, for_each_band};

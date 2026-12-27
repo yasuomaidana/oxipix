@@ -1,4 +1,5 @@
-//! `resize` with `INTER_LINEAR` on 8-bit pictures of 1 to 4 channels, bit-exact with OpenCV 5.1.
+//! `resize` with `INTER_LINEAR` on 8-bit pictures of 1 to 4 channels, bit-exact with OpenCV 5.1, and
+//! [`resize_area`] with `INTER_AREA`, the one to shrink with.
 //!
 //! OpenCV does not run one algorithm: which one it picks depends on the build and on the picture. The
 //! [`ResizeCompat`] modes name the behaviours worth reproducing byte for byte:
@@ -16,31 +17,121 @@
 //!
 //! All modes share the same entry points; only the bytes differ.
 
+mod area;
 mod cache;
 mod carotene;
 mod exact;
 mod generic;
 mod kleidi;
+#[cfg(feature = "parallel")]
+#[cfg_attr(
+    not(all(not(feature = "apple-pool"), target_vendor = "apple")),
+    allow(dead_code)
+)]
+mod linger;
 mod plan;
 mod simd;
 
 #[doc(hidden)]
 pub use exact::exact_axis;
+#[doc(hidden)]
+pub use generic::portable_axis;
 
 use image::{ImageBuffer, Pixel};
 use simd::OutBuf;
 
-/// Output elements below which a resize runs on the calling thread. The kernels are cheap (a few hundred
-/// microseconds for a megapixel), but a picture of this size already takes OpenCV's threads a fraction of
-/// the time it takes one.
-const PARALLEL_MIN_ELEMENTS: usize = 1 << 15;
+/// Output elements below which a resize runs on the calling thread. The kernels take tens of microseconds for a
+/// small picture, so the pool that spins (Apple) pays from 16 K elements. A rayon pool has to wake its threads:
+/// that pays from 128 K elements on Apple targets and from 32 K elsewhere.
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))]
+const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple"
+)) {
+    1 << 14
+} else if cfg!(target_vendor = "apple") {
+    1 << 17
+} else {
+    1 << 15
+};
 
-/// [`crate::bands::for_each_band`] for the resize kernels.
-pub(crate) fn for_each_band<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+/// Output elements below which a resize outside Apple targets is split in one band per thread: a short call does
+/// not amortise more, and with fewer bands than threads it stays far behind a pool whose threads are spinning.
+#[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
+const STRIPES_FROM: usize = 1 << 18;
+
+/// The most stripes a resize is cut in on Apple targets. A stripe is about 32 KB of output until the output passes
+/// 48 of them (1.5 MB) and then grows instead: a 4K picture halved to three channels, which is bound by the
+/// memory, took 2 to 5 % less time in 48 stripes than in 128 on a 3-processor runner, with either pool, and no
+/// larger output measured took more (24 stripes were level, 12 and 384 slower).
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+const MAX_STRIPES: usize = 48;
+
+/// Rows that make one row of the Apple pool, which cuts 32 KB stripes (128 at most) by itself: one, until that
+/// would be more than [`MAX_STRIPES`] stripes.
+#[cfg(all(feature = "parallel", feature = "apple-pool", target_vendor = "apple"))]
+fn grouped_rows(len: usize, row_len: usize) -> usize {
+    if row_len == 0 || (len >> 15) <= MAX_STRIPES {
+        return 1;
+    }
+    (len / row_len).div_ceil(MAX_STRIPES)
+}
+
+/// Gives a closure the signature of a band kernel (the compiler does not infer the lifetimes of one).
+#[cfg(all(feature = "parallel", feature = "apple-pool", target_vendor = "apple"))]
+fn band_kernel<G: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync>(kernel: G) -> G {
+    kernel
+}
+
+/// The bands of the resize kernels. On Apple targets they are stripes of about 32 KB, at most [`MAX_STRIPES`]: on
+/// the Apple pool, or else on the rayon pool, where every thread takes the next stripe that is left
+/// ([`OutBuf::claimed`]). Outside them a small picture gets one band per thread and a larger one eight.
+pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    crate::bands::for_each_band(PARALLEL_MIN_ELEMENTS, out, row_len, work)
+    // Asking for the number of threads starts rayon's global pool, which the program may still want to set up: a small
+    // resize outside a pool does not ask. Unit tests force bands on small pictures.
+    #[cfg(feature = "parallel")]
+    let may_split =
+        cfg!(test) || out.len() >= PARALLEL_MIN_ELEMENTS || crate::rows::on_pool_thread();
+    #[cfg(feature = "parallel")]
+    if may_split && rayon::current_num_threads() > 1 {
+        #[cfg(all(feature = "apple-pool", target_vendor = "apple"))]
+        {
+            let group = grouped_rows(out.len(), row_len);
+            let grouped = band_kernel(|first, band| work(first * group, band));
+            return crate::bands::for_each_short_band(
+                PARALLEL_MIN_ELEMENTS,
+                out,
+                group * row_len,
+                grouped,
+            );
+        }
+        #[cfg(not(all(feature = "apple-pool", target_vendor = "apple")))]
+        {
+            #[cfg(target_vendor = "apple")]
+            let bands = (out.len() >> 15).clamp(1, MAX_STRIPES);
+            #[cfg(target_vendor = "apple")]
+            if row_len > 0 && out.len() >= PARALLEL_MIN_ELEMENTS {
+                let rows = (out.len() / row_len).div_ceil(bands);
+                let done = out.claimed(row_len, rows, &work);
+                linger::stay_awake();
+                return done;
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            let bands = rayon::current_num_threads() * if out.len() < STRIPES_FROM { 1 } else { 8 };
+            // Below the threshold this is one band, unless a test forces the bands on a small picture.
+            return out.spread(PARALLEL_MIN_ELEMENTS, row_len, bands, &work);
+        }
+    }
+    // One thread (no `parallel`, or a pool of one): no bands, and none of the machinery that splits them.
+    let _ = row_len;
+    let (start, len) = (out.as_mut_ptr().cast_const(), out.len());
+    let done = work(0, out);
+    assert!(done.as_ptr() == start && done.len() == len);
+    done
 }
 
 /// Which OpenCV the output of [`resize`] must match byte for byte.
@@ -125,6 +216,80 @@ pub fn resize_into<P>(
 {
     let (source, target) = checked(image, (out.width(), out.height()));
     simd::write_into(out, |buf| resize_raw(source, buf, target, compat));
+}
+
+/// Resizes `image` to `width x height` by averaging the source area under each pixel, like
+/// `cv::resize(..., INTER_AREA)`.
+///
+/// Use it to shrink: [`resize`] reads at most four source pixels per output pixel, so fine detail aliases or gets
+/// lost once a picture shrinks by more than two. Any ratio is accepted, also a different one per axis. Where an axis
+/// grows, `INTER_AREA` blends only the pixels that straddle two source pixels, which looks blocky; prefer
+/// [`resize`] there.
+///
+/// The output equals OpenCV 5.1 on x86_64 byte for byte, whatever platform this runs on and with any number of
+/// threads. OpenCV's own arm64 builds differ from its x86_64 one, and so from this function, by at most one level:
+/// at fractional ratios, where they fuse multiply and add, so a mean next to a half can round the other way (up to 2
+/// bytes in 1000 in what was measured, at a ratio of 3/10), and when a two-channel picture is halved, where they
+/// round halves up instead of to even (one byte in eight).
+///
+/// One case differs on purpose: when both ratios are whole and a block has more than 8 421 504 pixels (about
+/// 2900x2900 averaged into one pixel), the 32-bit sum of OpenCV can overflow and give a wrong level. This function
+/// returns the mean.
+///
+/// # Panics
+///
+/// If the source or the destination has a zero side, or the pixel type has more than 4 channels.
+///
+/// # Examples
+///
+/// ```
+/// use image::{GrayImage, Luma};
+/// use oxipix_imgproc::geometry::resize::resize_area;
+///
+/// // One bright column in five keeps its share of the light at any size.
+/// let image = GrayImage::from_fn(20, 10, |x, _| Luma([if x % 5 == 0 { 250 } else { 0 }]));
+/// let small = resize_area(&image, 4, 2);
+/// assert!(small.pixels().all(|p| p.0 == [50]));
+/// ```
+#[must_use]
+pub fn resize_area<P>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    width: u32,
+    height: u32,
+) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let (source, target) = checked(image, (width, height));
+    let data = simd::filled(target.width * target.height * source.channels, |out| {
+        area::resize_into(source, out, target)
+    });
+    ImageBuffer::from_raw(width, height, data).expect("the buffer holds width * height pixels")
+}
+
+/// [`resize_area`] into every pixel of an existing picture, whose size is the destination size.
+///
+/// # Panics
+///
+/// If the source or `out` has a zero side, or the pixel type has more than 4 channels.
+///
+/// # Examples
+///
+/// ```
+/// use image::{Rgba, RgbaImage};
+/// use oxipix_imgproc::geometry::resize::resize_area_into;
+///
+/// let page = RgbaImage::from_pixel(50, 40, Rgba([250, 240, 230, 255]));
+/// let mut thumbnail = RgbaImage::new(17, 13);
+/// resize_area_into(&page, &mut thumbnail);
+/// assert!(thumbnail.pixels().all(|p| p.0 == [250, 240, 230, 255]));
+/// ```
+pub fn resize_area_into<P>(image: &ImageBuffer<P, Vec<u8>>, out: &mut ImageBuffer<P, Vec<u8>>)
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let (source, target) = checked(image, (out.width(), out.height()));
+    simd::write_into(out, |buf| area::resize_into(source, buf, target));
 }
 
 /// The source picture and the destination size, after the checks of the entry points.
@@ -228,11 +393,9 @@ fn average_2x2<'a>(source: Picture, out: OutBuf<'a>) -> &'a mut [u8] {
     let row_len = source.size.width / 2 * source.channels;
     let stride = source.size.width * source.channels;
     for_each_band(out, row_len, |first, band| {
-        band.write_rows(row_len, |k, row| {
-            let top = &source.data[2 * (first + k) * stride..][..stride];
-            let bottom = &source.data[(2 * (first + k) + 1) * stride..][..stride];
-            simd::average_rows(top, bottom, source.channels, row)
-        })
+        let rows = band.len() / row_len;
+        let src = &source.data[2 * first * stride..][..2 * rows * stride];
+        simd::average_band(src, stride, source.channels, band)
     })
 }
 

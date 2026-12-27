@@ -21,6 +21,17 @@ pub(crate) struct Tap {
     second: i32,
 }
 
+impl Tap {
+    /// The tap of source pixels `index` and `index + 1`, `fraction` of the way from the first to the second.
+    pub(crate) fn new(index: i32, fraction: f32) -> Self {
+        Self {
+            index,
+            first: ((1.0 - fraction) * SCALE).round_ties_even() as i32,
+            second: (fraction * SCALE).round_ties_even() as i32,
+        }
+    }
+}
+
 /// The taps of an axis resized from `source` to `target` pixels. `edge` clamps positions to the picture
 /// (columns); rows keep their out-of-range index and are clamped when read.
 pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
@@ -36,12 +47,18 @@ pub(crate) fn taps(source: usize, target: usize, edge: bool) -> Vec<Tap> {
             if edge && index >= source as i32 - 1 {
                 (index, fraction) = (source as i32 - 1, 0.0);
             }
-            Tap {
-                index,
-                first: ((1.0 - fraction) * SCALE).round_ties_even() as i32,
-                second: (fraction * SCALE).round_ties_even() as i32,
-            }
+            Tap::new(index, fraction)
         })
+        .collect()
+}
+
+/// The taps of an axis as `[index, first weight, second weight]` words (the index may be -1 for rows), for the
+/// GPU kernel. `columns` clamps the positions to the picture as the generic resize does for columns.
+#[must_use]
+pub fn portable_axis(source: usize, target: usize, columns: bool) -> Vec<u32> {
+    taps(source, target, columns)
+        .iter()
+        .flat_map(|t| [t.index as u32, t.first as u32, t.second as u32])
         .collect()
 }
 
@@ -53,6 +70,33 @@ pub(crate) struct Columns {
     pub(crate) right: Vec<u32>,
     /// The two weights packed as `first | second << 16` (each at most 2048).
     pub(crate) pair: Vec<u32>,
+    /// The table-lookup windows of the leading blocks of the row (empty off aarch64 or until [`Self::windowed`]).
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) windows: Vec<Window>,
+    /// The source bytes the windows were made for: the vector code reads up to this many.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) window_line: usize,
+}
+
+/// Output elements of a [`Window`] step, and the source bytes its table reads.
+pub(crate) const STEP: usize = 16;
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub(crate) const REACH: usize = 64;
+
+/// Sixteen consecutive output elements whose sources lie in 64 consecutive source bytes, so the vector code
+/// can pick them with two table lookups. Three-channel rows use 15 of the 16 lanes (the step is 15), so that
+/// a step is a whole number of pixels no more than for the other channel counts.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub(crate) struct Window {
+    /// The first source byte of the window.
+    pub(crate) base: u32,
+    /// Byte indices into the window of the left and the right source of each output element.
+    pub(crate) left: [u8; STEP],
+    pub(crate) right: [u8; STEP],
+    /// The weights of the two sources (at most 2048 each).
+    pub(crate) first: [u16; STEP],
+    pub(crate) second: [u16; STEP],
 }
 
 impl Columns {
@@ -69,7 +113,82 @@ impl Columns {
                 .iter()
                 .map(|t| t.first as u32 | (t.second as u32) << 16)
                 .collect(),
+            windows: Vec::new(),
+            window_line: 0,
         }
+    }
+
+    /// The elements one [`Window`] step advances over a row of `channels`-channel pixels.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) fn advance(channels: usize) -> usize {
+        if channels == 3 { STEP - 1 } else { STEP }
+    }
+
+    /// These columns without [`Window`]s: only aarch64 has code that reads them.
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn windowed(self, _: usize, _: usize) -> Self {
+        self
+    }
+
+    /// These columns with the [`Window`]s of the leading blocks of a row of `line_len` source bytes that fit
+    /// them and `channels`-channel output rows.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn windowed(mut self, channels: usize, line_len: usize) -> Self {
+        self.window_line = line_len;
+        let step = Self::advance(channels);
+        let out_len = self.index.len() * channels;
+        let mut start = 0;
+        while start + STEP <= out_len {
+            match self.window(channels, start, step, line_len) {
+                Some(window) => self.windows.push(window),
+                None => break,
+            }
+            start += step;
+        }
+        self
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    /// The window of the output elements `start..start + STEP`, or `None` if its sources do not fit one.
+    fn window(
+        &self,
+        channels: usize,
+        start: usize,
+        step: usize,
+        line_len: usize,
+    ) -> Option<Window> {
+        let element = |j: usize| {
+            let e = start + j.min(step - 1);
+            let (p, c) = (e / channels, e % channels);
+            let at = |x: u32| x as usize * channels + c;
+            let pair = self.pair[p];
+            (
+                at(self.index[p]),
+                at(self.right[p]),
+                (pair & 0xFFFF) as u16,
+                (pair >> 16) as u16,
+            )
+        };
+        let all: Vec<_> = (0..STEP).map(element).collect();
+        let low = all.iter().map(|e| e.0.min(e.1)).min()?;
+        let top = all.iter().map(|e| e.0.max(e.1)).max()?;
+        // The window may start before its first source, so that the last ones of a row still have 64 bytes.
+        let base = low.min(line_len.checked_sub(REACH)?);
+        if top - base >= REACH {
+            return None;
+        }
+        let mut window = Window {
+            base: base as u32,
+            left: [0; STEP],
+            right: [0; STEP],
+            first: [0; STEP],
+            second: [0; STEP],
+        };
+        for (j, (l, r, f, s)) in all.into_iter().enumerate() {
+            (window.left[j], window.right[j]) = ((l - base) as u8, (r - base) as u8);
+            (window.first[j], window.second[j]) = (f, s);
+        }
+        Some(window)
     }
 
     /// Source pixels needed by the vector code: one past the rightmost one read.
@@ -78,18 +197,60 @@ impl Columns {
     }
 }
 
+/// What a generic resize of one size needs besides the pixels: the columns and the taps of the rows.
+pub(crate) struct Setup {
+    columns: Columns,
+    rows: Vec<Tap>,
+}
+
+impl Setup {
+    /// The setup of a resize of `channels`-channel pictures from `s` to `d`.
+    pub(crate) fn new(channels: usize, s: Size, d: Size) -> Self {
+        let columns = taps(s.width, d.width, true);
+        Self::of(channels, s.width, &columns, taps(s.height, d.height, false))
+    }
+
+    /// The setup for `channels`-channel pictures of `width` pixels from the taps of the destination columns, which stay
+    /// inside the picture, and rows.
+    fn of(channels: usize, width: usize, columns: &[Tap], rows: Vec<Tap>) -> Self {
+        Self {
+            columns: Columns::new(columns, width).windowed(channels, width * channels),
+            rows,
+        }
+    }
+}
+
 /// Resizes `source` into `out` with OpenCV's generic code.
 pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) -> &'a mut [u8] {
-    let columns = Columns::new(
-        &taps(source.size.width, target.width, true),
-        source.size.width,
-    );
-    let rows = taps(source.size.height, target.height, false);
-    let (channels, row_len) = (source.channels, target.width * source.channels);
+    let setup = super::cache::generic(source.channels, source.size, target);
+    // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
+    let doubling = target.width == 2 * source.size.width && source.channels > 2;
+    resample_with(source, out, &setup, doubling)
+}
+
+/// Resamples `source` into `out` at the taps of the destination columns, which stay inside the picture, and rows.
+pub(crate) fn resample_into<'a>(
+    source: Picture,
+    out: OutBuf<'a>,
+    columns: &[Tap],
+    rows: Vec<Tap>,
+) -> &'a mut [u8] {
+    let setup = Setup::of(source.channels, source.size.width, columns, rows);
+    resample_with(source, out, &setup, false)
+}
+
+/// Resamples `source` into `out`; `doubling` says that the columns are those of an exact doubling by [`taps`], of 3 or 4
+/// channels.
+fn resample_with<'a>(
+    source: Picture,
+    out: OutBuf<'a>,
+    setup: &Setup,
+    doubling: bool,
+) -> &'a mut [u8] {
+    let (columns, rows) = (&setup.columns, &setup.rows);
+    let (channels, row_len) = (source.channels, columns.index.len() * source.channels);
     let stride = source.size.width * channels;
     let last = source.size.height as i32 - 1;
-    // Exact doubling has fixed weights (a quarter and three quarters), so no gathering is needed.
-    let doubling = target.width == 2 * source.size.width && channels > 2;
     for_each_band(out, row_len, |first, band| {
         let mut cache = RowCache::<i16>::new(row_len);
         band.write_rows(row_len, |k, row| {
@@ -97,11 +258,7 @@ pub(crate) fn resize_into<'a>(source: Picture, out: OutBuf<'a>, target: Size) ->
             let at = |r: i32| r.clamp(0, last) as usize;
             let fill = |index: usize, buffer: &mut [i16]| {
                 let line = &source.data[index * stride..][..stride];
-                if doubling {
-                    simd::horizontal_double(line, channels, buffer);
-                } else {
-                    simd::horizontal(line, &columns, channels, buffer);
-                }
+                simd::resample(line, columns, (channels, doubling), buffer);
             };
             let (top, bottom) = cache.pair(at(tap.index), at(tap.index + 1), fill);
             simd::blend_generic(top, bottom, (tap.first, tap.second), row)
@@ -149,6 +306,7 @@ fn horizontal_from<const C: usize>(line: &[u8], columns: &Columns, from: usize, 
 /// Destination pixels `2 * p` and `2 * p + 1` sit a quarter pixel left and right of source pixel `p`, so
 /// their weights are always 512 and 1536 (of 2048): `(512 * a + 1536 * b) >> 4` is `32 * a + 96 * b`, with the
 /// edge pixels repeated.
+#[cfg_attr(not(any(test, target_arch = "x86_64")), allow(dead_code))]
 pub(crate) fn double_scalar(line: &[u8], channels: usize, pixels: Range<usize>, out: &mut [i16]) {
     let last = line.len() / channels - 1;
     for p in pixels {
@@ -181,6 +339,21 @@ mod tests {
     use super::*;
 
     type Blend = for<'a> fn(&[i16], &[i16], (i32, i32), OutBuf<'a>) -> &'a mut [u8];
+
+    #[test]
+    fn a_window_step_is_a_whole_number_of_pixels() {
+        assert_eq!(
+            [1, 2, 3, 4].map(Columns::advance),
+            [STEP, STEP, STEP - 1, STEP]
+        );
+    }
+
+    #[test]
+    fn the_gpu_axis_words_are_the_taps_flattened() {
+        assert_eq!(portable_axis(10, 20, true)[15..18], [2, 1536, 512]);
+        assert_eq!(portable_axis(10, 20, false)[..3], [u32::MAX, 512, 1536]);
+        assert_eq!(portable_axis(10, 20, false).len(), 60);
+    }
 
     #[test]
     fn column_taps_clamp_at_both_ends() {
@@ -228,8 +401,14 @@ mod tests {
                 (200, 167),
                 (640, 533),
                 (97, 300),
+                (1000, 333),
+                (1000, 100),
+                (70, 3),
+                (1000, 1000),
+                (4000, 1999),
             ] {
-                let columns = Columns::new(&taps(width, target, true), width);
+                let columns = Columns::new(&taps(width, target, true), width)
+                    .windowed(channels, width * channels);
                 let line = crate::testing::noise((width * channels) as u32, 1, 3).into_raw();
                 let (mut fast, mut slow) = (vec![0; target * channels], vec![7; target * channels]);
                 simd::horizontal(&line, &columns, channels, &mut fast);

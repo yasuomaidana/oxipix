@@ -34,9 +34,10 @@ fn method_code(method: Method) -> u32 {
     }
 }
 
-/// [`oxipix_imgproc::template::match_template`] of a [`GpuChannels::Gray`] picture, blocking the thread: the same
-/// scores up to rounding (the CPU twin transforms, this sums), `None` when the template is empty or larger than the
-/// picture. The picture is not read back. Not available on `wasm32`: use [`match_template_async`] there.
+/// `oxipix_imgproc::template::match_template` of a [`GpuChannels::Gray`] picture, blocking the thread: the same
+/// scores up to rounding (the CPU twin transforms, which needs the feature `fft` there; this sums), `None` when the
+/// template is empty or larger than the picture. The picture is not read back. Not available on `wasm32`: use
+/// [`match_template_async`] there.
 ///
 /// # Errors
 ///

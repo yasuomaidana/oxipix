@@ -77,6 +77,13 @@ static void add_resize(Registry& r, int num, int den) {
     }
 }
 
+// `area_<num>_<den>_c<1|4>`.
+static void add_area(Registry& r, int num, int den) {
+    const std::string name = "area_" + std::to_string(num) + "_" + std::to_string(den);
+    r[name + "_c1"] = [=] { return resized(gray(), num, den, cv::INTER_AREA); };
+    r[name + "_c4"] = [=] { return resized(rgba(), num, den, cv::INTER_AREA); };
+}
+
 static Op pyramid_down(cv::Mat s) {
     return image([s](cv::Mat& o) { cv::pyrDown(s, o); });
 }
@@ -93,6 +100,7 @@ void add_geometry(Registry& r) {
     r["remap"] = remap;
     r["undistort"] = undistort;
     for (const auto& [num, den] : {std::pair{1, 2}, {2, 1}, {3, 4}, {3, 2}, {5, 6}}) add_resize(r, num, den);
+    for (const auto& [num, den] : {std::pair{1, 2}, {1, 4}, {3, 4}, {9, 20}}) add_area(r, num, den);
     r["pyrdown_c1"] = [] { return pyramid_down(gray()); };
     r["pyrdown_c3"] = [] { return pyramid_down(rgb()); };
     r["pyrup_c3"] = pyramid_up;

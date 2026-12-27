@@ -5,7 +5,9 @@
 #[rustfmt::skip]
 mod imgproc {
     use oxipix::imgproc::{arith, bilateral, blur, canny, clahe, components, contours, distance, equalize};
-    use oxipix::imgproc::{features, filter2d, gradient, hash, hough, median, morph, phase, pyramid, quality};
+    use oxipix::imgproc::{features, filter2d, gradient, hash, hough, median, morph, pyramid, quality};
+    #[cfg(feature = "fft")]
+    use oxipix::imgproc::{phase::phase_correlate, template::match_template};
     use oxipix::imgproc::{resize, sharpen, template, threshold, undistort, warp};
     use oxipix::imgproc::orb::{KeyPoint, OrbParams, orb_detect_and_compute};
     use oxipix::imgproc::color::clahe::clahe as by_group_color;
@@ -19,7 +21,9 @@ mod imgproc {
 #[rustfmt::skip]
 mod mosaic {
     use oxipix::mosaic::{MosaicError, OverlapAxis, auto_dewarp_dominant_quad, detect_strip_overlap_zmad};
-    use oxipix::mosaic::{estimate_orthogonal_drift_ecc, map_rgb_channels, map_rgba_channels, rgb_to_luma_u8};
+    #[cfg(feature = "fft")]
+    use oxipix::mosaic::estimate_orthogonal_drift_ecc;
+    use oxipix::mosaic::{map_rgb_channels, map_rgba_channels, rgb_to_luma_u8};
     use oxipix::mosaic::{rgba_to_luma_vec, stitch_frames_feathered, stitch_pair_horizontal};
     use oxipix::mosaic::{stitch_pair_vertical, stitch_panorama, unwarp_quad_rgba};
     use oxipix::mosaic::{error, luma, panorama, perspective, registration, stitch};
