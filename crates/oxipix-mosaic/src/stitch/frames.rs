@@ -228,11 +228,8 @@ pub(super) fn stitch(
     paint(size, |band, strip| {
         let mut sums = Vec::new();
         // A shelf lives only while it is painted: all of them together would list every frame many times.
-        for rows in &shelves {
-            let rows = rows.start.max(band.start)..rows.end.min(band.end);
-            if rows.is_empty() {
-                continue;
-            }
+        let in_band = |rows: &Range<usize>| rows.start.max(band.start)..rows.end.min(band.end);
+        for rows in shelves.iter().map(in_band).filter(|rows| !rows.is_empty()) {
             let shelf = Shelf::new(&rows, &placed, width, blend_width);
             for y in rows {
                 shelf.paint(strip, y, blend_width, &white, &mut sums);
