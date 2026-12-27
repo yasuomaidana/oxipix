@@ -37,21 +37,21 @@ impl Agreement {
 }
 
 /// Grey levels less their mean.
-struct Block {
+pub(super) struct Block {
     values: Vec<f32>,
-    energy: f32,
+    pub(super) energy: f32,
 }
 
 impl Block {
-    fn new(pixels: &[u8]) -> Self {
+    pub(super) fn new(pixels: &[u8]) -> Self {
         let mean = pixels.iter().map(|p| f32::from(*p)).sum::<f32>() / pixels.len() as f32;
         let values: Vec<f32> = pixels.iter().map(|p| f32::from(*p) - mean).collect();
         let energy = values.iter().map(|v| v * v).sum();
         Self { values, energy }
     }
 
-    /// The smaller eigenvalue of the mean structure tensor.
-    fn texture(&self, side: usize) -> f32 {
+    /// The mean structure tensor: across, down and mixed.
+    fn tensor(&self, side: usize) -> [f32; 3] {
         let (mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0);
         for (row, below) in self
             .values
@@ -65,12 +65,27 @@ impl Block {
                 xy += gx * gy;
             }
         }
-        let spread = ((xx - yy) / 2.0).hypot(xy);
-        ((xx + yy) / 2.0 - spread) / self.values.len() as f32
+        [xx, yy, xy].map(|v| v / self.values.len() as f32)
+    }
+
+    /// The smaller eigenvalue of the structure tensor.
+    pub(super) fn texture(&self, side: usize) -> f32 {
+        let [xx, yy, xy] = self.tensor(side);
+        (xx + yy) / 2.0 - ((xx - yy) / 2.0).hypot(xy)
+    }
+
+    /// The mean squared grey level step.
+    pub(super) fn steps(&self, side: usize) -> f32 {
+        let [xx, yy, _] = self.tensor(side);
+        xx + yy
     }
 
     /// The correlation with a window of the same size, given row by row.
-    fn correlation<'a>(&self, side: usize, window: impl Iterator<Item = &'a [u8]>) -> f32 {
+    pub(super) fn correlation<'a>(
+        &self,
+        side: usize,
+        window: impl Iterator<Item = &'a [u8]>,
+    ) -> f32 {
         let (mut dot, mut sum, mut squares) = (0.0f32, 0u32, 0u32);
         for (row, own) in window.zip(self.values.chunks_exact(side)) {
             let mut lanes = [0f32; 8];
@@ -100,14 +115,14 @@ fn vertex([before, top, after]: [f32; 3]) -> f64 {
 
 /// Two frames and a supposed map from the later to the earlier one.
 pub(super) struct Comparison<'a> {
-    earlier: &'a Frame,
-    later: &'a Frame,
-    back: Mat3,
-    side: usize,
+    pub(super) earlier: &'a Frame,
+    pub(super) later: &'a Frame,
+    pub(super) back: Mat3,
+    pub(super) side: usize,
 }
 
 /// Whether `p` is in a picture of this size, `margin` pixels from its border.
-fn inside(p: (f64, f64), (w, h): (u32, u32), margin: f64) -> bool {
+pub(super) fn inside(p: (f64, f64), (w, h): (u32, u32), margin: f64) -> bool {
     (margin..f64::from(w) - margin).contains(&p.0) && (margin..f64::from(h) - margin).contains(&p.1)
 }
 
@@ -126,6 +141,14 @@ impl<'a> Comparison<'a> {
             back: invert(map)?,
             side,
         })
+    }
+
+    /// The same comparison in small blocks, in which a single character counts.
+    pub(super) fn fine(self) -> Self {
+        Self {
+            side: SMALL_SIDE,
+            ..self
+        }
     }
 
     /// Corners of the earlier frame that the later one shows too, half a block apart or more: at most `MOST`, taken
@@ -152,7 +175,7 @@ impl<'a> Comparison<'a> {
     }
 
     /// The later frame's view of the block of the earlier one whose top left corner is `(left, top)`.
-    fn seen_later(&self, left: usize, top: usize) -> Block {
+    pub(super) fn seen_later(&self, left: usize, top: usize) -> Block {
         let shift = [1.0, 0.0, left as f64, 0.0, 1.0, top as f64, 0.0, 0.0, 1.0];
         let map = multiply(&self.back, &shift).map(|v| v as f32);
         let side = self.side as u32;
@@ -160,7 +183,7 @@ impl<'a> Comparison<'a> {
     }
 
     /// The rows of the earlier frame's window whose top left corner is `(left, top)`.
-    fn window(&self, left: usize, top: usize) -> impl Iterator<Item = &'a [u8]> {
+    pub(super) fn window(&self, left: usize, top: usize) -> impl Iterator<Item = &'a [u8]> {
         let (picture, side): (&'a GrayImage, usize) = (&self.earlier.picture, self.side);
         let width = picture.width() as usize;
         (top..top + side).map(move |y| &picture.as_raw()[y * width + left..][..side])
@@ -248,6 +271,7 @@ mod tests {
                 image::Luma([if dark { 40 } else { 235 }])
             }),
             shrink: 1.0,
+            noise: 0.0,
             points: points.to_vec(),
             descriptors: Vec::new(),
         };

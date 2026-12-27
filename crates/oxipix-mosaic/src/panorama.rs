@@ -1,5 +1,5 @@
 //! Panorama stitching of overlapping frames: ORB keypoints propose a homography between each frame and the one
-//! before it, block correlation refines and verifies it, and a feathered blend puts every warped frame on one
+//! before it, block correlation refines it, a survey of the shared part verifies it, and a feathered blend puts every warped frame on one
 //! canvas.
 
 mod blocks;
@@ -8,12 +8,13 @@ mod homography;
 mod register;
 #[cfg(test)]
 mod scenes;
+mod survey;
 #[cfg(test)]
 mod tests;
 
 use super::error::MosaicError;
 use features::Frame;
-use homography::{Mat3, apply, invert, multiply};
+use homography::{Mat3, apply, corners, invert, multiply};
 use image::{GrayImage, Luma, RgbaImage};
 use oxipix_imgproc::warp::remap;
 use register::{Refusal, register_all};
@@ -35,12 +36,8 @@ fn edge_weights(w: u32, h: u32) -> GrayImage {
 }
 
 /// The left, top, right and bottom of a frame of size `(w, h)` under `map`.
-fn bounds(map: &Mat3, (w, h): (u32, u32)) -> [f64; 4] {
-    let (right, bottom) = (
-        f64::from(w.saturating_sub(1)),
-        f64::from(h.saturating_sub(1)),
-    );
-    let corners = [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)].map(|c| apply(map, c));
+fn bounds(map: &Mat3, size: (u32, u32)) -> [f64; 4] {
+    let corners = corners(size).map(|c| apply(map, c));
     let (x, y) = (corners.map(|c| c.0), corners.map(|c| c.1));
     let least = |v: [f64; 4]| v.into_iter().fold(f64::MAX, f64::min);
     let most = |v: [f64; 4]| v.into_iter().fold(f64::MIN, f64::max);
@@ -67,7 +64,7 @@ fn canvas(sizes: &[(u32, u32)], to_first: &[Mat3]) -> Result<(i64, i64, u32, u32
         .iter()
         .map(|(w, h)| f64::from(*w) * f64::from(*h))
         .sum();
-    // False also for an area that is not a number.
+    // The comparison is false also for an area that is not a number.
     let plausible = w * h <= 4.0 * frames;
     if !plausible {
         return Err(MosaicError::RegistrationError(

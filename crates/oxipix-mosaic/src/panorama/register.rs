@@ -1,13 +1,15 @@
 //! The map between two overlapping frames, or the reason why there is none to be trusted.
 //!
 //! Pages of text repeat: letters, words and whole rows. So keypoint matches only propose maps. A map is accepted
-//! when nearly every block that both frames would show looks alike, and only when no other offset does as well.
+//! only when no printed character in the part that the frames would share contradicts it, when that part is large
+//! enough, and when no other offset does nearly as well.
 
-use super::blocks::{Agreement, Comparison};
+use super::blocks::Comparison;
 use super::features::{Frame, matches};
 use super::homography::{
     IDENTITY, Mat3, Match, apply, distance, inliers, multiply, similarity, tighten,
 };
+use super::survey::Survey;
 use oxipix_imgproc::features::hamming;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -24,9 +26,15 @@ const LOOSE: f64 = 0.0125;
 const REACHES: [usize; 3] = [6, 4, 3];
 /// Part of the compared blocks below which refining a map is given up,
 const HOPELESS: f64 = 0.2;
-/// and part that must look alike in the end.
-const ACCEPTED: f64 = 0.6;
-/// Part of the blocks that may look alike at another offset, relative to the accepted map.
+/// and part of the printed squares that must look alike in the end.
+const ACCEPTED: f64 = 0.9;
+/// Squares that differ side by side, at most. Rounding at the edge of the print makes one or two; one character that
+/// is not the same makes five or more in most photos 1200 pixels wide.
+const BLEMISH: usize = 3;
+/// How far the squares that look alike must reach in every direction, as a part of the shorter side. A few equal
+/// rows prove nothing, and one line of print does not tell how the frame is tilted.
+const DEPTH: f64 = 0.165;
+/// Part of the printed squares that may look alike at another offset, relative to the accepted map.
 const RIVAL: f64 = 0.6;
 /// Side in pixels of the squares in which offsets are counted, and how many of the fullest are examined.
 const BIN: f64 = 12.0;
@@ -77,8 +85,8 @@ fn propose(matches: &[Match], tolerance: f64) -> Option<Mat3> {
     best.1
 }
 
-/// Moves `map` to where the blocks look most alike; the agreement is that of the result.
-fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<(Mat3, Agreement)> {
+/// Moves `map` to where the blocks look most alike, and surveys the result.
+fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<(Mat3, Survey)> {
     for reach in REACHES {
         let found = Comparison::new(earlier, later, &map)?.run(reach);
         if found.share() < HOPELESS {
@@ -86,12 +94,21 @@ fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<(Mat3, Agreem
         }
         map = tighten(map, &found.alike, &[f64::MAX, 6.0, 3.0, 1.5], LEAST)?;
     }
-    let last = Comparison::new(earlier, later, &map)?.run(2);
-    Some((map, last))
+    let survey = Comparison::new(earlier, later, &map)?.fine().survey();
+    Some((map, survey))
+}
+
+/// Whether the frames agree in all of the shared part, and in enough of it.
+fn proven(earlier: &Frame, survey: &Survey) -> bool {
+    let (w, h) = earlier.picture.dimensions();
+    survey.alike.len() >= LEAST
+        && survey.share() >= ACCEPTED
+        && survey.largest_difference() <= BLEMISH
+        && survey.depth() >= DEPTH * f64::from(w.min(h))
 }
 
 /// The first proposal whose frames agree. The matches behind a failed one are dropped before the next.
-fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, f64)> {
+fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, Survey)> {
     let mut open = matches(earlier, later);
     let (w, h) = earlier.picture.dimensions();
     let loose = (LOOSE * f64::from(w.max(h))).max(3.0);
@@ -102,11 +119,10 @@ fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, f64)> {
         let proposal = propose(&open, loose)?;
         let refined = tighten(proposal, &open, &[loose, loose, loose / 2.0], LEAST)
             .and_then(|map| refine(earlier, later, map));
-        if let Some((map, agreement)) = refined
-            && agreement.alike.len() >= LEAST
-            && agreement.share() >= ACCEPTED
+        if let Some((map, survey)) = refined
+            && proven(earlier, &survey)
         {
-            return Some((map, agreement.share()));
+            return Some((map, survey));
         }
         open.retain(|m| distance(apply(&proposal, m.0), m.1) >= loose);
     }
@@ -164,29 +180,30 @@ fn rivals(pairs: &[Match], map: &Mat3) -> Vec<Vec<Match>> {
         .collect()
 }
 
-/// The part of the blocks that look alike under the map that `pairs` suggest.
+/// The part of the printed squares that look alike under the map that `pairs` suggest.
 fn rival_share(earlier: &Frame, later: &Frame, pairs: &[Match]) -> f64 {
     tighten(IDENTITY, pairs, &[f64::MAX, BIN, BIN / 2.0], LEAST)
         .and_then(|map| refine(earlier, later, map))
-        .filter(|(_, agreement)| agreement.alike.len() >= LEAST)
-        .map_or(0.0, |(_, agreement)| agreement.share())
+        .filter(|(_, survey)| survey.alike.len() >= LEAST)
+        .map_or(0.0, |(_, survey)| survey.share())
+}
+
+/// `map` between frames whose pixels are `earlier` and `later` times as many a side.
+fn rescale(map: &Mat3, earlier: f64, later: f64) -> Mat3 {
+    let scale = |s: f64| [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 1.0];
+    multiply(&scale(earlier), &multiply(map, &scale(1.0 / later)))
 }
 
 /// The homography from the pixels of `later` to those of `earlier`.
 pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> {
-    let (map, share) = search(earlier, later).ok_or(Refusal::NoOverlap)?;
-    let pairs = look_alikes(earlier, later, &map);
-    let rivalled = rivals(&pairs, &map)
+    let (map, survey) = search(earlier, later).ok_or(Refusal::NoOverlap)?;
+    let rivalled = rivals(&look_alikes(earlier, later, &map), &map)
         .iter()
-        .any(|others| rival_share(earlier, later, others) >= RIVAL * share);
+        .any(|others| rival_share(earlier, later, others) >= RIVAL * survey.share());
     if rivalled {
         return Err(Refusal::Ambiguous);
     }
-    let scale = |s: f64| [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 1.0];
-    Ok(multiply(
-        &scale(earlier.shrink),
-        &multiply(&map, &scale(1.0 / later.shrink)),
-    ))
+    Ok(rescale(&map, earlier.shrink, later.shrink))
 }
 
 /// The maps from every frame to the first one, or the first pair of frames that has none.

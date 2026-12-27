@@ -3,7 +3,7 @@ use homography::IDENTITY;
 use image::{Rgba, imageops::crop_imm};
 use oxipix_core::testing::noise;
 use rstest::rstest;
-use scenes::{corner_error, handheld, invoice, photos, truth};
+use scenes::{Pages, Run, corner_error, handheld, invoice, long_invoice, photos, truth, two_pages};
 
 fn rgba(gray: &GrayImage) -> RgbaImage {
     RgbaImage::from_fn(gray.width(), gray.height(), |x, y| {
@@ -105,7 +105,7 @@ fn a_large_frame_keeps_its_outermost_pixels() {
     );
 }
 
-/// A refitted map is never exact: at 1240x1754 it put column 0 of the second frame at -0.007, where a frame has no
+/// A refitted map is never exact: at 2480x3508 it put column 0 of the second frame at -0.011, where a frame has no
 /// pixels to read. Whatever the rounding, every row and column of both frames has to be there.
 #[rstest]
 #[case::left_and_up(-0.01, -0.01)]
@@ -181,7 +181,7 @@ fn handheld_photos_of_an_invoice_register(
 #[case::one_row_again_and_again(0.25, 1, false, Refusal::Ambiguous)]
 #[case::five_rows_again_and_again(0.25, 5, false, Refusal::Ambiguous)]
 #[case::the_same_goods_at_other_prices(0.25, 400, true, Refusal::Ambiguous)]
-#[case::the_same_goods_without_overlap(-0.1, 400, true, Refusal::Ambiguous)]
+#[case::the_same_goods_without_overlap(-0.1, 400, true, Refusal::NoOverlap)]
 fn frames_without_one_clear_place_are_refused(
     #[case] overlap: f64,
     #[case] period: usize,
@@ -198,6 +198,22 @@ fn frames_without_one_clear_place_are_refused(
         .collect();
     let frames = photos(&handheld((660, 880), 2, overlap, 4.0), &rows);
     assert_eq!(maps(&frames).unwrap_err(), (0, refusal));
+}
+
+/// Pairs that agree in most of what a wrong map lays over each other. A stitch would lose, repeat or merge rows.
+#[rstest]
+#[case::bought_again(long_invoice(Run::BoughtAgain { rows: 5, same_price: true }))]
+#[case::at_other_prices(long_invoice(Run::BoughtAgain { rows: 7, same_price: false }))]
+#[case::but_for_one_digit(long_invoice(Run::Alone { rows: 5, other_digit: true }))]
+#[case::below_a_thin_overlap(long_invoice(Run::BelowOverlap { rows: 8 }))]
+#[case::one_row_shared(long_invoice(Run::OneRowShared))]
+#[case::rows_then_blank(two_pages(Pages::RowsThenBlank { rows: 5 }, false))]
+#[case::rows_then_blank_reversed(two_pages(Pages::RowsThenBlank { rows: 5 }, true))]
+#[case::a_form_filled_in_twice(two_pages(Pages::Form { digits: 2 }, false))]
+#[case::half_empty_form(two_pages(Pages::FormHalfEmpty, false))]
+#[case::half_empty_form_reversed(two_pages(Pages::FormHalfEmpty, true))]
+fn frames_that_disagree_somewhere_are_refused(#[case] frames: Vec<RgbaImage>) {
+    assert_eq!(maps(&frames).err(), Some((0, Refusal::NoOverlap)));
 }
 
 #[test]

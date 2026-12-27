@@ -49,6 +49,15 @@ fn normalisation(points: impl ExactSizeIterator<Item = (f64, f64)> + Clone) -> M
     [s, 0.0, -s * cx, 0.0, s, -s * cy, 0.0, 0.0, 1.0]
 }
 
+/// The middles of the corner pixels of a picture of size `(w, h)`, clockwise from the top left.
+pub(super) fn corners((w, h): (u32, u32)) -> [(f64, f64); 4] {
+    let (right, bottom) = (
+        f64::from(w.saturating_sub(1)),
+        f64::from(h.saturating_sub(1)),
+    );
+    [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)]
+}
+
 /// Least-squares turn, scale and shift taking each match's first point to its second. `None` when all first points
 /// are the same.
 pub(super) fn similarity(matches: &[Match]) -> Option<Mat3> {

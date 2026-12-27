@@ -267,3 +267,136 @@ pub(super) fn page(w: u32, h: u32) -> RgbaImage {
         Rgba([v, v, v - v / 12, 255])
     })
 }
+
+/// The first and the last row, in fractions, that the middle of a photo shows.
+fn rows_seen(shot: &Shot) -> (f64, f64) {
+    let half = shot.span * f64::from(shot.size.1) / f64::from(shot.size.0) / 2.0;
+    (
+        (shot.centre.1 - half) / CELL.1,
+        (shot.centre.1 + half) / CELL.1,
+    )
+}
+
+/// The row with another price.
+fn repriced(row: &str, seed: u32) -> String {
+    format!("{}{:>10}.50", &row[..29], 10 + hash(seed, 9) % 190)
+}
+
+/// Rows of one long invoice that two photos of it, 660x880 pixels each, could be put together at wrongly.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Run {
+    /// No overlap: the last rows of the first photo are bought again at the top of the second one.
+    BoughtAgain { rows: usize, same_price: bool },
+    /// The same with nothing but blank paper around the run; with `other_digit`, one digit of it is not the same.
+    Alone { rows: usize, other_digit: bool },
+    /// A true overlap of a twentieth and a run of rows that is bought again below it.
+    BelowOverlap { rows: usize },
+    /// A true overlap of a quarter with a single row in it.
+    OneRowShared,
+}
+
+/// Copies `n` rows from `from` to `to`, each as `change` makes it of its number and text.
+fn copy(
+    rows: &mut [String],
+    (from, to, n): (usize, usize, usize),
+    change: &dyn Fn(usize, &str) -> String,
+) {
+    for i in 0..n {
+        rows[to + i] = change(i, &rows[from + i]);
+    }
+}
+
+/// The two photos of such an invoice.
+pub(super) fn long_invoice(run: Run) -> Vec<RgbaImage> {
+    let overlap = match run {
+        Run::BelowOverlap { .. } => 0.05,
+        Run::OneRowShared => 0.25,
+        _ => -0.1,
+    };
+    let tilt = if matches!(run, Run::Alone { .. }) {
+        1.0
+    } else {
+        4.0
+    };
+    let shots = handheld((660, 880), 2, overlap, tilt);
+    let (end, start) = (
+        rows_seen(&shots[0]).1 as usize,
+        rows_seen(&shots[1]).0.ceil() as usize,
+    );
+    let mut rows = invoice(100, 3);
+    let same = |_: usize, row: &str| row.to_string();
+    let new_price = |i: usize, row: &str| repriced(row, i as u32);
+    let one_digit = |i: usize, row: &str| match i {
+        2 => format!("{}7{}", &row[..38], &row[39..]),
+        _ => row.to_string(),
+    };
+    match run {
+        Run::BoughtAgain {
+            rows: n,
+            same_price,
+        } => {
+            let change: &dyn Fn(usize, &str) -> String =
+                if same_price { &same } else { &new_price };
+            copy(&mut rows, (end - 1 - n, start + 1, n), change);
+        }
+        Run::Alone {
+            rows: n,
+            other_digit,
+        } => {
+            let change: &dyn Fn(usize, &str) -> String =
+                if other_digit { &one_digit } else { &same };
+            copy(&mut rows, (end - n, start, n), change);
+            rows[end..start].fill(String::new());
+            rows[end - n - 1].clear();
+            rows[start + n].clear();
+        }
+        Run::BelowOverlap { rows: n } => copy(&mut rows, (end - 1 - n, end + 4, n), &same),
+        Run::OneRowShared => {
+            let only = rows[start + 3].clone();
+            rows[start - 2..end + 2].fill(String::new());
+            rows[start + 3] = only;
+        }
+    }
+    photos(&shots, &rows)
+}
+
+/// Two pages that are alike in part.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Pages {
+    /// The first page ends in a few rows and blank paper, and the second one starts with those rows.
+    RowsThenBlank { rows: usize },
+    /// One form filled in twice, with this many digits in each field.
+    Form { digits: usize },
+    /// A form of which only the first rows are filled in, then a full one.
+    FormHalfEmpty,
+}
+
+/// A photo of each of the two pages, 660x880 pixels each.
+pub(super) fn two_pages(kind: Pages, reversed: bool) -> Vec<RgbaImage> {
+    let rows = invoice(100, 3);
+    let mut pages = match kind {
+        Pages::RowsThenBlank { rows: n } => {
+            let shared = invoice(n as u32, 8);
+            [
+                [&rows[..20], &shared].concat(),
+                [&[String::new()], &shared[..], &rows[50..90]].concat(),
+            ]
+        }
+        Pages::Form { digits } => [1, 2].map(|copy| {
+            let field = |i: usize| hash(i as u32, copy) % 10u32.pow(digits as u32);
+            let row = |(i, row): (usize, &String)| format!("{}{:>16}", &row[..26], field(i));
+            rows.iter().enumerate().map(row).collect()
+        }),
+        Pages::FormHalfEmpty => [rows[..8].to_vec(), rows],
+    };
+    if reversed {
+        pages.reverse();
+    }
+    let mut shots = handheld((660, 880), 2, 0.0, 4.0);
+    shots[1].centre = shots[0].centre;
+    shots
+        .chunks(1)
+        .zip(&pages)
+        .flat_map(|(shot, page)| photos(shot, page))
+        .collect()
+}
