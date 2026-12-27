@@ -19,5 +19,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `selfcheck.py` now checks that a harness feature reaches every oxipix crate that has it, and `env.txt` gives the
   compiler's first error for a kernel family that is left out.
 - A slow cell whose two sides did different work is "not measured", as a fast one already was, not a miss.
+- `run.sh` writes the processor, the day and the shard to `env.txt` (the lines of #104).
 - A ratio that rounds to 1.05 from above is printed with more decimals, and a cell whose OpenCV time is zero no longer
   stops the summary.
