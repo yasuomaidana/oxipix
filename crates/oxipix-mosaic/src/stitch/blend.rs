@@ -75,6 +75,38 @@ pub(super) fn blend(strip: &mut Strip, len: usize, layers: &[Layer]) {
     });
 }
 
+/// Weighted red, green and blue of one pixel added up, and the sum of the weights.
+pub(super) type Sum = [f32; 4];
+
+/// Adds the pixels of `layer` to `sums`, which has one entry for each of them.
+pub(super) fn accumulate(sums: &mut [Sum], layer: &Layer) {
+    let pixels = layer.pixels.as_chunks::<4>().0;
+    let weights = layer.weights.as_chunks::<4>().0;
+    for ((sum, pixel), weight) in sums.iter_mut().zip(pixels).zip(weights) {
+        let limited = weight[0] < layer.limit;
+        let weight = if limited { weight[0] } else { layer.limit };
+        let [r, g, b, _] = pixel.map(f32::from);
+        for (sum, value) in sum.iter_mut().zip([r, g, b, 1.0]) {
+            *sum += weight * value;
+        }
+    }
+}
+
+/// Writes the weighted means that `sums` stand for: what [`blend`] gives for the same layers in the same order, and
+/// white where nothing was added.
+pub(super) fn write_means(strip: &mut Strip, sums: &[Sum]) {
+    write_blocks(strip, sums.len() * 4, |at| {
+        let mut out = [255; BLOCK];
+        for (pixel, sum) in out.as_chunks_mut::<4>().0.iter_mut().zip(&sums[at / 4..]) {
+            if sum[3] > 0.0 {
+                let scale = 1.0 / sum[3];
+                *pixel = sum.map(|v| (v * scale + 0.5) as u8);
+            }
+        }
+        out
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
