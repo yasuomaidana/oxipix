@@ -311,22 +311,23 @@ pub(super) fn run_rows<'a>(
     row_len: usize,
     work: &RowWork<'_>,
 ) -> &'a mut [u8] {
-    run_rows_on::<false>(out, threshold, row_len, work)
+    run_rows_on(out, threshold, row_len, work, false)
 }
 
-/// [`run_rows`]; with `TAKEN` a thread of the pool takes bands itself
+/// [`run_rows`]; with `taken` a thread of the pool takes bands itself
 /// ([`crate::rows::for_each_taken_band`]).
-pub(super) fn run_rows_on<'a, const TAKEN: bool>(
+pub(super) fn run_rows_on<'a>(
     out: OutBuf<'a>,
     threshold: usize,
     row_len: usize,
     work: &RowWork<'_>,
+    taken: bool,
 ) -> &'a mut [u8] {
     let adapter = |first: usize, band: &mut [MaybeUninit<u8>]| {
         check_slice(band, |buf| work(first, buf));
     };
     // The same threshold in tests and in production; tests force it through `with_min_elements`.
-    if TAKEN {
+    if taken {
         crate::rows::for_each_taken_band(threshold, &mut *out.0, row_len, &adapter);
     } else {
         crate::rows::for_each_shared_band(threshold, &mut *out.0, row_len, adapter);
