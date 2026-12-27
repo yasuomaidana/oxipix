@@ -48,9 +48,12 @@ TABLE = [
     # A photo is not enlarged.
     ([A4, A4_300], ["page_resize_2_1", "page_resize_3_2"]),
     (PAGES, ["page_phash", "page_dhash", "page_overlap", "page_drift", "page_stitch_down", "page_stitch_across",
-             "page_stitch_frames", "page_panorama",
-             "page_panorama_scene", "page_vectorize"]),
+             "page_stitch_frames", "page_panorama", "page_panorama_scene", "page_panorama_apart",
+             "page_vectorize"]),
 ]
+
+# Compared but not timed: a refusal and a stitched picture are not the same work.
+UNTIMED = ("page_panorama_apart",)
 
 
 def _known(wanted):

@@ -200,8 +200,11 @@ static Features features(const cv::Mat& s) {
     return f;
 }
 
-// The homography that takes a point of `b` to `a`.
-static cv::Mat align(const cv::Mat& a, const cv::Mat& b) {
+// The homography that takes a point of `b` to `a`, and how sure it is by the measure of `cv::Stitcher`, which refuses
+// a pair below 1.
+struct Alignment { cv::Mat map; double confidence; };
+
+static Alignment align(const cv::Mat& a, const cv::Mat& b) {
     Features fa = features(a), fb = features(b);
     std::vector<cv::DMatch> matches;
     cv::BFMatcher(cv::NORM_HAMMING, true).match(fb.descriptors, fa.descriptors, matches);
@@ -211,7 +214,10 @@ static cv::Mat align(const cv::Mat& a, const cv::Mat& b) {
         from.push_back(fb.points[size_t(m.queryIdx)].pt);
         to.push_back(fa.points[size_t(m.trainIdx)].pt);
     }
-    return cv::findHomography(from, to, cv::RANSAC, 3.0);
+    if (from.size() < 4) return {{}, 0.0};
+    cv::Mat inliers, map = cv::findHomography(from, to, cv::RANSAC, 3.0, inliers);
+    double agree = inliers.empty() ? 0.0 : cv::countNonZero(inliers);
+    return {map, map.empty() ? 0.0 : agree / (8.0 + 0.3 * double(from.size()))};
 }
 
 // The canvas in the plane of `a` that holds both frames.
@@ -242,10 +248,24 @@ static Digest of_canvas(const cv::Mat& m) {
     return d;
 }
 
+// Two halves of a page without overlap that repeat some text lines, see `src/cases/mosaic.rs`: 1 if they are taken
+// for a pair.
+static Op apart() {
+    cv::Mat s = page_rgba();
+    int half = s.rows / 2, repeated = s.rows * 5 / 64;
+    cv::Mat a = s.rowRange(0, half).clone(), b = s.rowRange(half, 2 * half).clone();
+    int from = half - s.rows * 8 / 64;
+    a.rowRange(from, from + repeated).copyTo(b.rowRange(0, repeated));
+    return [a, b](Digest* d) {
+        double done = align(a, b).confidence >= 1.0 ? 1.0 : 0.0;
+        if (d) *d = of_values({done});
+    };
+}
+
 static Op panorama(const std::string& name) {
     Pair p = halves(0, name);
     return [p](Digest* d) {
-        cv::Mat map = align(p.a, p.b);
+        cv::Mat map = align(p.a, p.b).map;
         cv::Rect all = canvas(p.a, p.b, map);
         cv::Mat shift = cv::Mat(cv::Matx33d(1, 0, -all.x, 0, 1, -all.y, 0, 0, 1)), frames[2], weights[2], out;
         const cv::Mat inputs[2] = {p.a, p.b}, maps[2] = {shift, cv::Mat(shift * map)};
@@ -260,15 +280,22 @@ static Op panorama(const std::string& name) {
     };
 }
 
+// 255 where every fourth pixel is at most `level`. `resize` would step 3.995 rows where the height is not a multiple
+// of 4.
+static cv::Mat every_fourth(const cv::Mat& grey, double level) {
+    cv::Mat grid((grey.rows + 3) / 4, (grey.cols + 3) / 4, CV_8U);
+    for (int y = 0; y < grid.rows; ++y)
+        for (int x = 0; x < grid.cols; ++x) grid.at<uchar>(y, x) = grey.at<uchar>(4 * y, 4 * x) <= level ? 255 : 0;
+    return grid;
+}
+
 static Op vectorize() {
     cv::Mat s = page_rgba();
     return [s](Digest* d) {
-        cv::Mat grey, unused, grid((s.rows + 3) / 4, (s.cols + 3) / 4, CV_8U);
+        cv::Mat grey, unused;
         cv::cvtColor(s, grey, cv::COLOR_RGBA2GRAY);
         double level = cv::threshold(grey, unused, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU | cv::THRESH_DRYRUN);
-        // Every fourth pixel; `resize` would step 3.995 rows where the height is not a multiple of 4.
-        for (int y = 0; y < grid.rows; ++y)
-            for (int x = 0; x < grid.cols; ++x) grid.at<uchar>(y, x) = grey.at<uchar>(4 * y, 4 * x) <= level ? 255 : 0;
+        cv::Mat grid = every_fourth(grey, level);
         std::vector<std::vector<cv::Point>> found;
         cv::findContours(grid, found, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
         size_t paths = 0, points = 0;
@@ -295,5 +322,6 @@ void add_mosaic(Registry& r) {
     r["page_stitch_frames"] = stitch_frames;
     r["page_panorama"] = [] { return panorama("page_rgba"); };
     r["page_panorama_scene"] = [] { return panorama("scene_rgba"); };
+    r["page_panorama_apart"] = apart;
     r["page_vectorize"] = vectorize;
 }

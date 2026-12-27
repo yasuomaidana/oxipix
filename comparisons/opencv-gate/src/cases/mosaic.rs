@@ -95,6 +95,19 @@ fn halves(i: &Inputs, name: &str, shift: u32) -> (RgbaImage, RgbaImage, u32) {
     (a, b, part - step)
 }
 
+/// The upper and the lower half of a page, which do not overlap. The first five text lines of the lower half are
+/// replaced by five of the last eight of the upper one, as when an invoice repeats some goods: put on top of each
+/// other there, the three lines below still differ.
+#[cfg(feature = "mosaic")]
+fn apart(i: &Inputs) -> (RgbaImage, RgbaImage) {
+    let (half, lines) = (i.h / 2, |n: u32| i.h * n / 64);
+    let page = i.rgba("page_rgba");
+    let (a, mut b) = pair(page, [0, 0, i.w, half], [0, half, i.w, half]);
+    let goods = image::imageops::crop_imm(&a, 0, half - lines(8), i.w, lines(5)).to_image();
+    image::imageops::replace(&mut b, &goods, 0, 0);
+    (a, b)
+}
+
 #[cfg(feature = "mosaic")]
 fn register(i: &Inputs, kernel: &str) -> Option<Op> {
     use oxipix_mosaic::{OverlapAxis, detect_strip_overlap_zmad, estimate_orthogonal_drift_ecc};
@@ -143,6 +156,16 @@ fn stitch(i: &Inputs, kernel: &str) -> Option<Op> {
             Some(img(move || {
                 stitch_frames_feathered(&[(&a, 0, 0), (&b, 0, below)], 24).expect("two frames")
             }))
+        }
+        "page_panorama_apart" => {
+            let (a, b) = apart(i);
+            Some(op(
+                move || stitch_panorama(&[&a, &b]).is_ok(),
+                |&done| Output {
+                    digest: values(&[f64::from(done)]).digest,
+                    data: Data::Stitched(done),
+                },
+            ))
         }
         "page_panorama" | "page_panorama_scene" => {
             let text = kernel == "page_panorama";

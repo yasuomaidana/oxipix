@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 
 
-
 class Rule(NamedTuple):
     text: str
     # The most each field may be; the first one is the published value.
@@ -41,8 +40,11 @@ ONE = Rule("at most 1 apart", {"max": 1.0})
 # Against the picture the frames were cut from, because neither side is the truth.
 PLACED = Rule("content within 1 pixel of its true place, 99.9th percentile error at most 12 levels above OpenCV's",
               {"corner": 1.0, "excess": 12.0},
-              "OpenCV {cv_corner}; error {source}, OpenCV {cv_source}; canvas {canvas}, OpenCV {cv_canvas}, "
-              "true {true_canvas}")
+              "OpenCV {cv_corner} px; 99.9th percentile {source}, OpenCV {cv_source}; canvas {canvas}, "
+              "OpenCV {cv_canvas}, true {true_canvas}")
+# The known answer is an error, whatever OpenCV does.
+REFUSED = Rule("two halves of a page without overlap are refused: 0, a wrong stitch is 1", {"stitched": 0.0},
+               "OpenCV {cv_stitched:.0f}")
 
 RULES = [
     # Byte-exact by the documentation of the function, or because the operation has only one right answer.
@@ -57,6 +59,7 @@ RULES = [
     (RELATIVE, ["page_vectorize"]),
     (ONE, ["page_otsu_vectorize", "page_overlap"]),
     (PLACED, ["page_panorama", "page_panorama_scene"]),
+    (REFUSED, ["page_panorama_apart"]),
 ]
 RULE_OF = {kernel: rule for rule, kernels in RULES for kernel in kernels}
 

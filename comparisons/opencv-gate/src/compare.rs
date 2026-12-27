@@ -19,6 +19,8 @@ pub enum Data {
         ours: Canvas,
         truth: Canvas,
     },
+    /// Whether frames that do not overlap were stitched all the same, which is wrong. OpenCV writes 0 or 1.
+    Stitched(bool),
 }
 
 /// Text lines on a page: a picture off by one of them is wrong.
@@ -34,12 +36,22 @@ impl Data {
             Self::Values(v) => bytes(v),
             Self::Rows(v) => bytes(&v.concat()),
             Self::Panorama { ours, .. } => ours.raw(),
+            Self::Stitched(done) => bytes(&[f64::from(*done)]),
+        }
+    }
+
+    /// The right output, where it is known: a check of the limits must not depend on how well a picture was stitched.
+    pub fn perfect(&mut self) {
+        match self {
+            Self::Panorama { ours, truth } => *ours = truth.clone(),
+            Self::Stitched(done) => *done = false,
+            _ => {}
         }
     }
 
     /// Makes the output wrong, to check that the limits notice. `height` is that of a picture. Kinds:
     /// `shift` (one text line too low), `alpha` (one pixel in 100 half transparent), `one` (the least change: one
-    /// sample or item, or a number by 2), `more` (one sample or item in 8, or numbers 10 % too large), `rotate`
+    /// sample or item, a number by 2, or a stitch where a refusal is right), `more` (one sample or item in 8, or numbers 10 % too large), `rotate`
     /// (every line one degree on).
     pub fn damage(&mut self, kind: &str, height: usize) {
         match self {
@@ -47,6 +59,7 @@ impl Data {
             Self::Values(v) => damage_numbers(v, kind),
             Self::Rows(v) => damage_rows(v, kind),
             Self::Panorama { ours, .. } => ours.lower_half_down(LINES),
+            Self::Stitched(done) => *done = !*done,
             Self::Floats(_) => panic!("no damage {kind} for floats"),
         }
     }
@@ -85,7 +98,8 @@ fn damage_rows(v: &mut [Vec<f64>], kind: &str) {
 ///
 /// RGBA pictures add `edge`, the share of pixels whose opacity differs (a warp that fades or cuts the edge of its
 /// source), and `inner`, the `p999` of the other pixels. Rows add `top`, the `off` of the first [`TOP`] rows of each
-/// side alone. A panorama reports both sides against the known picture instead, see [`placement::report`].
+/// side alone. A panorama reports both sides against the known picture instead, see [`placement::report`], and frames without overlap
+/// report `stitched` and `cv_stitched`, 1 for a side that did not refuse them.
 pub fn report(ours: &Data, theirs: &[u8]) -> String {
     match ours {
         Data::Bytes(v) => samples(widen(v), widen(theirs)),
@@ -102,6 +116,13 @@ pub fn report(ours: &Data, theirs: &[u8]) -> String {
         Data::Values(v) => samples(v.clone(), numbers(theirs, f64::from_le_bytes)),
         Data::Rows(v) => unmatched(v, &numbers(theirs, f64::from_le_bytes)),
         Data::Panorama { ours, truth } => placement::report(ours, &Canvas::from_raw(theirs), truth),
+        Data::Stitched(done) => {
+            let theirs = numbers(theirs, f64::from_le_bytes)[0];
+            format!(
+                "{{\"stitched\": {}, \"cv_stitched\": {theirs}}}",
+                u8::from(*done)
+            )
+        }
     }
 }
 

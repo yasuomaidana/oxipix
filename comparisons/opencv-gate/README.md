@@ -25,6 +25,7 @@ same result and not two versions of one algorithm. Both tables mark them with â‰
 | `page_drift` | `phaseCorrelate` of the shared strip |
 | `page_stitch_*` | copies, and `addWeighted` or `blendLinear` row by row over the shared part |
 | `page_panorama`, `page_panorama_scene` | ORB, `BFMatcher`, `findHomography`, `warpPerspective`, `blendLinear` |
+| `page_panorama_apart` | the same registration, refused below a confidence of 1 as in `cv::Stitcher`; not timed |
 | `page_dewarp` | Otsu, `findContours`, `boundingRect`, crop |
 | `page_vectorize` | Otsu, every fourth pixel, `findContours`, `approxPolyDP` |
 | `page_phash`, `page_dhash` | the steps of `img_hash` (a contrib module) with `resize` and `dct` |
@@ -42,6 +43,7 @@ them all). The `parity` mark of the ratio table compares only size, mean or a fe
   of all lines that differ.
 - `page_panorama*`: both sides against the picture the frames were cut from: content within 1 pixel of its true place,
   and a 99.9th percentile error at most 12 levels above OpenCV's.
+- `page_panorama_apart`: two halves of a page that do not overlap but repeat five text lines must be refused.
 - `page_vectorize`: numbers of paths and points. This can show a miss, but equal counts do not prove equal paths.
 
 `selfcheck.py` damages the outputs (a shifted text line, rotated lines, wrong opacity, a wrong number) and fails when

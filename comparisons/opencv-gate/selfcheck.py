@@ -16,7 +16,7 @@ import report
 DAMAGE = {rule.text: kinds for rule, kinds in [
     (accuracy.EXACT, ["one"]), (accuracy.LEVELS, ["shift"]), (accuracy.WARP, ["shift", "alpha"]),
     (accuracy.LINES, ["one", "rotate"]), (accuracy.SHARE, ["more"]), (accuracy.RELATIVE, ["more"]),
-    (accuracy.ONE, ["one"]), (accuracy.PLACED, ["shift"])]}
+    (accuracy.ONE, ["one"]), (accuracy.PLACED, ["shift"]), (accuracy.REFUSED, ["one"])]}
 
 # (kernel, OpenCV's numbers, oxipix's numbers, whether they agree)
 NUMBERS = [
@@ -49,6 +49,12 @@ def number_checks():
         yield f"loss {row['error']}", report.cell({"head": [row, None]})[1] == lost
 
 
+def measured(kernel, found):
+    """The numbers the rule limits, each with its limit."""
+    return ", ".join(f"{field} {found[field]:.3g} (limit {most:g})"
+                     for field, most in accuracy.RULE_OF[kernel].most.items())
+
+
 def output_checks(build, only):
     for kernel in dict.fromkeys(k for k, _ in cells.pairs(only) if k in accuracy.RULE_OF):
         for damage in ["none"] + DAMAGE[accuracy.RULE_OF[kernel].text]:
@@ -57,9 +63,9 @@ def output_checks(build, only):
             name = f"{kernel} {damage}"
             if "failed" in found:
                 # Without an output there is nothing to damage; `accuracy.py` reports the cell as a miss.
-                print("n/a ", name, found["failed"])
+                print("n/a ", name, " ".join(found["failed"].split()))
                 continue
-            yield name, accuracy.judge(kernel, found)["ok"] == (damage == "none")
+            yield f"{name}: {measured(kernel, found)}", accuracy.judge(kernel, found)["ok"] == (damage == "none")
 
 
 def main():

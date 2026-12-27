@@ -42,6 +42,7 @@ fn compare(data: &Path, kernel: &str, size: &str, theirs: &Path) {
 
 fn selfcheck(data: &Path, kernel: &str, size: &str, damage: &str) {
     let mut ours = build(data, kernel, size)(true).expect("an output");
+    ours.data.perfect();
     let whole = ours.data.raw();
     if damage != "none" {
         ours.data.damage(damage, ours.digest.1 as usize);
