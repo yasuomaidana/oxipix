@@ -1,7 +1,7 @@
 //! Outputs made wrong on purpose, to check that the limits notice.
 
 use crate::compare::Data;
-use crate::found::{Components, Outline};
+use crate::found::{Components, Found, Outline};
 use crate::placement::Canvas;
 
 /// Text lines on a page: a picture off by one of them is wrong.
@@ -26,17 +26,21 @@ impl Data {
             Self::Bytes(v) => damage_picture(v, kind, height, 1),
             Self::Rgba(v) | Self::Warp(v, _) => damage_picture(v, kind, height, 4),
             Self::Values(v) => damage_numbers(v, kind),
-            Self::Rows(v) => damage_rows(v, kind),
-            Self::Components(c) => damage_components(c, kind),
-            Self::Contours(v) => damage_contours(v, kind),
+            Self::Found(Found::Rows(v)) => damage_rows(v, kind),
+            Self::Found(Found::Components(c)) => damage_components(c, kind),
+            Self::Found(Found::Contours(v)) => damage_contours(v, kind),
             Self::Panorama { ours, .. } => damage_canvas(ours, kind),
-            Self::Stitched { apart, overlapping } => match kind {
-                "one" => *apart = true,
-                "mute" => *overlapping = false,
-                other => panic!("no damage {other} for a refusal"),
-            },
+            Self::Stitched { apart, overlapping } => damage_refusal(apart, overlapping, kind),
             Self::Floats(_) => panic!("no damage {kind} for floats"),
         }
+    }
+}
+
+fn damage_refusal(apart: &mut bool, overlapping: &mut bool, kind: &str) {
+    match kind {
+        "one" => *apart = true,
+        "mute" => *overlapping = false,
+        other => panic!("no damage {other} for a refusal"),
     }
 }
 
@@ -98,7 +102,7 @@ fn damage_numbers(v: &mut [f64], kind: &str) {
     }
 }
 
-fn damage_rows(v: &mut Vec<Vec<f64>>, kind: &str) {
+fn damage_rows(v: &mut [Vec<f64>], kind: &str) {
     match kind {
         "one" => v[0][0] += 1.0,
         "more" => v.iter_mut().step_by(8).for_each(|r| r[0] += 0.25),

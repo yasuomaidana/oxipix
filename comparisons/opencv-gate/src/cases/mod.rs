@@ -11,6 +11,7 @@ mod page;
 mod pixels;
 
 use crate::compare::Data;
+use crate::found::Found;
 use crate::inputs::Inputs;
 use image::{ImageBuffer, Pixel};
 use std::hint::black_box;
@@ -114,21 +115,15 @@ fn count(n: usize) -> Output {
 /// Things found, `N` numbers each, in any order.
 #[allow(dead_code)]
 fn rows<const N: usize>(found: impl Iterator<Item = [f64; N]>) -> Output {
-    things(Data::Rows(found.map(Vec::from).collect()))
+    things(Found::Rows(found.map(Vec::from).collect()))
 }
 
 /// Rows, components or contours, with how many there are.
 #[allow(dead_code)]
-fn things(data: Data) -> Output {
-    let found = match &data {
-        Data::Rows(v) => v.len(),
-        Data::Components(c) => c.stats.len(),
-        Data::Contours(v) => v.len(),
-        _ => unreachable!("not things found"),
-    };
+fn things(found: Found) -> Output {
     Output {
-        digest: (found as f64, 1.0, 0.0),
-        data,
+        digest: (found.len() as f64, 1.0, 0.0),
+        data: Data::Found(found),
     }
 }
 

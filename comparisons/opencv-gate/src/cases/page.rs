@@ -6,7 +6,7 @@ use super::{Output, img, op, picture, rows, things, values, warp};
 #[allow(unused_imports)]
 use crate::compare::Data;
 #[allow(unused_imports)]
-use crate::found::{Components, Outline};
+use crate::found::{Components, Found, Outline};
 use crate::inputs::Inputs;
 
 pub const FAMILIES: &[Family] = &[
@@ -81,7 +81,7 @@ fn labels(i: &Inputs, kernel: &str) -> Option<Op> {
                     let (cx, cy) = (f64::from(c.centroid.0), f64::from(c.centroid.1));
                     [x, y, w, h, area, cx, cy]
                 });
-                things(Data::Components(Components {
+                things(Found::Components(Components {
                     labels: labels.clone(),
                     stats: stats.collect(),
                 }))
@@ -113,7 +113,7 @@ fn labels(i: &Inputs, kernel: &str) -> Option<Op> {
                     measures: measured(&c.points),
                     points: c.points.clone(),
                 });
-                things(Data::Contours(outlines.collect()))
+                things(Found::Contours(outlines.collect()))
             },
         ),
         "page_measures" => {

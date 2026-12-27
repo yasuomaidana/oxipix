@@ -21,6 +21,42 @@ pub struct Outline {
 
 type Point = (i32, i32);
 
+/// Things found in a mask.
+pub enum Found {
+    /// A row of numbers each. Their order matters only for `top`, which takes the first ones.
+    Rows(Vec<Vec<f64>>),
+    Components(Components),
+    Contours(Vec<Outline>),
+}
+
+impl Found {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Rows(v) => v.len(),
+            Self::Components(c) => c.stats.len(),
+            Self::Contours(v) => v.len(),
+        }
+    }
+
+    /// The bytes OpenCV would have written for this output.
+    pub fn raw(&self) -> Vec<u8> {
+        match self {
+            Self::Rows(v) => bytes(&v.concat()).collect(),
+            Self::Components(c) => c.raw(),
+            Self::Contours(v) => raw_contours(v),
+        }
+    }
+
+    /// The differences as JSON, see [`crate::compare::report`].
+    pub fn report(&self, theirs: &[u8]) -> String {
+        match self {
+            Self::Rows(v) => report_rows(v, theirs),
+            Self::Components(c) => c.report(theirs),
+            Self::Contours(v) => report_contours(v, theirs),
+        }
+    }
+}
+
 fn bytes(numbers: &[f64]) -> impl Iterator<Item = u8> {
     numbers.iter().flat_map(|v| v.to_le_bytes())
 }
@@ -32,7 +68,7 @@ fn numbers(raw: &[u8]) -> Vec<f64> {
 
 impl Components {
     /// The number of components, seven numbers each, and the labels as 32-bit integers.
-    pub fn raw(&self) -> Vec<u8> {
+    fn raw(&self) -> Vec<u8> {
         let mut raw: Vec<u8> = bytes(&[self.stats.len() as f64]).collect();
         raw.extend(bytes(self.stats.as_flattened()));
         raw.extend(self.labels.iter().flat_map(|l| l.to_le_bytes()));
@@ -70,7 +106,7 @@ impl Components {
     /// The differences from OpenCV's components as JSON, whatever number each side gives to a component:
     /// `pixels` with another label, `off`, the share of components with another box, area or centre, and
     /// `renumbered`, how many components have another number.
-    pub fn report(&self, theirs: &[u8]) -> String {
+    fn report(&self, theirs: &[u8]) -> String {
         let theirs = Self::from_raw(theirs);
         let (n, m) = (self.labels.len(), theirs.labels.len());
         if n != m {
@@ -117,7 +153,7 @@ impl Outline {
 }
 
 /// The number of points, the measures and the points of every contour.
-pub fn raw_contours(found: &[Outline]) -> Vec<u8> {
+fn raw_contours(found: &[Outline]) -> Vec<u8> {
     let one = |c: &Outline| [vec![c.points.len() as f64], c.row()].concat();
     found
         .iter()
@@ -143,7 +179,7 @@ fn contours(raw: &[u8]) -> Vec<Outline> {
 /// The differences of contours in any order as JSON. A contour is equal to another one if its area, its box and all
 /// its points are, whatever point it starts at and whichever way round it goes; `off` is as for rows. `turned` is the
 /// `off` without that freedom.
-pub fn report_contours(ours: &[Outline], theirs: &[u8]) -> String {
+fn report_contours(ours: &[Outline], theirs: &[u8]) -> String {
     let theirs = contours(theirs);
     let as_found = |c: &[Outline]| -> Vec<_> { c.iter().map(Outline::row).collect() };
     let normal = |c: &[Outline]| -> Vec<_> { c.iter().map(|o| o.normal().row()).collect() };
@@ -157,7 +193,7 @@ pub fn report_contours(ours: &[Outline], theirs: &[u8]) -> String {
 const TOP: usize = 100;
 
 /// The differences of rows of numbers in any order as JSON, see [`crate::compare::report`].
-pub fn report_rows(ours: &[Vec<f64>], theirs: &[u8]) -> String {
+fn report_rows(ours: &[Vec<f64>], theirs: &[u8]) -> String {
     let width = ours.first().map_or(1, Vec::len);
     let theirs: Vec<Vec<f64>> = numbers(theirs).chunks(width).map(Vec::from).collect();
     let (n, m) = (ours.len(), theirs.len());

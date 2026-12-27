@@ -1,6 +1,6 @@
 //! How far an output of oxipix is from the raw output of OpenCV.
 
-use crate::found::{self, Components, Outline};
+use crate::found::Found;
 use crate::placement::{self, Canvas};
 
 /// An output. OpenCV writes the same numbers in the same order as raw little-endian values.
@@ -14,10 +14,7 @@ pub enum Data {
     Floats(Vec<f32>),
     /// Measured numbers.
     Values(Vec<f64>),
-    /// Things found, a row of numbers each. Their order matters only for `top`, which takes the first ones.
-    Rows(Vec<Vec<f64>>),
-    Components(Components),
-    Contours(Vec<Outline>),
+    Found(Found),
     /// A stitched picture and what it should show. OpenCV writes its width and height before the pixels.
     Panorama {
         ours: Canvas,
@@ -58,9 +55,7 @@ impl Data {
             Self::Bytes(v) | Self::Rgba(v) | Self::Warp(v, _) => v.clone(),
             Self::Floats(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
             Self::Values(v) => bytes(v),
-            Self::Rows(v) => bytes(&v.concat()),
-            Self::Components(c) => c.raw(),
-            Self::Contours(c) => found::raw_contours(c),
+            Self::Found(v) => v.raw(),
             Self::Panorama { ours, .. } => ours.raw(),
             Self::Stitched { apart, .. } => bytes(&[f64::from(*apart)]),
         }
@@ -90,9 +85,7 @@ pub fn report(ours: &Data, theirs: &[u8]) -> String {
             numbers(theirs, |b| f64::from(f32::from_le_bytes(b))),
         ),
         Data::Values(v) => samples(v.clone(), numbers(theirs, f64::from_le_bytes)),
-        Data::Rows(v) => found::report_rows(v, theirs),
-        Data::Components(c) => c.report(theirs),
-        Data::Contours(c) => found::report_contours(c, theirs),
+        Data::Found(v) => v.report(theirs),
         Data::Panorama { ours, truth } => placement::report(ours, &Canvas::from_raw(theirs), truth),
         Data::Stitched { apart, .. } => {
             let theirs = numbers(theirs, f64::from_le_bytes)[0];
