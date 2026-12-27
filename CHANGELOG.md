@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
+  votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
+- `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
+  print (OXI-219).
+- `mosaic::map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane
+  (OXI-210).
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
   `imgproc::arith::convert_scale` byte for byte (OXI-159).
 - `oxipix_gpu::AddWeighted` (with `imgproc`, native targets): `alpha * x + beta * y + gamma` of a chain's picture and a
@@ -27,6 +33,7 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
 - `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
   of a resident grey mask, bit for bit equal to the CPU (OXI-160).
+- `vectorize::approx_closed_polygon`: `cv::approxPolyDP` for closed contours, point for point (OXI-212).
 - `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
 - `imgproc::threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact
   with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
@@ -40,10 +47,28 @@ All notable changes to this project are documented here. The format follows
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with
   `parallel`, splits large pictures among threads. On x86-64 CPUs with AVX2, it and `scale_abs` use 256-bit
   vectors. The results are unchanged (OXI-195).
+- `imgproc::hough::hough_lines` and `oxipix_gpu::hough_lines` count single votes for the neighbouring distance where
+  OpenCV 5.1.0 does, so lines near the threshold and the order of nearly equal lines can change (OXI-219).
 - **Breaking with `default-features = false`:** the functions that need a Fourier transform are behind the new feature
   `fft`, which is on by default. Add `"fft"` to your features to keep `imgproc::template::match_template`,
   `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`. Without it `zaft`, `novtb`, `core_affinity` and
   `winapi` are no longer dependencies. Nothing changes with default features (OXI-216).
+- Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
+- Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
+- Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).
+- **`vectorize` returns different outlines, now those of OpenCV** (OXI-212, issue #4): `trace_moore_neighbor_contours`
+  gives the contours of `cv::findContours`, holes included, and `vectorize_rgba_to_svg` their `cv::approxPolyDP` polygons.
+  Before, holes gave small loops inside the ink, borders were followed several times and a contour ended after 1000
+  steps. A page of text has about a third of the points. The [crate's README](crates/oxipix-vectorize/README.md) lists
+  what equals OpenCV and what does not. The `vectorize` feature now builds `oxipix-imgproc` too.
+- Faster `vectorize::otsu_threshold`; results are unchanged (OXI-212).
+- `imgproc::hough::hough_lines` and `oxipix_gpu::hough_lines` order lines with equal votes by `theta` and then by `rho`,
+  as OpenCV does, instead of by `rho` first. The set of lines is unchanged; code that keeps only the first lines can get
+  another one of several equally strong lines (OXI-212).
+- Faster `imgproc::hough::hough_lines` on x86_64 (OXI-212).
+- `imgproc::components::connected_components_with_stats` is threaded with `parallel`; outputs unchanged (OXI-212).
+- Faster `imgproc::sharpen::unsharp_mask`, above all with `parallel`; outputs unchanged (OXI-212).
+- `hough_lines` and `unsharp_mask` keep to the threads of the caller's rayon pool, also with `apple-pool` (OXI-212).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,

@@ -21,7 +21,7 @@ flowchart LR
         direction TB
         G["gpu (opt-in)<br/>GpuImageExt, GpuContext, gpu::cpu"]
         M["mosaic (default)<br/>registration, unwarp, stitch, luma"]
-        V["vectorize (default)<br/>Otsu, Moore trace, RDP, SVG"]
+        V["vectorize (default)<br/>Otsu, outlines, polygons, SVG"]
         L[luma<br/>BT.601 shared]
     end
     A --> G
@@ -29,6 +29,7 @@ flowchart LR
     A --> V
     M --> L
     V --> L
+    V --> I
     M -. "gpu feature: single RGBA warp" .-> G
     G --> W[wgpu: Metal / Vulkan / DX12]
     G --> C[CPU reference]
@@ -39,7 +40,7 @@ flowchart LR
 |---|---|---|
 | `oxipix-core` | `luma` (BT.601), row bands (`rows`, hidden) | `rayon` (`parallel`) |
 | `oxipix-imgproc` | kernels | core, `wide`; `zaft`, `num-complex` (its `fft` feature) |
-| `oxipix-vectorize` | tracing | core |
+| `oxipix-vectorize` | tracing | core, imgproc |
 | `oxipix-gpu` | wgpu path and CPU reference | `wgpu`, `pollster`, `bytemuck`, `thiserror`; imgproc (its `imgproc` feature) |
 | `oxipix-mosaic` | registration, unwarp, stitch | core, imgproc, `thiserror`; gpu (its `gpu` feature) |
 | `oxipix` | facade only | the crates its features select |
@@ -51,7 +52,7 @@ The table is also the publish order, from top to bottom. All crates share one ve
 |---|---|---|---|
 | `imgproc` | yes | `oxipix::imgproc` | `oxipix-imgproc`; `gpu_undistort` when `gpu` is on |
 | `mosaic` | yes | `oxipix::mosaic` | `imgproc`, `oxipix-mosaic` |
-| `vectorize` | yes | `oxipix::vectorize` | `oxipix-vectorize` |
+| `vectorize` | yes | `oxipix::vectorize` | `oxipix-vectorize` (which builds `oxipix-imgproc`) |
 | `gpu` | no | `oxipix::gpu` | `oxipix-gpu`, and the GPU warp in `mosaic` |
 | `parallel` | no | | `imgproc`, rayon row bands |
 | `fft` | yes | | `imgproc`; `match_template`, `phase_correlate` and `estimate_orthogonal_drift_ecc` |
@@ -80,7 +81,7 @@ or `#[inline]` where they sit in a per-pixel loop.
 
 | Concern | Public items | Notes |
 |---|---|---|
-| Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
+| Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
 | Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). |
 | Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../crates/oxipix-imgproc/src/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
 | Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |
@@ -90,9 +91,11 @@ or `#[inline]` where they sit in a per-pixel loop.
 ## 4. The vectorize module
 
 `vectorize_rgba_to_svg` converts to luma, picks a threshold with `otsu_threshold`, samples a boolean grid every
-`grid_step` pixels (a pixel is set when its luma is `<=` the threshold), traces boundaries with
-`trace_moore_neighbor_contours`, simplifies each contour with `simplify_rdp` and returns a `VectorizedGraphic` that
-serialises with `to_svg_string`. Each contour is cut off after 1000 steps.
+`grid_step` pixels (a pixel is set when its luma is `<=` the threshold), follows the borders of the ink with
+`imgproc::contours::find_contours` (holes too), simplifies each one with `approx_closed_polygon` and returns a
+`VectorizedGraphic` that serialises with `to_svg_string`. Contours and polygons are those of OpenCV; the
+[crate's README](../crates/oxipix-vectorize/README.md) says what is not. `approx_closed_polygon` is separate from
+`imgproc::contours::approx_poly_dp`, whose polygons differ from OpenCV's.
 
 ## 5. Behaviours to know about
 
@@ -109,7 +112,6 @@ These are properties of the current implementation, recorded so they are not mis
    (`phase_correlate`, `find_contours`), with regression tests on known shifts and on filled and outlined pages of
    both polarities. `auto_dewarp_dominant_quad` still crops to the contour's bounding box; it does not estimate a
    perspective quad (RM-QUAD).
-5. **The Moore tracer caps each contour at 1000 steps.**
 
 ## 6. Module and file layout
 
@@ -119,8 +121,8 @@ crates/
   oxipix-core/src/     luma, rows, testing
   oxipix-imgproc/src/  {color,detect,filter,geometry,generated}/, fft
   oxipix-gpu/src/      context, cpu, ext, shaders
-  oxipix-mosaic/src/   registration, perspective, stitch, panorama/, luma, error
-  oxipix-vectorize/src/ contour
+  oxipix-mosaic/src/   registration, perspective, stitch, panorama, luma, error
+  oxipix-vectorize/src/ contour, polygon
 tests/                 facade paths and golden hashes (characterization*.rs)
 benches/, examples/    run against the facade
 ```

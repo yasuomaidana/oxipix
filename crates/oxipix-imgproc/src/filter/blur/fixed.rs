@@ -4,30 +4,43 @@
 //! compiler vectorises one output byte per lane. Only the rows that the vertical pass still needs are kept, in
 //! a ring per band, instead of a whole intermediate picture. The results equal the general separable path.
 
-use crate::bands::{OutBuf, filled};
-use crate::rows::clamp_row;
+use crate::bands::{OutBuf, filled, for_each_band, for_each_band_within_limit};
+use crate::filter::simd::fill_window_rows;
+use crate::rows::{PARALLEL_MIN_ELEMENTS, clamp_row};
 use image::{ImageBuffer, Pixel};
 
 /// Rows that are handed out together, so that the rows two bands filter twice stay a small share.
 const BAND_ROWS: usize = 16;
 
-/// Output bytes from which the bands go to several threads (the threshold of [`crate::rows`]).
-#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
-const PARALLEL_FROM: usize = 1 << 18;
+/// The threads that a blur may use on Apple targets with `apple-pool`. Elsewhere both mean the caller's rayon pool.
+#[derive(Clone, Copy)]
+pub(super) enum Threads {
+    /// Those of [`for_each_band`], so that a blur shares the worker pool of the kernels that call it (Canny) instead of
+    /// waking a second pool next to it.
+    Shared,
+    /// Those of [`for_each_band_within_limit`].
+    WithinLimit,
+}
 
 /// The picture blurred by the symmetric `weights`, or `None` when the window is not one of 3, 5, 7 or 9 taps.
-pub(super) fn blur<P>(
+///
+/// As soon as a row is blurred, while it is still in the cache, `finish` gets the same row of `image` and the blurred
+/// one, which it may change.
+pub(super) fn blur<P, F>(
     image: &ImageBuffer<P, Vec<u8>>,
     weights: &[u16],
+    threads: Threads,
+    finish: &F,
 ) -> Option<ImageBuffer<P, Vec<u8>>>
 where
     P: Pixel<Subpixel = u8>,
+    F: Fn(&[u8], &mut [u8]) + Sync,
 {
     let kernel = match weights.len() {
-        3 => windowed::<3>,
-        5 => windowed::<5>,
-        7 => windowed::<7>,
-        9 => windowed::<9>,
+        3 => windowed::<3, F>,
+        5 => windowed::<5, F>,
+        7 => windowed::<7, F>,
+        9 => windowed::<9, F>,
         _ => return None,
     };
     let (w, h) = image.dimensions();
@@ -36,92 +49,133 @@ where
     }
     let channels = usize::from(P::CHANNEL_COUNT);
     let row_len = w as usize * channels;
-    let len = row_len * h as usize;
-    let out = filled(len, |out| {
-        kernel(&image.as_raw()[..len], (row_len, channels), weights, out)
-    });
+    let raw = &image.as_raw()[..row_len * h as usize];
+    let out = kernel(raw, (row_len, channels), weights, threads, finish);
     Some(ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer"))
 }
 
-/// Filters `raw` into `out` with a window of `N` taps, one band of rows at a time.
-///
-/// On Apple targets with `apple-pool` the bands go to [`crate::bands::for_each_band`], so that they share the
-/// worker pool of the kernels that call this one (Canny) instead of waking a second pool next to it.
-#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
-fn windowed<'a, const N: usize>(
+/// `raw` filtered with a window of `N` taps, one band of rows at a time.
+fn windowed<const N: usize, F: Fn(&[u8], &mut [u8]) + Sync>(
     raw: &[u8],
     (row_len, channels): (usize, usize),
     weights: &[u16],
-    out: OutBuf<'a>,
-) -> &'a mut [u8] {
-    let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
-    let height = out.len() / row_len;
-    crate::bands::for_each_band(PARALLEL_FROM, out, row_len * BAND_ROWS, |unit, band| {
-        band.fill_zeroed(|band| {
-            filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
+    threads: Threads,
+    finish: &F,
+) -> Vec<u8> {
+    let window = Window::<N, F> {
+        raw,
+        row_len,
+        channels,
+        weights: std::array::from_fn(|t| weights[t]),
+        finish,
+    };
+    filled(raw.len(), |out| {
+        fill_bands(threads, out, row_len * BAND_ROWS, &|unit, band| {
+            window.fill(unit, band)
         })
     })
 }
 
-/// Filters `raw` into `out` with a window of `N` taps, one band of rows at a time, on the rayon pool.
-#[cfg(not(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple")))]
-fn windowed<'a, const N: usize>(
-    raw: &[u8],
-    (row_len, channels): (usize, usize),
-    weights: &[u16],
+/// Calls `work(k, band)` on bands of `out` that start at `k * unit`.
+fn fill_bands<'a>(
+    threads: Threads,
     out: OutBuf<'a>,
-) -> &'a mut [u8] {
-    let weights: [u16; N] = std::array::from_fn(|t| weights[t]);
-    let height = out.len() / row_len;
-    out.fill_zeroed(|out| {
-        crate::rows::for_each_band(out, row_len * BAND_ROWS, |unit, band| {
-            filter_rows::<N>(raw, (row_len, channels), &weights, height, unit, band);
-        });
-    })
-}
-
-/// The rows of one band, which starts at row `unit * BAND_ROWS`.
-fn filter_rows<const N: usize>(
-    raw: &[u8],
-    (row_len, channels): (usize, usize),
-    weights: &[u16; N],
-    height: usize,
     unit: usize,
-    band: &mut [u8],
-) {
-    let first = unit * BAND_ROWS;
-    // Horizontally filtered rows; row `y` sits in slot `y % N`.
-    let mut ring = vec![0u8; N * row_len];
-    let mut next = first.saturating_sub(N / 2);
-    for (k, dst) in band.chunks_exact_mut(row_len).enumerate() {
-        let y = first + k;
-        while next <= (y + N / 2).min(height - 1) {
-            let slot = &mut ring[(next % N) * row_len..][..row_len];
-            horizontal(&raw[next * row_len..][..row_len], channels, weights, slot);
-            next += 1;
-        }
-        let rows = std::array::from_fn(|t| {
-            let row = clamp_row(y, t as isize - (N / 2) as isize, height);
-            &ring[(row % N) * row_len..][..row_len]
-        });
-        combine(rows, weights, dst);
+    work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
+) -> &'a mut [u8] {
+    match threads {
+        Threads::Shared => for_each_band(PARALLEL_MIN_ELEMENTS, out, unit, work),
+        Threads::WithinLimit => for_each_band_within_limit(PARALLEL_MIN_ELEMENTS, out, unit, work),
     }
 }
 
-/// `out[i] = (sum of weights[t] * rows[t][i] + 128) >> 8`, adding the two taps that share a weight first.
-#[inline(always)]
-fn combine<const N: usize>(rows: [&[u8]; N], weights: &[u16; N], out: &mut [u8]) {
-    let n = out.len();
-    let rows = rows.map(|row| &row[..n]);
-    for (i, o) in out.iter_mut().enumerate() {
-        let mut sum = weights[N / 2]
-            .wrapping_mul(rows[N / 2][i].into())
-            .wrapping_add(128);
-        for t in 0..N / 2 {
-            let pair = u16::from(rows[t][i]) + u16::from(rows[N - 1 - t][i]);
-            sum = sum.wrapping_add(weights[t].wrapping_mul(pair));
+/// What every band reads.
+pub(in crate::filter) struct Window<'a, const N: usize, F> {
+    raw: &'a [u8],
+    row_len: usize,
+    channels: usize,
+    weights: [u16; N],
+    finish: &'a F,
+}
+
+impl<const N: usize, F: Fn(&[u8], &mut [u8])> Window<'_, N, F> {
+    /// Clears the band that starts at row `unit * BAND_ROWS` and fills it.
+    fn fill<'b>(&self, unit: usize, band: OutBuf<'b>) -> &'b mut [u8] {
+        band.fill_zeroed(|band| fill_window_rows(self, unit * BAND_ROWS, band))
+    }
+
+    /// The rows of `band`, which starts at row `first`.
+    #[inline(always)]
+    pub(in crate::filter) fn rows(&self, first: usize, band: &mut [u8]) {
+        let (raw, row_len, weights) = (self.raw, self.row_len, self.weights);
+        let height = raw.len() / row_len;
+        let source = |y: usize| &raw[y * row_len..][..row_len];
+        // Horizontally filtered rows; row `y` sits in slot `y % N`.
+        let mut ring = vec![0u8; N * row_len];
+        let mut next = first.saturating_sub(N / 2);
+        for (k, dst) in band.chunks_exact_mut(row_len).enumerate() {
+            let y = first + k;
+            while next <= (y + N / 2).min(height - 1) {
+                let slot = &mut ring[(next % N) * row_len..][..row_len];
+                horizontal(source(next), self.channels, &weights, slot);
+                next += 1;
+            }
+            let rows = std::array::from_fn(|t| {
+                let row = clamp_row(y, t as isize - (N / 2) as isize, height);
+                &ring[(row % N) * row_len..][..row_len]
+            });
+            combine(rows, &weights, dst);
+            (self.finish)(source(y), dst);
         }
-        *o = (sum >> 8) as u8;
+    }
+}
+
+/// Output bytes that [`combine`] computes together: two AVX2 vectors of 16-bit sums.
+const BLOCK: usize = 32;
+
+/// `out[i] = (sum of weights[t] * rows[t][i] + 128) >> 8`.
+///
+/// The bytes after the last whole block are one more block, which ends with the row and repeats some bytes, so no byte of a
+/// row of at least [`BLOCK`] bytes is computed on its own.
+#[inline(always)]
+fn combine<const N: usize>(mut rows: [&[u8]; N], weights: &[u16; N], out: &mut [u8]) {
+    let n = out.len();
+    // The same length for all, so that one bounds check per block does for all. Not `map`: the compiler may leave it as a
+    // call, and then knows nothing about the lengths.
+    for row in &mut rows {
+        *row = &row[..n];
+    }
+    let Some(last) = n.checked_sub(BLOCK) else {
+        return weigh(&rows, 0, weights, out);
+    };
+    let mut at = 0;
+    while at < last {
+        weigh(&rows, at, weights, &mut out[at..][..BLOCK]);
+        at += BLOCK;
+    }
+    weigh(&rows, last, weights, &mut out[last..][..BLOCK]);
+}
+
+/// [`combine`] for at most [`BLOCK`] bytes from byte `at`, adding the two taps that share a weight first.
+///
+/// The sums are kept aside: the compiler then knows that writing them changes neither the rows nor the weights.
+#[inline(always)]
+fn weigh<const N: usize>(rows: &[&[u8]; N], at: usize, weights: &[u16; N], out: &mut [u8]) {
+    let n = out.len();
+    let mut sums = [0u16; BLOCK];
+    let sums = &mut sums[..n];
+    for (sum, &v) in sums.iter_mut().zip(&rows[N / 2][at..][..n]) {
+        *sum = weights[N / 2].wrapping_mul(v.into()).wrapping_add(128);
+    }
+    for t in 0..N / 2 {
+        let pairs = rows[t][at..][..n].iter().zip(&rows[N - 1 - t][at..][..n]);
+        for (sum, (&a, &b)) in sums.iter_mut().zip(pairs) {
+            let pair = u16::from(a) + u16::from(b);
+            *sum = sum.wrapping_add(weights[t].wrapping_mul(pair));
+        }
+    }
+    for (o, sum) in out.iter_mut().zip(sums) {
+        *o = (*sum >> 8) as u8;
     }
 }
 

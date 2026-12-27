@@ -88,8 +88,8 @@ snake_case functions); "closest" means the algorithms differ in the ways the not
 | `mosaic::stitch_pair_vertical` / `horizontal` | `core::vconcat` / `hconcat` + `core::add_weighted` on the overlap | |
 | `mosaic::stitch_frames_feathered` | `stitching::Stitcher` (scans mode) or `Detail_FeatherBlender` | |
 | `vectorize::otsu_threshold` | `imgproc::threshold` with `THRESH_OTSU` | OpenCV returns the chosen threshold; oxipix's convention is `<=` |
-| `vectorize::trace_moore_neighbor_contours` | `imgproc::find_contours` | OpenCV uses Suzuki-Abe border following, oxipix uses Moore-neighbour tracing |
-| `vectorize::simplify_rdp` | `imgproc::approx_poly_dp` | both are Ramer-Douglas-Peucker |
+| `vectorize::trace_moore_neighbor_contours` | `imgproc::find_contours` | the same contours, in the opposite list order |
+| `vectorize::approx_closed_polygon` | `imgproc::approx_poly_dp` with `closed = true` | the same polygon; `simplify_rdp` is the textbook algorithm for open lines |
 | `vectorize::vectorize_rgba_to_svg`, `VectorizedGraphic::to_svg_string` | none | OpenCV has no SVG output |
 
 Two things OpenCV does not give you that oxipix does, and one it does not need: GPU compute through wgpu (Metal,

@@ -1,6 +1,7 @@
 //! Histograms, Otsu's level, binary and adaptive thresholds and a fused HSV range test.
 
 mod adaptive;
+mod simd;
 
 pub use adaptive::adaptive_threshold;
 
