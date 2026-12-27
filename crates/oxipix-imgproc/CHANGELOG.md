@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
   the CPU has it and without a whole intermediate picture. It keeps to the threads of the caller's rayon pool, also with
   `apple-pool`. Every output byte is unchanged (OXI-210).
+- `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
+  (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
+  rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 use AVX2 where the CPU has it, and the
+  output is cleared by the threads that fill it. Every output byte is unchanged (OXI-212).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
