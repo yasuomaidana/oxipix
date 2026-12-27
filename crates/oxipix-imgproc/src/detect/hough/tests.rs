@@ -2,10 +2,12 @@
 //! same order, on one band and on many.
 
 use super::hough_lines;
+use super::lines::nearest;
 use crate::rows::with_min_elements;
 use image::{GrayImage, Luma};
 use rstest::rstest;
 use std::cmp::Reverse;
+use wide::f32x4;
 
 /// The transform as it is defined: every edge pixel votes for every angle, then every cell is compared with its
 /// four neighbours.
@@ -34,8 +36,8 @@ fn plain(edges: &GrayImage, threshold: u32) -> Vec<(f32, f32)> {
             }
         }
     }
-    // Most votes first, then the smallest rho, then the smallest angle.
-    found.sort_by_key(|&(v, r, n)| (Reverse(v), r, n));
+    // Most votes first, then the smallest angle, then the smallest rho, as in OpenCV.
+    found.sort_by_key(|&(v, r, n)| (Reverse(v), n, r));
     found
         .into_iter()
         .map(|(_, r, n)| (r as f32 - half as f32, (n as f32).to_radians()))
@@ -76,6 +78,16 @@ fn lines_and_their_order_match_the_plain_transform(
             want,
             "split from {split}"
         );
+    }
+}
+
+/// Every distance a picture of a million pixels a side can have, at and next to the halves.
+#[test]
+fn nearest_equals_round() {
+    for v in (0..2_000_000u32).map(|n| n as f32 / 2.0) {
+        let near = [v, -v, v.next_down(), -v.next_up()];
+        let want = near.map(|v| v.round() as i32);
+        assert_eq!(nearest(f32x4::new(near)).to_array(), want, "{v}");
     }
 }
 

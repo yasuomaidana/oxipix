@@ -45,6 +45,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   OXI-160): the exact Euclidean distance transform of a resident grey mask, equal to the CPU bit for bit, for sides
   up to 46340 pixels. No jump flooding, which is approximate. The result holds one `f32` in the four bytes of a pixel.
 
+### Changed
+
+- `hough_lines` and `hough_lines_async` order lines with equal votes by `theta` and then by `rho`, as the CPU twin now
+  does and as OpenCV does (OXI-212).
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

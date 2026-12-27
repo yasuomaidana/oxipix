@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
   the CPU has it and without a whole intermediate picture. It keeps to the threads of the caller's rayon pool, also with
   `apple-pool`. Every output byte is unchanged (OXI-210).
+- `hough::hough_lines`: the cells of four points at a time without a call per point, which the baseline of x86_64 needs
+  for `f32::round`, and votes for neighbouring points no longer wait for each other. It keeps to the threads of the
+  caller's rayon pool, also with `apple-pool` (OXI-212).
 - `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
   (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
   rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).
@@ -31,6 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough::hough_lines` orders lines with equal votes by `theta` and then by `rho`, as OpenCV does, instead of by `rho`
+  first. The set of lines is unchanged (OXI-212).
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
   a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
   (OXI-182).
