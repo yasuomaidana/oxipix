@@ -5,7 +5,8 @@ use image::{Rgba, imageops::crop_imm};
 use oxipix_core::testing::noise;
 use rstest::rstest;
 use scenes::{
-    Pages, Run, corner_error, handheld, invoice, long_invoice, photos, photos_in, truth, two_pages,
+    Pages, Run, corner_error, handheld, invoice, long_invoice, photos, photos_in,
+    small_print_bought_again, truth, two_pages,
 };
 
 fn rgba(gray: &GrayImage) -> RgbaImage {
@@ -230,6 +231,21 @@ fn photos_of_faint_print_register() {
     assert_registered(&frames, &truth(&shots), 2.0);
 }
 
+/// Every usual size of photo is compared with at least the detail of one of 1200x1600 pixels.
+#[rstest]
+#[case::two_megapixels((1200, 1600), 1.0)]
+#[case::three((1500, 2000), 1.0)]
+#[case::five((1944, 2592), 1.0)]
+#[case::eight((3264, 2448), 2.0)]
+#[case::twelve((3024, 4032), 2.0)]
+#[case::thirteen((4160, 3120), 2.0)]
+#[case::sixteen((3472, 4624), 2.0)]
+#[case::twenty_four((4284, 5712), 2.0)]
+#[case::forty_eight((6048, 8064), 4.0)]
+fn frames_keep_enough_detail(#[case] (w, h): (u32, u32), #[case] shrink: f64) {
+    assert_eq!(Frame::new(&RgbaImage::new(w, h)).shrink, shrink);
+}
+
 /// A wrong panorama is worse than none.
 #[rstest]
 #[case::no_overlap(-0.1, 400, false, Refusal::NoOverlap)]
@@ -269,6 +285,7 @@ fn frames_without_one_clear_place_are_refused(
 #[case::half_empty_form(two_pages(Pages::FormHalfEmpty, false))]
 #[case::faint_rows_below_one_heading(two_pages(Pages::FaintBelowHeading { ink: 210.0 }, false))]
 #[case::fainter_rows_below_one_heading(two_pages(Pages::FaintBelowHeading { ink: 218.0 }, false))]
+#[case::one_amount_in_a_page_of_small_print(small_print_bought_again())]
 fn frames_that_disagree_somewhere_are_refused(#[case] frames: Vec<RgbaImage>) {
     assert_eq!(maps(&frames).err(), Some((0, Refusal::NoOverlap)));
 }

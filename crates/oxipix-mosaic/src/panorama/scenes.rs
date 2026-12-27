@@ -430,3 +430,25 @@ pub(super) fn two_pages(kind: Pages, reversed: bool) -> Vec<RgbaImage> {
         .flat_map(|(shot, page)| photos_in(shot, page, &ink))
         .collect()
 }
+
+/// Two photos, 1500x2000 pixels each, of pages of 126 small characters a row. The second page is the first one
+/// bought again, with another amount in a single place.
+pub(super) fn small_print_bought_again() -> Vec<RgbaImage> {
+    let thirds = [3, 4, 5].map(|seed| invoice(110, seed));
+    let first: Vec<String> = (0..110)
+        .map(|row| thirds.each_ref().map(|third| third[row].as_str()).concat())
+        .collect();
+    let mut second = first.clone();
+    second[60] = [&thirds[0][60], &repriced(&thirds[1][60], 1), &thirds[2][60]]
+        .map(String::as_str)
+        .concat();
+    let mut shots = handheld((1500, 2000), 2, 0.0, 3.0);
+    for shot in &mut shots {
+        // Three invoices side by side fill the photo.
+        shot.span *= 2.85;
+        shot.centre = (1.5 * INVOICE_WIDTH - 2.0 * BORDER, 1.9 * INVOICE_WIDTH);
+    }
+    let mut frames = photos(&shots[..1], &first);
+    frames.extend(photos(&shots[1..], &second));
+    frames
+}
