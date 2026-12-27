@@ -115,7 +115,15 @@ def chains():
     """Closed contours beyond the coordinates of a small picture, and points a border never has."""
     angles = np.arange(0, 360, 4) * np.pi / 180
     wave = 1 + 0.2 * np.sin(5 * angles)
-    for name, radius, centre in ("star", 300, 400), ("large_star", 15000, 16000), ("star_around_zero", 9000, 0):
+    stars = [
+        ("star", 300, 400),
+        ("large_star", 15000, 16000),
+        ("star_around_zero", 9000, 0),
+        ("star_up_to_32767", 13600, 16384),
+        # Its squared distances need more than 32 bits.
+        ("star_up_to_61800", 24000, 33000),
+    ]
+    for name, radius, centre in stars:
         xs, ys = centre + radius * wave * np.cos(angles), centre + radius * wave * np.sin(angles)
         yield name, [(round(x), round(y)) for x, y in zip(xs, ys)]
     yield "one_point", [(3, 4)]

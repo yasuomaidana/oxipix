@@ -63,7 +63,7 @@ default = ["mosaic", "vectorize", "imgproc", "apple-pool"]
 gpu = ["dep:oxipix-gpu", "oxipix-mosaic?/gpu"]
 # 2D registration, strip overlap detection, perspective unwarp and stitching
 mosaic = ["imgproc", "dep:oxipix-mosaic"]
-# Otsu + Moore-neighbour contour tracing + RDP simplification + SVG synthesis
+# Otsu + contours and polygons as in OpenCV + SVG synthesis
 vectorize = ["dep:oxipix-vectorize"]
 # OpenCV-style image processing kernels on u8 images: morphology, median, template matching (FFT)
 imgproc = ["dep:oxipix-imgproc", "oxipix-gpu?/imgproc"]

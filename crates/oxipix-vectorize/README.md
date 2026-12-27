@@ -56,12 +56,16 @@ Not equal, or without a counterpart:
   level brighter there, and a pixel close to the threshold can be ink on one side only.
 - `otsu_threshold` can return another level than `threshold` with `THRESH_OTSU` where several levels separate the
   picture equally well. For a picture of one grey level it returns 128, OpenCV 0.
+- `approx_closed_polygon` accepts every tolerance: negative ones and NaN count as 0. OpenCV raises an error for
+  negative, NaN and infinite ones.
 - `simplify_rdp` is the textbook algorithm for open lines. It is not `approxPolyDP`.
 
 Holes are separate paths. Fill them with `fill-rule="evenodd"` to see them as holes; `to_svg_string` draws outlines only.
 
 ## Measured against OpenCV
 
-**Not measured.** There is no comparable OpenCV row for this crate: raster-to-SVG has no direct counterpart.
+Pages of text at 1240x1754, 2480x3508 and 4000x3000, against `cvtColor`, `threshold`, `findContours` and `approxPolyDP`
+in OpenCV 5.1.0 (hosted opencv-gate run 52068383191, one and all threads): `vectorize_rgba_to_svg` takes 0.64 to 0.85
+times OpenCV's time on Linux arm64, Linux x86_64 and macOS arm64.
 
 Licensed under MIT OR Apache-2.0, at your option.

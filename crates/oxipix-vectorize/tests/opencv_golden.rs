@@ -119,8 +119,8 @@ fn simplified_contours_are_those_of_approx_poly_dp(#[case] kind: &str) {
     }
 }
 
-/// The whole pipeline, on a page that shows every cell of the mask as `step` by `step` pixels: the polygons of at
-/// least three points, at a tolerance of so many pixels.
+/// The whole pipeline, on a page that shows every cell of the mask as `step` by `step` pixels, but only one pixel of the
+/// last column and row: the polygons of at least three points, at a tolerance of so many pixels.
 #[rstest]
 fn paths_of_a_page_are_the_polygons_of_opencv(#[values(1, 4)] step: u32) {
     for record in records("mask") {
@@ -130,7 +130,8 @@ fn paths_of_a_page_are_the_polygons_of_opencv(#[values(1, 4)] step: u32) {
         if grid.iter().all(|&ink| ink == grid[0]) {
             continue;
         }
-        let page = RgbaImage::from_fn(width as u32 * step, height as u32 * step, |x, y| {
+        let side = |cells: usize| (cells as u32 - 1) * step + 1;
+        let page = RgbaImage::from_fn(side(width), side(height), |x, y| {
             let ink = grid[(y / step) as usize * width + (x / step) as usize];
             Rgba(if ink { [0, 0, 0, 255] } else { [255; 4] })
         });

@@ -79,9 +79,9 @@ impl VectorizedGraphic {
 /// Operational parameters for vectorization.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VectorizeConfig {
-    /// Target grid downsampling factor for contour extraction (default: 4.0).
+    /// Target grid downsampling factor for contour extraction (default: 4.0). Below 1, and NaN, count as 1.
     pub grid_step: f32,
-    /// Simplification tolerance (epsilon in pixels, default: 2.0).
+    /// Simplification tolerance (epsilon in pixels, default: 2.0). Negative values and NaN count as 0.
     pub rdp_epsilon: f32,
 }
 
@@ -223,7 +223,7 @@ fn to_pixels(points: &[(i32, i32)], (sx, sy): (f32, f32)) -> Vec<(f32, f32)> {
 ///
 /// # Panics
 ///
-/// If `grid` has fewer than `gw * gh` cells.
+/// If `grid` has fewer than `gw * gh` cells, or if a side does not fit `u32`.
 #[must_use]
 pub fn trace_moore_neighbor_contours(
     grid: &[bool],
@@ -271,7 +271,7 @@ pub fn simplify_rdp(points: &[(f32, f32)], epsilon: f32) -> Vec<(f32, f32)> {
     }
 }
 
-/// Computes perpendicular distance from point `pt` to the line segment between `l1` and `l2`.
+/// Distance from point `pt` to the infinite line through `l1` and `l2`, or to `l1` when the two are the same point.
 #[must_use]
 pub fn perpendicular_distance(pt: (f32, f32), l1: (f32, f32), l2: (f32, f32)) -> f32 {
     let dx = l2.0 - l1.0;

@@ -241,8 +241,11 @@ fn on_the_way(before: Point, vertex: Point, after: Point, tolerance: f64) -> boo
 /// the result of OpenCV's `approxPolyDP(contour, epsilon, true)`, with the same first vertex and direction. This is
 /// tested for coordinates from 0 to 32767. With larger ones some polygons differ.
 ///
-/// A negative `epsilon` counts as 0, which drops only points on straight lines. A contour that fits within `epsilon`
-/// becomes a single point.
+/// A negative `epsilon` and NaN count as 0, which drops only points on straight lines; OpenCV raises an error for them.
+/// A contour that fits within `epsilon` becomes a single point.
+///
+/// The time grows with the length of the contour times the number of vertices, as in OpenCV: a border of millions of
+/// points with a small `epsilon` takes seconds or more.
 ///
 /// ```
 /// use oxipix_vectorize::approx_closed_polygon;
