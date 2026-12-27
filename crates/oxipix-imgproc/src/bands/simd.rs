@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use crate::rows::PARALLEL_MIN_ELEMENTS;
 use std::mem::MaybeUninit;
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -168,6 +169,25 @@ pub(crate) fn extend_filled(
     unsafe { out.set_len(old + len) };
 }
 
+/// `len` cells filled by `work(first_row, band)` on bands of whole rows of `row_len` cells, on the rayon pool of
+/// [`crate::rows`]. Each band is cleared by the thread that takes it, just before `work` gets it.
+pub(crate) fn filled_cells<F>(len: usize, row_len: usize, work: F) -> Vec<u32>
+where
+    F: Fn(usize, &mut [u32]) + Sync,
+{
+    let mut out = Vec::with_capacity(len);
+    let spare = &mut out.spare_capacity_mut()[..len];
+    crate::rows::for_each_shared_band(PARALLEL_MIN_ELEMENTS, spare, row_len, |first, band| {
+        band.fill(MaybeUninit::new(0));
+        // SAFETY: every cell of `band` has just been written, and `MaybeUninit<u32>` has the layout of `u32`.
+        let band = unsafe { std::slice::from_raw_parts_mut(band.as_mut_ptr().cast(), band.len()) };
+        work(first, band);
+    });
+    // SAFETY: the bands of `for_each_shared_band` cover all `len` cells, and each one was cleared above.
+    unsafe { out.set_len(len) };
+    out
+}
+
 /// Rows in each band of [`fine_bands`] on the Apple pool.
 #[cfg(all(
     feature = "apple-pool",
@@ -193,10 +213,7 @@ pub(crate) fn fine_bands<T: Send>(
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0
-        && out.len() >= crate::rows::PARALLEL_MIN_ELEMENTS
-        && !crate::rows::on_pool_thread()
-    {
+    if row_len > 0 && out.len() >= PARALLEL_MIN_ELEMENTS && !crate::rows::on_pool_thread() {
         const { assert!(size_of::<T>() == 1) };
         let adapter = |first: usize, ptr: *mut u8, len: usize| {
             // SAFETY: `Pool::run` passes disjoint parts of `out`, which stays mutably borrowed until it
