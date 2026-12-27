@@ -141,7 +141,7 @@ where
     if crate::rows::on_pool_thread()
         || out.len() >= effective(threshold) && rayon::current_num_threads() < pool_threads()
     {
-        return simd::run_rows(out, effective(threshold), row_len, &work);
+        return simd::run_rows_on::<false>(out, effective(threshold), row_len, &work);
     }
     for_each_band(threshold, out, row_len, work)
 }
