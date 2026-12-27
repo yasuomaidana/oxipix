@@ -76,6 +76,8 @@ pub use ops::morph::{BlackHat, Dilate, Erode, Gradient, TopHat};
 pub use ops::pyr_down::PyrDown;
 #[cfg(feature = "imgproc")]
 pub use ops::resize::Resize;
+#[cfg(feature = "imgproc")]
+pub use ops::sobel::Sobel;
 #[cfg(all(feature = "imgproc", not(target_arch = "wasm32")))]
 pub use ops::ssim::ssim;
 #[cfg(feature = "imgproc")]
