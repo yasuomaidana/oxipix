@@ -24,6 +24,13 @@ rstest = "0.29.0"
 imageproc = { version = "0.27.0", default-features = false }
 wide = "1.7"
 
+# Pixel loops without any optimisation take most of the time of the tests.
+[profile.dev.package.oxipix-imgproc]
+opt-level = 1
+
+[profile.dev.package.oxipix-mosaic]
+opt-level = 1
+
 [package]
 name = "oxipix"
 version.workspace = true
