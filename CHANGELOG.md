@@ -49,6 +49,7 @@ All notable changes to this project are documented here. The format follows
   Before, holes gave small loops inside the ink, borders were followed several times and a contour ended after 1000
   steps. A page of text has about a third of the points. The [crate's README](crates/oxipix-vectorize/README.md) lists
   what equals OpenCV and what does not. The `vectorize` feature now builds `oxipix-imgproc` too.
+- Faster `vectorize::otsu_threshold`; results are unchanged (OXI-212).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,

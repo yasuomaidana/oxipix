@@ -4,6 +4,7 @@ use crate::polygon::Simplifier;
 use image::{GrayImage, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
 use oxipix_imgproc::contours::{Retrieval, find_contours};
+use oxipix_imgproc::threshold::histogram;
 
 /// Single vectorized contour path.
 #[derive(Debug, Clone, PartialEq)]
@@ -154,9 +155,12 @@ pub fn otsu_threshold(gray: &[u8]) -> u8 {
         return 128;
     }
 
+    // The counters of `histogram` have 32 bits.
     let mut hist = [0u64; 256];
-    for &b in gray {
-        hist[b as usize] += 1;
+    for part in gray.chunks(u32::MAX as usize) {
+        for (total, count) in hist.iter_mut().zip(histogram(part)) {
+            *total += u64::from(count);
+        }
     }
 
     let total = gray.len() as f64;
@@ -288,6 +292,7 @@ pub fn perpendicular_distance(pt: (f32, f32), l1: (f32, f32), l2: (f32, f32)) ->
 mod tests {
     use super::*;
     use image::Rgba;
+    use rstest::rstest;
 
     fn square_on_white() -> RgbaImage {
         RgbaImage::from_fn(64, 64, |x, y| {
@@ -305,6 +310,7 @@ mod tests {
         gray.extend(vec![220u8; 500]);
         let t = otsu_threshold(&gray);
         assert!((20..220).contains(&t), "threshold {t}");
+        assert_eq!(otsu_threshold(&[]), 128);
     }
 
     #[test]
@@ -322,10 +328,18 @@ mod tests {
         assert!(g.to_svg_string().contains("<path"));
     }
 
-    #[test]
-    fn rdp_collapses_collinear_points() {
-        let pts = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)];
-        assert_eq!(simplify_rdp(&pts, 0.1).len(), 2);
+    /// The ends of an open line stay, even where they meet.
+    #[rstest]
+    #[case::collinear(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)], 0.1, &[(0.0, 0.0), (3.0, 0.0)])]
+    #[case::bent(&[(0.0, 0.0), (2.0, 0.1), (4.0, 0.0), (4.0, 3.0)], 0.5, &[(0.0, 0.0), (4.0, 0.0), (4.0, 3.0)])]
+    #[case::ends_meet(&[(0.0, 0.0), (3.0, 4.0), (0.0, 0.0)], 4.9, &[(0.0, 0.0), (3.0, 4.0), (0.0, 0.0)])]
+    #[case::two_points(&[(0.0, 0.0), (9.0, 9.0)], 1.0, &[(0.0, 0.0), (9.0, 9.0)])]
+    fn rdp_keeps_the_bends_of_an_open_line(
+        #[case] line: &[(f32, f32)],
+        #[case] epsilon: f32,
+        #[case] want: &[(f32, f32)],
+    ) {
+        assert_eq!(simplify_rdp(line, epsilon), want);
     }
 
     #[test]

@@ -14,7 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   out. `vectorize_rgba_to_svg` still leaves out polygons of fewer than three points.
 - `vectorize_rgba_to_svg` simplifies closed contours like `approxPolyDP`, which also moves the first point of a path and
   drops the start point where it lies on a straight line.
-- The crate depends on `oxipix-imgproc`, whose border following it uses.
+- `otsu_threshold` counts the grey levels in about half the time; its results are unchanged.
+- The crate depends on `oxipix-imgproc`, whose border following and histogram it uses.
 
 ### Added
 
