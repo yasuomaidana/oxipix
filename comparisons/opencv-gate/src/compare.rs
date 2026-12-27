@@ -1,7 +1,7 @@
 //! How far an output of oxipix is from the raw output of OpenCV.
 
+use crate::found::{self, Components, Outline};
 use crate::placement::{self, Canvas};
-use std::collections::HashMap;
 
 /// An output. OpenCV writes the same numbers in the same order as raw little-endian values.
 pub enum Data {
@@ -16,13 +16,20 @@ pub enum Data {
     Values(Vec<f64>),
     /// Things found, a row of numbers each. Their order matters only for `top`, which takes the first ones.
     Rows(Vec<Vec<f64>>),
+    Components(Components),
+    Contours(Vec<Outline>),
     /// A stitched picture and what it should show. OpenCV writes its width and height before the pixels.
     Panorama {
         ours: Canvas,
         truth: Canvas,
     },
-    /// Whether frames that do not overlap were stitched all the same, which is wrong. OpenCV writes 0 or 1.
-    Stitched(bool),
+    /// Two pairs of frames. OpenCV writes 0 or 1 for `apart`.
+    Stitched {
+        /// Whether frames that do not overlap were stitched all the same, which is wrong.
+        apart: bool,
+        /// Whether frames of the same page that do overlap are stitched. If not, refusing the others proves nothing.
+        overlapping: bool,
+    },
 }
 
 impl Data {
@@ -52,8 +59,10 @@ impl Data {
             Self::Floats(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
             Self::Values(v) => bytes(v),
             Self::Rows(v) => bytes(&v.concat()),
+            Self::Components(c) => bytes(&c.rows().concat()),
+            Self::Contours(c) => bytes(&found::measured(c).concat()),
             Self::Panorama { ours, .. } => ours.raw(),
-            Self::Stitched(done) => bytes(&[f64::from(*done)]),
+            Self::Stitched { apart, .. } => bytes(&[f64::from(*apart)]),
         }
     }
 }
@@ -63,7 +72,7 @@ impl Data {
 /// the larger of the shares missing and too many, of OpenCV's number. A different number of samples is an `error`.
 ///
 /// Warps add `edge`, the share of pixels that differ in opacity on the edge of the source, and `inner`, the largest
-/// difference of all other pixels. Rows add `top`, the `off` of the first [`TOP`] rows of each side alone. A
+/// difference of all other pixels. Rows add `top`, the `off` of the first 100 rows of each side alone. A
 /// panorama reports both sides against the known picture instead, see [`placement::report`], and frames without
 /// overlap report `stitched` and `cv_stitched`, 1 for a side that did not refuse them.
 pub fn report(ours: &Data, theirs: &[u8]) -> String {
@@ -80,13 +89,17 @@ pub fn report(ours: &Data, theirs: &[u8]) -> String {
             numbers(theirs, |b| f64::from(f32::from_le_bytes(b))),
         ),
         Data::Values(v) => samples(v.clone(), numbers(theirs, f64::from_le_bytes)),
-        Data::Rows(v) => unmatched(v, &numbers(theirs, f64::from_le_bytes)),
+        Data::Rows(v) => found::report_rows(v, &numbers(theirs, f64::from_le_bytes)),
+        Data::Components(c) => found::report_rows(&c.rows(), &numbers(theirs, f64::from_le_bytes)),
+        Data::Contours(c) => {
+            found::report_rows(&found::measured(c), &numbers(theirs, f64::from_le_bytes))
+        }
         Data::Panorama { ours, truth } => placement::report(ours, &Canvas::from_raw(theirs), truth),
-        Data::Stitched(done) => {
+        Data::Stitched { apart, .. } => {
             let theirs = numbers(theirs, f64::from_le_bytes)[0];
             format!(
                 "{{\"stitched\": {}, \"cv_stitched\": {theirs}}}",
-                u8::from(*done)
+                u8::from(*apart)
             )
         }
     }
@@ -142,32 +155,4 @@ fn samples(ours: Vec<f64>, theirs: Vec<f64>) -> String {
     format!(
         "{{\"n\": {n}, \"off\": {off}, \"max\": {max}, \"mean\": {mean}, \"p999\": {p999}, \"rel\": {rel}}}"
     )
-}
-
-/// Rows that are compared alone in `top`: a deskew reads the 100 strongest lines.
-const TOP: usize = 100;
-
-fn unmatched(ours: &[Vec<f64>], theirs: &[f64]) -> String {
-    let width = ours.first().map_or(1, Vec::len);
-    let theirs: Vec<Vec<f64>> = theirs.chunks(width).map(Vec::from).collect();
-    let (n, m) = (ours.len(), theirs.len());
-    let off = alone(ours, &theirs);
-    let top = alone(&ours[..n.min(TOP)], &theirs[..m.min(TOP)]);
-    format!("{{\"n\": {n}, \"opencv_n\": {m}, \"off\": {off}, \"top\": {top}}}")
-}
-
-/// Rows without an equal one on the other side: the larger of what is missing and what is too many, as a share of
-/// OpenCV's rows.
-fn alone(ours: &[Vec<f64>], theirs: &[Vec<f64>]) -> f64 {
-    let key =
-        |row: &[f64]| -> Vec<i64> { row.iter().map(|v| (v * 1000.0).round() as i64).collect() };
-    let mut open: HashMap<Vec<i64>, i64> = HashMap::new();
-    ours.iter()
-        .for_each(|r| *open.entry(key(r)).or_default() += 1);
-    theirs
-        .iter()
-        .for_each(|r| *open.entry(key(r)).or_default() -= 1);
-    let extra: i64 = open.values().filter(|v| **v > 0).sum();
-    let missing: i64 = -open.values().filter(|v| **v < 0).sum::<i64>();
-    extra.max(missing) as f64 / theirs.len().max(1) as f64
 }

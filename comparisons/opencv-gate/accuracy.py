@@ -36,7 +36,8 @@ WARP = Rule("every sample within 12 levels, but for at most 0.5 % of the pixels:
 # A deskew reads the 100 strongest lines and no others.
 LINES = Rule("the 100 strongest lines are the same", {"top": 0.0}, "of all lines {off:.1%} differ")
 SHARE = Rule("at most 5 % of the bits differ", {"off": 0.05})
-FOUND = Rule("at most 5 % of what OpenCV finds is missing, and at most 5 % is too many", {"off": 0.05})
+COMPONENTS = Rule("identical boxes and areas", {"off": 0.0})
+CONTOURS = Rule("at most 5 % of what OpenCV finds is missing, and at most 5 % is too many", {"off": 0.05})
 RELATIVE = Rule("every number within 5 %; equal counts do not prove equal paths", {"rel": 0.05})
 ONE = Rule("at most 1 apart", {"max": 1.0})
 # Against the picture the frames were cut from, because neither side is the truth. OpenCV's numbers are only shown.
@@ -52,14 +53,15 @@ REFUSED = Rule("two halves of a page without overlap are refused: 0, a wrong sti
 RULES = [
     # Byte-exact by the documentation of the function, or because the operation has only one right answer.
     (EXACT, ["page_median3", "page_open1", "page_close1", "page_crop", "page_dewarp", "page_planes",
-             "page_components4", "page_components8", "page_measures", "page_phash", "page_otsu", "page_otsu_level",
+             "page_measures", "page_phash", "page_otsu", "page_otsu_level",
              "page_drift", "page_resize_1_2", "page_resize_2_1", "page_resize_3_2"]),
     (LEVELS, ["page_gray", "page_box15", "page_clahe", "page_unsharp", "page_laplacian", "page_stitch_down",
               "page_stitch_across", "page_stitch_frames"]),
     (WARP, ["page_skew", "page_undistort", "page_unwarp"]),
     (LINES, ["page_hough"]),
     (SHARE, ["page_dhash"]),
-    (FOUND, ["page_contours"]),
+    (COMPONENTS, ["page_components4", "page_components8"]),
+    (CONTOURS, ["page_contours"]),
     (RELATIVE, ["page_vectorize"]),
     (ONE, ["page_otsu_vectorize", "page_overlap"]),
     (PLACED, ["page_panorama", "page_panorama_scene"]),

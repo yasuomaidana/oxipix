@@ -158,10 +158,10 @@ fn stitched(o: &RgbaImage, truth: &RgbaImage) -> Output {
 }
 
 #[cfg(feature = "mosaic")]
-fn refusal(done: bool) -> Output {
+fn refusal(apart: bool, overlapping: bool) -> Output {
     Output {
-        digest: values(&[f64::from(done)]).digest,
-        data: Data::Stitched(done),
+        digest: values(&[f64::from(apart)]).digest,
+        data: Data::Stitched { apart, overlapping },
     }
 }
 
@@ -173,7 +173,7 @@ pub fn known(i: &Inputs, kernel: &str) -> Option<Output> {
             let truth = frames(i, kernel).0;
             Some(stitched(&truth, &truth))
         }
-        "page_panorama_apart" => Some(refusal(false)),
+        "page_panorama_apart" => Some(refusal(false, true)),
         _ => None,
     }
 }
@@ -207,9 +207,10 @@ fn stitch(i: &Inputs, kernel: &str) -> Option<Op> {
         }
         "page_panorama_apart" => {
             let (a, b) = apart(i);
+            let (_, upper, lower) = frames(i, "page_panorama");
             Some(op(
                 move || stitch_panorama(&[&a, &b]).is_ok(),
-                |&done| refusal(done),
+                move |&done| refusal(done, stitch_panorama(&[&upper, &lower]).is_ok()),
             ))
         }
         "page_panorama" | "page_panorama_scene" => {

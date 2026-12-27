@@ -96,6 +96,8 @@ def rounds_for(kernel, size, base):
     return max(base, 15) if kernel.startswith(("median", "remap")) else base
 
 
+# Every kernel of a document pipeline is measured in these.
+MODES = ("one", "all", "direct")
 DIRECT = ("gaussian", "canny", "hough_lines", "warp", "remap", "median", "page_")
 
 

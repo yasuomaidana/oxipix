@@ -1,6 +1,7 @@
 //! Outputs made wrong on purpose, to check that the limits notice.
 
 use crate::compare::Data;
+use crate::found::{Components, Outline};
 use crate::placement::Canvas;
 
 /// Text lines on a page: a picture off by one of them is wrong.
@@ -14,17 +15,26 @@ impl Data {
     /// - panorama also: `blank` (all white), `taller` (three white rows too many), and its `shift` moves the lower
     ///   half only;
     /// - numbers: `one` (the first by 2), `more` (all 10 % too large);
-    /// - things found: `one` and `more` (one, or one in 8, moved), `lost` and `extra` (6 % missing or too many),
-    ///   `rotate` (every line one degree on);
-    /// - a refusal: `one` (a stitch after all).
+    /// - rows: `one` and `more` (one, or one in 8, moved), `rotate` (every line one degree on);
+    /// - components: `one` (a box one pixel off), `pixel` (one pixel with a wrong label), `swap` (the numbers of the
+    ///   first two components exchanged), and `same`, the right answer with every label renumbered;
+    /// - contours: `one` (an area off by 1), `point` (one point moved by a pixel), `lost` and `extra` as above, and
+    ///   `same`, the right answer in another order, from other start points and the other way round;
+    /// - a refusal: `one` (a stitch after all), `mute` (frames that do overlap are refused too).
     pub fn damage(&mut self, kind: &str, height: usize) {
         match self {
             Self::Bytes(v) => damage_picture(v, kind, height, 1),
             Self::Rgba(v) | Self::Warp(v, _) => damage_picture(v, kind, height, 4),
             Self::Values(v) => damage_numbers(v, kind),
             Self::Rows(v) => damage_rows(v, kind),
+            Self::Components(c) => damage_components(c, kind),
+            Self::Contours(v) => damage_contours(v, kind),
             Self::Panorama { ours, .. } => damage_canvas(ours, kind),
-            Self::Stitched(done) => *done = !*done,
+            Self::Stitched { apart, overlapping } => match kind {
+                "one" => *apart = true,
+                "mute" => *overlapping = false,
+                other => panic!("no damage {other} for a refusal"),
+            },
             Self::Floats(_) => panic!("no damage {kind} for floats"),
         }
     }
@@ -92,9 +102,43 @@ fn damage_rows(v: &mut Vec<Vec<f64>>, kind: &str) {
     match kind {
         "one" => v[0][0] += 1.0,
         "more" => v.iter_mut().step_by(8).for_each(|r| r[0] += 0.25),
+        "rotate" => v.iter_mut().for_each(|r| r[1] += 1.0),
+        other => panic!("no damage {other} for rows"),
+    }
+}
+
+fn damage_components(c: &mut Components, kind: &str) {
+    match kind {
+        "one" => c.stats[0][0] += 1.0,
+        "pixel" => {
+            let last = c.labels.iter().rposition(|&l| l > 0);
+            c.labels[last.expect("a component")] = 0;
+        }
+        "swap" => c.stats.swap(0, 1),
+        "same" => {
+            let most = c.stats.len() as u32;
+            c.stats.reverse();
+            let inked = c.labels.iter_mut().filter(|l| **l > 0);
+            inked.for_each(|l| *l = most + 1 - *l);
+        }
+        other => panic!("no damage {other} for components"),
+    }
+}
+
+fn damage_contours(v: &mut Vec<Outline>, kind: &str) {
+    match kind {
+        "one" => v[0].measures[0] += 1.0,
+        "point" => v[0].points[0].0 += 1,
         "lost" => v.truncate(v.len() * 94 / 100),
         "extra" => v.extend_from_within(..v.len().div_ceil(100) * 6),
-        "rotate" => v.iter_mut().for_each(|r| r[1] += 1.0),
-        other => panic!("no damage {other} for things found"),
+        "same" => {
+            v.reverse();
+            v.iter_mut().for_each(|c| {
+                c.points.reverse();
+                let third = c.points.len() / 3;
+                c.points.rotate_left(third);
+            });
+        }
+        other => panic!("no damage {other} for contours"),
     }
 }

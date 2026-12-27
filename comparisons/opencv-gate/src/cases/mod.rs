@@ -114,10 +114,21 @@ fn count(n: usize) -> Output {
 /// Things found, `N` numbers each, in any order.
 #[allow(dead_code)]
 fn rows<const N: usize>(found: impl Iterator<Item = [f64; N]>) -> Output {
-    let found: Vec<Vec<f64>> = found.map(Vec::from).collect();
+    things(Data::Rows(found.map(Vec::from).collect()))
+}
+
+/// Rows, components or contours, with how many there are.
+#[allow(dead_code)]
+fn things(data: Data) -> Output {
+    let found = match &data {
+        Data::Rows(v) => v.len(),
+        Data::Components(c) => c.stats.len(),
+        Data::Contours(v) => v.len(),
+        _ => unreachable!("not things found"),
+    };
     Output {
-        digest: (found.len() as f64, 1.0, 0.0),
-        data: Data::Rows(found),
+        digest: (found as f64, 1.0, 0.0),
+        data,
     }
 }
 

@@ -1,11 +1,13 @@
 """Checks that the limits of the gate notice wrong results. Exits 1 when one does not.
 
 `selfcheck.py [--only 'page_*'] [--build head-pool]`: every kernel with a rule in `accuracy.py` runs once at 150 dpi
-and is compared with itself, once unchanged, which must pass, and once per kind of damage, which must miss.
+and is compared with itself, once unchanged, which must pass, and once per kind of damage, which must not. `same` is the
+right answer in another form, and must pass too.
 A command that fails is a failed check, unless the measured ref lacks the kernel. `--no-outputs` runs only the
 checks that need no binaries.
 """
 import argparse
+import json
 import sys
 
 import accuracy
@@ -19,9 +21,19 @@ import tally
 DAMAGE = {rule.text: kinds for rule, kinds in [
     (accuracy.EXACT, ["one"]), (accuracy.LEVELS, ["shift", "row", "seam", "block"]),
     (accuracy.WARP, ["shift", "alpha", "row", "seam", "block", "hole"]), (accuracy.LINES, ["one", "rotate"]),
-    (accuracy.SHARE, ["more"]), (accuracy.FOUND, ["more", "lost", "extra"]), (accuracy.RELATIVE, ["more"]),
-    (accuracy.ONE, ["one"]), (accuracy.PLACED, ["shift", "blank", "seam", "block", "taller"]),
-    (accuracy.REFUSED, ["one"])]}
+    (accuracy.SHARE, ["more"]), (accuracy.COMPONENTS, ["one", "pixel", "swap", "same"]),
+    (accuracy.CONTOURS, ["one", "point", "lost", "extra", "same"]), (accuracy.RELATIVE, ["more"]),
+    (accuracy.ONE, ["one"]),
+    (accuracy.PLACED, ["shift", "blank", "seam", "block", "taller"]),
+    (accuracy.REFUSED, ["one", "mute"])]}
+
+# Kinds of "damage" that leave the answer right.
+RIGHT = ("none", "same")
+# Kernels that work pixel by pixel or on machine words of them, which an even width does not test.
+PIXELS = ["page_gray", "page_otsu", "page_otsu_level", "page_planes", "page_box15", "page_clahe", "page_median3",
+          "page_open1", "page_close1", "page_unsharp", "page_laplacian", "page_components4", "page_components8",
+          "page_contours", "page_skew", "page_undistort", "page_unwarp", "page_crop", "page_dewarp", "page_resize_1_2",
+          "page_resize_2_1", "page_resize_3_2", "page_stitch_down", "page_stitch_across", "page_stitch_frames"]
 
 # (kernel, OpenCV's numbers, oxipix's numbers, whether they agree)
 NUMBERS = [
@@ -53,6 +65,8 @@ RUNS = [
     ("canny", SLOW, None, tally.MISS), ("canny", SLOW, CRASH, tally.MISS), ("canny", SLOW, OPENCV, tally.MISS),
     ("canny", CRASH, None, tally.ERROR), ("canny", OPENCV, None, tally.UNMEASURED),
     ("canny", {"error": "unavailable at this ref: canny"}, None, tally.UNMEASURED),
+    ("canny", {"error": "panicked: memory unavailable"}, None, tally.ERROR),
+    ("page_gray", FAST, None, tally.PASS), ("page_gray", dict(FAST, parity=False), None, tally.UNMEASURED),
     ("canny", None, None, tally.UNMEASURED), ("canny", dict(FAST, parity=False), None, tally.UNMEASURED),
 ]
 
@@ -83,10 +97,31 @@ def total_checks():
         yield f"no time with output {state}", states["time"][(*key, "all")][0] == tally.UNMEASURED
 
 
+def mode_checks():
+    """An output that is wrong in one threading mode only."""
+    real = accuracy.output
+    for wrong in cells.MODES:
+        accuracy.output = lambda cmd: json.dumps({"max": 200 if cmd[-1] == wrong else 1, "p999": 1})
+        yield f"wrong output in mode {wrong} only", not accuracy.compare(["head-pool"], "page_gray", cells.A4)[0]["ok"]
+    accuracy.output = real
+
+
+def cell_checks():
+    for kernel in ("page_crop", "page_planes"):
+        yield f"{kernel} is marked as nearest pipeline", cells.is_nearest(kernel)
+    for kernel in PIXELS:
+        odd = [size for name, size in cells.pairs(kernel) if int(size.split("x")[0]) % 2]
+        yield f"{kernel} at an odd width", bool(odd)
+
+
 def measured(kernel, found):
     """The numbers the rule limits, each with its limit."""
     return ", ".join(f"{field} {found[field]:.3g} (limit {most:g})"
                      for field, most in accuracy.RULE_OF[kernel].most.items())
+
+
+def passes(kernel, found):
+    return tally.output_state(dict(kernel=kernel, **accuracy.judge(kernel, found)))[0] == tally.PASS
 
 
 def output_checks(build, only):
@@ -101,7 +136,7 @@ def output_checks(build, only):
             elif failed:
                 yield f"{name}: {failed}", False
             else:
-                yield f"{name}: {measured(kernel, found)}", accuracy.judge(kernel, found)["ok"] == (damage == "none")
+                yield f"{name}: {measured(kernel, found)}", passes(kernel, found) == (damage in RIGHT)
 
 
 def main():
@@ -110,7 +145,7 @@ def main():
     ap.add_argument("--build", default="head-pool")
     ap.add_argument("--no-outputs", action="store_true")
     a = ap.parse_args()
-    checks = [*number_checks(), *total_checks()]
+    checks = [*number_checks(), *total_checks(), *mode_checks(), *cell_checks()]
     if not a.no_outputs:
         checks += output_checks(a.build, a.only)
     for name, good in checks:

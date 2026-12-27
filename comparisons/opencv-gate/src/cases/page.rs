@@ -2,9 +2,11 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{Output, img, op, picture, rows, values, warp};
+use super::{Output, img, op, picture, rows, things, values, warp};
 #[allow(unused_imports)]
 use crate::compare::Data;
+#[allow(unused_imports)]
+use crate::found::{Components, Outline};
 use crate::inputs::Inputs;
 
 pub const FAMILIES: &[Family] = &[
@@ -72,10 +74,16 @@ fn labels(i: &Inputs, kernel: &str) -> Option<Op> {
         let s = i.gray(name);
         op(
             move || connected_components_with_stats(&s, connectivity),
-            |(_, stats)| {
-                rows(stats.iter().map(|c| {
+            |(labels, stats)| {
+                let stats = stats.iter().map(|c| {
                     let (x, y, w, h) = c.bbox;
-                    [x, y, w, h, c.area].map(f64::from)
+                    let [x, y, w, h, area] = [x, y, w, h, c.area].map(f64::from);
+                    let (cx, cy) = (f64::from(c.centroid.0), f64::from(c.centroid.1));
+                    [x, y, w, h, area, cx, cy]
+                });
+                things(Data::Components(Components {
+                    labels: labels.clone(),
+                    stats: stats.collect(),
                 }))
             },
         )
@@ -101,10 +109,11 @@ fn labels(i: &Inputs, kernel: &str) -> Option<Op> {
         "page_contours" => op(
             move || find_contours(&s, Retrieval::External),
             move |found| {
-                rows(found.iter().map(|c| {
-                    let [area, x, y, w, h] = measured(&c.points);
-                    [area, x, y, w, h, c.points.len() as f64]
-                }))
+                let outlines = found.iter().map(|c| Outline {
+                    measures: measured(&c.points),
+                    points: c.points.clone(),
+                });
+                things(Data::Contours(outlines.collect()))
             },
         ),
         "page_measures" => {

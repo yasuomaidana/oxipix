@@ -10,6 +10,7 @@ mod cases;
 mod compare;
 mod damage;
 mod edge;
+mod found;
 mod inputs;
 mod page;
 mod placement;
