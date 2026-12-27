@@ -130,6 +130,52 @@ fn register(i: &Inputs, kernel: &str) -> Option<Op> {
     }
 }
 
+/// The known picture of a panorama cell, and the two frames cut from it.
+#[cfg(feature = "mosaic")]
+fn frames(i: &Inputs, kernel: &str) -> (RgbaImage, RgbaImage, RgbaImage) {
+    let text = kernel == "page_panorama";
+    let source = i.rgba(if text { "page_rgba" } else { "scene_rgba" });
+    let (part, step) = (i.h * 3 / 5, i.h * 2 / 5);
+    let whole = [0, 0, i.w, step + part];
+    let truth = pair(source.clone(), whole, whole).0;
+    let (a, b) = pair(source, [0, 0, i.w, part], [0, step, i.w, part]);
+    (truth, a, b)
+}
+
+/// A panorama beside the known picture.
+#[cfg(feature = "mosaic")]
+fn stitched(o: &RgbaImage, truth: &RgbaImage) -> Output {
+    let (w, h, mean) = picture(o).digest;
+    Output {
+        digest: (w, h, mean),
+        data: Data::Panorama {
+            ours: Canvas::new(o.clone()),
+            truth: Canvas::new(truth.clone()),
+        },
+    }
+}
+
+#[cfg(feature = "mosaic")]
+fn refusal(done: bool) -> Output {
+    Output {
+        digest: values(&[f64::from(done)]).digest,
+        data: Data::Stitched(done),
+    }
+}
+
+/// The right output of the cells that have one.
+#[cfg(feature = "mosaic")]
+pub fn known(i: &Inputs, kernel: &str) -> Option<Output> {
+    match kernel {
+        "page_panorama" | "page_panorama_scene" => {
+            let truth = frames(i, kernel).0;
+            Some(stitched(&truth, &truth))
+        }
+        "page_panorama_apart" => Some(refusal(false)),
+        _ => None,
+    }
+}
+
 #[cfg(feature = "mosaic")]
 fn stitch(i: &Inputs, kernel: &str) -> Option<Op> {
     use oxipix_mosaic::{
@@ -161,33 +207,14 @@ fn stitch(i: &Inputs, kernel: &str) -> Option<Op> {
             let (a, b) = apart(i);
             Some(op(
                 move || stitch_panorama(&[&a, &b]).is_ok(),
-                |&done| Output {
-                    digest: values(&[f64::from(done)]).digest,
-                    data: Data::Stitched(done),
-                },
+                |&done| refusal(done),
             ))
         }
         "page_panorama" | "page_panorama_scene" => {
-            let text = kernel == "page_panorama";
-            let source = i.rgba(if text { "page_rgba" } else { "scene_rgba" });
-            let (part, step) = (i.h * 3 / 5, i.h * 2 / 5);
-            let whole = [0, 0, i.w, step + part];
-            let truth = Canvas::new(pair(source.clone(), whole, whole).0);
-            let (a, b) = pair(source, [0, 0, i.w, part], [0, step, i.w, part]);
+            let (truth, a, b) = frames(i, kernel);
             Some(op(
                 move || stitch_panorama(&[&a, &b]).expect("overlapping frames"),
-                move |o| Output {
-                    digest: values(&[
-                        f64::from(o.width()),
-                        f64::from(o.height()),
-                        picture(o).digest.2,
-                    ])
-                    .digest,
-                    data: Data::Panorama {
-                        ours: Canvas::new(o.clone()),
-                        truth: truth.clone(),
-                    },
-                },
+                move |o| stitched(o, &truth),
             ))
         }
         _ => None,

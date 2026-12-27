@@ -23,10 +23,16 @@ pub enum Data {
     Stitched(bool),
 }
 
-/// Text lines on a page: a picture off by one of them is wrong.
-const LINES: usize = 64;
-
 impl Data {
+    /// What a hopeless opponent of a panorama writes: no limit may depend on how good OpenCV is. Any other output is
+    /// compared with itself.
+    pub fn opponent(&self) -> Vec<u8> {
+        match self {
+            Self::Panorama { truth, .. } => truth.blank().raw(),
+            other => other.raw(),
+        }
+    }
+
     /// The bytes OpenCV would have written for this output.
     pub fn raw(&self) -> Vec<u8> {
         let bytes = |v: &[f64]| v.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -38,57 +44,6 @@ impl Data {
             Self::Panorama { ours, .. } => ours.raw(),
             Self::Stitched(done) => bytes(&[f64::from(*done)]),
         }
-    }
-
-    /// The right output, where it is known: a check of the limits must not depend on how well a picture was stitched.
-    pub fn perfect(&mut self) {
-        match self {
-            Self::Panorama { ours, truth } => *ours = truth.clone(),
-            Self::Stitched(done) => *done = false,
-            _ => {}
-        }
-    }
-
-    /// Makes the output wrong, to check that the limits notice. `height` is that of a picture. Kinds:
-    /// `shift` (one text line too low), `alpha` (one pixel in 100 half transparent), `one` (the least change: one
-    /// sample or item, a number by 2, or a stitch where a refusal is right), `more` (one sample or item in 8, or numbers 10 % too large), `rotate`
-    /// (every line one degree on).
-    pub fn damage(&mut self, kind: &str, height: usize) {
-        match self {
-            Self::Bytes(v) | Self::Rgba(v) => damage_samples(v, kind, height),
-            Self::Values(v) => damage_numbers(v, kind),
-            Self::Rows(v) => damage_rows(v, kind),
-            Self::Panorama { ours, .. } => ours.lower_half_down(LINES),
-            Self::Stitched(done) => *done = !*done,
-            Self::Floats(_) => panic!("no damage {kind} for floats"),
-        }
-    }
-}
-
-fn damage_samples(v: &mut [u8], kind: &str, height: usize) {
-    match kind {
-        "shift" => v.rotate_right(v.len() / height * (height / LINES)),
-        "alpha" => v.iter_mut().skip(3).step_by(400).for_each(|a| *a = 128),
-        "one" => v[0] ^= 1,
-        "more" => v.iter_mut().step_by(8).for_each(|b| *b ^= 1),
-        other => panic!("no damage {other} for samples"),
-    }
-}
-
-fn damage_numbers(v: &mut [f64], kind: &str) {
-    match kind {
-        "one" => v[0] += 2.0,
-        "more" => v.iter_mut().for_each(|x| *x *= 1.1),
-        other => panic!("no damage {other} for numbers"),
-    }
-}
-
-fn damage_rows(v: &mut [Vec<f64>], kind: &str) {
-    match kind {
-        "one" => v[0][0] += 1.0,
-        "more" => v.iter_mut().step_by(8).for_each(|r| r[0] += 0.25),
-        "rotate" => v.iter_mut().for_each(|r| r[1] += 1.0),
-        other => panic!("no damage {other} for rows"),
     }
 }
 

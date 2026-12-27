@@ -12,11 +12,14 @@ import cells
 import gate
 import report
 
-# The damage each rule must notice; `Data::damage` in `src/compare.rs` describes them.
+# The damage each rule must notice; `src/damage.rs` describes them. A panorama always meets a blank opponent, so that
+# no limit may depend on how good OpenCV is.
 DAMAGE = {rule.text: kinds for rule, kinds in [
-    (accuracy.EXACT, ["one"]), (accuracy.LEVELS, ["shift"]), (accuracy.WARP, ["shift", "alpha"]),
-    (accuracy.LINES, ["one", "rotate"]), (accuracy.SHARE, ["more"]), (accuracy.RELATIVE, ["more"]),
-    (accuracy.ONE, ["one"]), (accuracy.PLACED, ["shift"]), (accuracy.REFUSED, ["one"])]}
+    (accuracy.EXACT, ["one"]), (accuracy.LEVELS, ["shift", "row", "seam", "block"]),
+    (accuracy.WARP, ["shift", "alpha", "row", "seam", "block", "hole"]), (accuracy.LINES, ["one", "rotate"]),
+    (accuracy.SHARE, ["more"]), (accuracy.FOUND, ["more", "lost", "extra"]), (accuracy.RELATIVE, ["more"]),
+    (accuracy.ONE, ["one"]), (accuracy.PLACED, ["shift", "blank", "seam", "block", "taller"]),
+    (accuracy.REFUSED, ["one"])]}
 
 # (kernel, OpenCV's numbers, oxipix's numbers, whether they agree)
 NUMBERS = [

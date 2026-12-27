@@ -34,7 +34,8 @@ WARP = Rule("99.9 % of samples within 12 levels where both sides are equally opa
             {"inner": 12.0, "edge": 0.005}, "all pixels {p999:.0f}, left out {edge:.3%}")
 # A deskew reads the 100 strongest lines and no others.
 LINES = Rule("the 100 strongest lines are the same", {"top": 0.0}, "of all lines {off:.1%} differ")
-SHARE = Rule("at most 5 % of bits or found items differ", {"off": 0.05})
+SHARE = Rule("at most 5 % of the bits differ", {"off": 0.05})
+FOUND = Rule("at most 5 % of the things found differ", {"off": 0.05})
 RELATIVE = Rule("every number within 5 %; equal counts do not prove equal paths", {"rel": 0.05})
 ONE = Rule("at most 1 apart", {"max": 1.0})
 # Against the picture the frames were cut from, because neither side is the truth.
@@ -55,7 +56,8 @@ RULES = [
               "page_stitch_across", "page_stitch_frames"]),
     (WARP, ["page_skew", "page_undistort", "page_unwarp"]),
     (LINES, ["page_hough"]),
-    (SHARE, ["page_contours", "page_dhash"]),
+    (SHARE, ["page_dhash"]),
+    (FOUND, ["page_contours"]),
     (RELATIVE, ["page_vectorize"]),
     (ONE, ["page_otsu_vectorize", "page_overlap"]),
     (PLACED, ["page_panorama", "page_panorama_scene"]),

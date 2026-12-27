@@ -5,9 +5,9 @@ use image::RgbaImage;
 /// An RGBA picture.
 #[derive(Clone)]
 pub struct Canvas {
-    width: usize,
-    height: usize,
-    pixels: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
 }
 
 /// Farthest displacement that is looked for, in pixels.
@@ -44,10 +44,12 @@ impl Canvas {
         raw
     }
 
-    /// Moves the lower half down by a `lines`-th of the height.
-    pub fn lower_half_down(&mut self, lines: usize) {
-        let row = self.width * 4;
-        self.pixels[self.height / 2 * row..].rotate_right(self.height / lines * row);
+    /// A white picture of this size.
+    pub fn blank(&self) -> Self {
+        Self {
+            pixels: vec![255; self.pixels.len()],
+            ..*self
+        }
     }
 
     fn at(&self, x: isize, y: isize) -> Option<&[u8]> {

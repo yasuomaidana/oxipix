@@ -39,6 +39,16 @@ pub fn build(i: &Inputs, kernel: &str) -> Option<Op> {
     .find_map(|family| family(i, kernel))
 }
 
+/// The right output where it is known, else what the kernel returns: a check of the limits must not depend on how
+/// well two frames were stitched.
+pub fn perfect(i: &Inputs, kernel: &str) -> Option<Output> {
+    #[cfg(feature = "mosaic")]
+    if let Some(known) = mosaic::known(i, kernel) {
+        return Some(known);
+    }
+    build(i, kernel)?(true)
+}
+
 #[allow(dead_code)]
 fn op<T>(
     mut call: impl FnMut() -> T + Send + 'static,
