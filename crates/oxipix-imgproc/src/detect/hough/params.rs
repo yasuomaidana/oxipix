@@ -133,9 +133,14 @@ impl Grid {
     pub(super) fn line(&self, n: usize, at: usize, votes: u32) -> Line {
         Line {
             rho: (at as isize - self.origin() as isize) as f32 * self.rho,
-            theta: mul_add(n as f32, self.theta, self.min_theta),
+            theta: self.angle(n),
             votes,
         }
+    }
+
+    /// The `n`-th angle, as OpenCV reports it.
+    pub(super) fn angle(&self, n: usize) -> f32 {
+        mul_add(n as f32, self.theta, self.min_theta)
     }
 }
 
@@ -148,11 +153,8 @@ pub fn whole_angles() -> Vec<(f32, f32)> {
 /// `x * cos` as it enters the sum with `y * sin`: rounded to an `f32` only where the two are not fused.
 #[must_use]
 pub fn column_term(x: f32, cos: f32) -> f64 {
-    if FUSED {
-        f64::from(x) * f64::from(cos)
-    } else {
-        f64::from(x * cos)
-    }
+    let exact = f64::from(x) * f64::from(cos);
+    if FUSED { exact } else { f64::from(x * cos) }
 }
 
 /// Distances from `-sides` to `sides`, which may be more than any picture has memory for.

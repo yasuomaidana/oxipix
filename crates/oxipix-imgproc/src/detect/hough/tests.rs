@@ -1,7 +1,10 @@
 //! [`hough_lines_with`](super::hough_lines_with) against the plain transform, one pixel at a time: the same lines in the
 //! same order, on one band and on many.
 
-use super::{Line, LineError, LineParams, hough_lines, hough_lines_with};
+use super::{
+    Line, LineError, LineParams, column_term, hough_lines, hough_lines_with, hough_sharpness,
+    whole_angles,
+};
 use crate::detect::orb::math::mul_add;
 use crate::rows::with_min_elements;
 use image::{GrayImage, Luma};
@@ -156,6 +159,49 @@ fn parameters_out_of_range_are_refused(#[case] params: LineParams, #[case] want:
     let refused = hough_lines_with(&scattered(100, 50, 3), &params).unwrap_err();
     assert_eq!(refused, want);
     assert!(!refused.to_string().is_empty());
+}
+
+/// Against the votes of single angles, counted in `f64`.
+#[rstest]
+fn sharpness_sums_the_squared_votes_of_every_angle(#[values(0, 2)] threshold: u32) {
+    let edges = scattered(40, 30, 4);
+    let params = LineParams { threshold, ..WHOLE };
+    for split in [usize::MAX, 1] {
+        let sums = with_min_elements(split, || hough_sharpness(&edges, &params)).unwrap();
+        assert_eq!(sums.len(), 180);
+        for (n, &(theta, sum)) in sums.iter().enumerate().step_by(7) {
+            assert_eq!(theta, n as f32 * WHOLE.theta as f32);
+            let mut votes = [0u64; 200];
+            let (sin, cos) = (n as f64 * WHOLE.theta).sin_cos();
+            for (x, y, _) in edges.enumerate_pixels().filter(|(_, _, p)| p.0[0] != 0) {
+                let rho = f64::from(x) * cos + f64::from(y) * sin;
+                votes[(rho.round_ties_even() + 100.0) as usize] += 1;
+            }
+            let counted = votes.iter().filter(|v| **v > u64::from(threshold));
+            assert_eq!(sum, counted.map(|v| v * v).sum::<u64>(), "angle {n}");
+        }
+    }
+    let refused = LineParams { rho: 0.0, ..WHOLE };
+    assert_eq!(
+        hough_sharpness(&edges, &refused),
+        Err(LineError::InvalidRho)
+    );
+}
+
+/// What the device twin adds up, rounded once, is what the CPU rounds to a whole number.
+#[test]
+fn the_terms_for_the_device_add_up_to_the_distance() {
+    let angles = whole_angles();
+    assert_eq!(angles.len(), 180);
+    for (n, &(sin, cos)) in angles.iter().enumerate() {
+        for (x, y) in (0..1000u16)
+            .step_by(37)
+            .map(|x| (f32::from(x), f32::from(1003 - x)))
+        {
+            let sum = column_term(x, cos) + f64::from(y * sin);
+            assert_eq!(sum as f32, mul_add(x, cos, y * sin), "{n} degrees, {x} {y}");
+        }
+    }
 }
 
 /// Steps so long that every pixel votes for a distance next to 0, on pictures of every small shape.
