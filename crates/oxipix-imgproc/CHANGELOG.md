@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
+- `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
+  OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
 
 ### Performance
 
