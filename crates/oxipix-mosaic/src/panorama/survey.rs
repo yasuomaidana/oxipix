@@ -15,8 +15,8 @@ const DARK: f32 = 80.0;
 /// The same for the faintest print that counts: light grey on white, or black in a deep shadow. What JPEG or a phone
 /// makes of moderate noise stays below it.
 pub(super) const FAINT: f32 = 16.0;
-/// The pixels of print deviate together at least this many times as much as each on its own. Noise gets to 0.3, by
-/// chance and because a turned frame is read between its pixels.
+/// The pixels of print, as they were taken, deviate together at least this many times as much as each on its own. Noise
+/// gets to 0.3 by chance.
 const TOGETHER: f32 = 0.4;
 /// What each pixel has on its own from here on is no noise but texture, and counts like print: a standard deviation of
 /// 40 grey levels.
@@ -145,7 +145,9 @@ enum Finding {
 
 impl Comparison<'_> {
     /// Compares the square whose top left corner is `(left, top)`. Print is what neighbouring pixels have in common,
-    /// from `ink` on: that needs no measure of the noise, which may differ from place to place.
+    /// from `ink` on and more than in blank paper near by. Noise is each pixel's own, so it needs no measure and may
+    /// differ from place to place. But reducing or turning a frame spreads it, and sharp print gets as thin as a pixel:
+    /// the two are told apart in the pixels that were taken.
     fn judge(&self, left: usize, top: usize, ink: f32) -> Finding {
         let (side, noise) = (self.side, [self.earlier.noise, self.later.noise]);
         let own: Vec<u8> = self.window(left, top).flatten().copied().collect();
@@ -164,7 +166,8 @@ impl Comparison<'_> {
                     let (together, alone) = frame.deviation_as_taken(middle, side);
                     together >= TOGETHER * alone
                 };
-                let print = alone > TEXTURE || (together >= ink && shared());
+                let print = alone > TEXTURE
+                    || (together >= ink.max(frame.blotches.faintest_print(middle)) && shared());
                 print.then_some(together.max(alone))
             });
         let Some(print) = print.max_by(f32::total_cmp) else {
@@ -244,10 +247,12 @@ impl Comparison<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::blotches::Blotches;
     use super::super::features::Frame;
     use super::super::homography::IDENTITY;
     use super::*;
     use oxipix_core::testing::noise;
+    use oxipix_imgproc::blur::gaussian_blur;
     use oxipix_imgproc::pyramid::pyr_down;
     use rstest::rstest;
 
@@ -299,6 +304,7 @@ mod tests {
         };
         Frame {
             noise: noise_variance(&picture),
+            blotches: Blotches::new(&picture),
             picture,
             taken,
             shrink,
@@ -350,6 +356,56 @@ mod tests {
         assert!(survey(&take(false, [5, 6, 7, 8])).differ.is_empty());
         let word = survey(&take(true, [5, 6, 7, 8])).largest_difference();
         assert!(word > 5, "{word} squares");
+    }
+
+    /// Sharpened strokes of two pixels are one pixel wide in the halved frame, and there as thin as noise.
+    #[test]
+    fn small_sharp_print_counts_in_a_reduced_frame() {
+        let take = |word: bool| {
+            let grain = noise(600, 400, 9);
+            let photo = GrayImage::from_fn(600, 400, |x, y| {
+                let word = word && (200..260).contains(&x) && (200..220).contains(&y);
+                let level = match (word, x % 4) {
+                    (true, 0 | 1) => 90,
+                    (true, _) => 240,
+                    (false, _) => 200,
+                };
+                image::Luma([level + grain.get_pixel(x, y).0[0] / 32])
+            });
+            frame(photo, true)
+        };
+        let (blank, printed) = (take(false), take(true));
+        for (earlier, later) in [(&blank, &printed), (&printed, &blank)] {
+            let compared = Comparison::new(earlier, later, &IDENTITY).unwrap();
+            let word = compared.fine().survey(FAINT).largest_difference();
+            assert!(word > 5, "{word} squares");
+        }
+    }
+
+    /// Neighbours share the blotches that a phone makes of the noise of poor light.
+    #[test]
+    fn blotches_are_not_print() {
+        let [earlier, later] = [3, 4].map(|seed| {
+            let mut blotches = gaussian_blur(&noise(600, 400, seed), 1.5);
+            for p in blotches.pixels_mut() {
+                p.0[0] = (150.0 + 0.29 * f32::from(p.0[0])) as u8;
+            }
+            frame(blotches, false)
+        });
+        let compared = Comparison::new(&earlier, &later, &IDENTITY).unwrap();
+        let differs = compared.fine().survey(FAINT).largest_difference();
+        assert!(differs <= 3, "{differs} squares");
+    }
+
+    /// Reading a frame between its pixels makes neighbours share their noise.
+    #[test]
+    fn strong_noise_in_a_turned_frame_is_not_print() {
+        let [earlier, later] = [[1, 2, 3, 4], [5, 6, 7, 8]]
+            .map(|seeds| frame(paper(190, |_| 2.0, false, seeds), false));
+        let (sin, cos) = 0.1f64.sin_cos();
+        let turned = [cos, -sin, 60.0, sin, cos, 40.0, 0.0, 0.0, 1.0];
+        let compared = Comparison::new(&earlier, &later, &turned).unwrap();
+        assert!(compared.fine().survey(FAINT).differ.is_empty());
     }
 
     #[test]

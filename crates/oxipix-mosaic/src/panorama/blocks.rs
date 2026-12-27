@@ -157,7 +157,7 @@ pub(super) fn inside(p: (f64, f64), (w, h): (u32, u32), margin: f64) -> bool {
 }
 
 /// The rows of the square of `side` pixels whose top left corner is `(left, top)`.
-fn window(
+pub(super) fn window(
     picture: &GrayImage,
     side: usize,
     left: usize,
@@ -279,6 +279,7 @@ impl<'a> Comparison<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::blotches::Blotches;
     use super::super::homography::IDENTITY;
     use super::*;
 
@@ -312,6 +313,7 @@ mod tests {
             }),
             shrink: 1.0,
             noise: 0.0,
+            blotches: Blotches::new(&GrayImage::new(64, 64)),
             points: points.to_vec(),
             descriptors: Vec::new(),
         };
@@ -322,5 +324,29 @@ mod tests {
         };
         assert_eq!(compare(&square), (1, 1));
         assert_eq!(compare(&frame(false, &[])), (0, 1));
+    }
+
+    /// `shrink` pixels of the frame make one of the picture.
+    #[test]
+    fn a_square_is_read_as_it_was_taken_and_never_beyond_the_border() {
+        let frame = |shrink: f64| Frame {
+            // Stripes of one pixel deviate on their own, all others not at all.
+            taken: GrayImage::from_fn(100, 60, |x, _| {
+                image::Luma([if x < 50 { (x % 2) as u8 * 200 } else { 0 }])
+            }),
+            picture: GrayImage::new(50, 30),
+            shrink,
+            noise: 0.0,
+            blotches: Blotches::new(&GrayImage::new(50, 30)),
+            points: Vec::new(),
+            descriptors: Vec::new(),
+        };
+        let striped = |shrink, middle| frame(shrink).deviation_as_taken(middle, 16).1 > 1000.0;
+        assert!(striped(2.0, (8.0, 15.0)) && !striped(2.0, (42.0, 15.0)));
+        assert!(striped(1.0, (30.0, 30.0)) && !striped(1.0, (70.0, 30.0)));
+        assert!(striped(2.0, (-1e9, -40.0)) && !striped(2.0, (1e300, 1e300)));
+        assert!(striped(2.0, (8.0, 29.0)) && !striped(2.0, (49.0, 15.0)));
+        // More than the frame has.
+        assert!(striped(9.0, (0.0, 0.0)));
     }
 }

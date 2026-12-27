@@ -3,6 +3,7 @@
 //! every warped frame on one canvas.
 
 mod blocks;
+mod blotches;
 mod features;
 mod homography;
 mod register;

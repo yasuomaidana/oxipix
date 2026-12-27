@@ -1,5 +1,6 @@
 //! What a frame is recognised by: ORB keypoints of a reduced copy, spread over the whole frame.
 
+use super::blotches::Blotches;
 use super::homography::{Match, distance};
 use super::survey::noise_variance;
 use image::{GrayImage, RgbaImage};
@@ -38,6 +39,7 @@ pub(super) struct Frame {
     pub(super) shrink: f64,
     /// The variance of the noise of `picture`.
     pub(super) noise: f32,
+    pub(super) blotches: Blotches,
     pub(super) points: Vec<(f64, f64)>,
     pub(super) descriptors: Vec<Descriptor>,
 }
@@ -103,6 +105,7 @@ impl Frame {
                 .map(|k| (f64::from(k.x), f64::from(k.y)))
                 .collect(),
             noise: noise_variance(&picture),
+            blotches: Blotches::new(&picture),
             picture,
             taken,
             shrink,
@@ -152,4 +155,24 @@ pub(super) fn matches(earlier: &Frame, later: &Frame) -> Vec<Match> {
                 .then_some((*from, earlier.points[there]))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Else strokes thinner than the distance between the pixels read come and go.
+    #[test]
+    fn a_pattern_finer_than_the_reduced_pixels_becomes_an_even_grey() {
+        let fine = GrayImage::from_fn(2800, 2800, |x, y| image::Luma([(x + y) as u8 % 2 * 200]));
+        let (picture, shrink) = reduced(&fine);
+        assert!(shrink > 1.5 && shrink < 2.0, "{shrink}");
+        let inner = |x: &u32| (10..picture.width() - 10).contains(x);
+        let levels = picture
+            .enumerate_pixels()
+            .filter(|(x, y, _)| inner(x) && inner(y));
+        let levels: Vec<u8> = levels.map(|(_, _, p)| p.0[0]).collect();
+        let (least, most) = (levels.iter().min().unwrap(), levels.iter().max().unwrap());
+        assert!(most - least < 20, "{least} to {most}");
+    }
 }
