@@ -87,6 +87,24 @@ fn implausible_canvases_are_rejected() {
     assert!(blend(&[&a], &[[0.0; 9]], (4, 4)).is_err());
 }
 
+/// A frame without a white pixel.
+fn grey_frame(w: u32, h: u32) -> RgbaImage {
+    RgbaImage::from_fn(w, h, |x, y| {
+        let v = 20 + (scenes::hash(x, y) % 200) as u8;
+        Rgba([v, v, v, 255])
+    })
+}
+
+#[test]
+fn a_large_frame_keeps_its_outermost_pixels() {
+    let frame = grey_frame(2100, 2048);
+    let out = blend(&[&frame], &[IDENTITY], frame.dimensions()).unwrap();
+    assert!(
+        out == frame,
+        "the blended picture differs from its only frame"
+    );
+}
+
 /// The registration of `frames`, as `stitch_panorama` does it.
 fn maps(frames: &[RgbaImage]) -> Result<Vec<Mat3>, (usize, Refusal)> {
     register_all(&frames.iter().map(Frame::new).collect::<Vec<_>>())

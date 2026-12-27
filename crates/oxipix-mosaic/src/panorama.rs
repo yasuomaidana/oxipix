@@ -21,12 +21,13 @@ use register::{Refusal, register_all};
 /// Part of a pixel by which a frame may stand out of the canvas.
 const SLACK: f64 = 0.25;
 
-/// Weight of a frame pixel: 1 from `blend` pixels inside its edges, falling to nearly 0 at the edge.
+/// Weight of a frame pixel: 1 from `blend` pixels inside its edges, falling to nearly 0 at the edge. It is rounded
+/// up, so that no pixel of a large frame is left without weight.
 fn edge_weights(w: u32, h: u32) -> GrayImage {
     let blend = (w.min(h) / 8).max(1);
     GrayImage::from_fn(w, h, |x, y| {
         let edge = (x + 1).min(w - x).min(y + 1).min(h - y).min(blend);
-        Luma([(edge * 255 / blend) as u8])
+        Luma([(edge * 255).div_ceil(blend) as u8])
     })
 }
 
