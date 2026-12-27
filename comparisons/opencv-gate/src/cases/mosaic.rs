@@ -2,8 +2,12 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{img, op, picture, values};
+use super::{Output, img, op, picture, values};
+#[allow(unused_imports)]
+use crate::compare::Data;
 use crate::inputs::Inputs;
+#[allow(unused_imports)]
+use crate::placement::Canvas;
 #[allow(unused_imports)]
 use image::RgbaImage;
 
@@ -142,12 +146,24 @@ fn stitch(i: &Inputs, kernel: &str) -> Option<Op> {
         }
         "page_panorama" | "page_panorama_scene" => {
             let text = kernel == "page_panorama";
-            let (a, b, _) = halves(i, if text { "page_rgba" } else { "scene_rgba" }, 0);
+            let source = i.rgba(if text { "page_rgba" } else { "scene_rgba" });
+            let (part, step) = (i.h * 3 / 5, i.h * 2 / 5);
+            let whole = [0, 0, i.w, step + part];
+            let truth = Canvas::new(pair(source.clone(), whole, whole).0);
+            let (a, b) = pair(source, [0, 0, i.w, part], [0, step, i.w, part]);
             Some(op(
                 move || stitch_panorama(&[&a, &b]).expect("overlapping frames"),
-                |o| {
-                    let mean = picture(o).digest.2;
-                    values(&[f64::from(o.width()), f64::from(o.height()), mean])
+                move |o| Output {
+                    digest: values(&[
+                        f64::from(o.width()),
+                        f64::from(o.height()),
+                        picture(o).digest.2,
+                    ])
+                    .digest,
+                    data: Data::Panorama {
+                        ours: Canvas::new(o.clone()),
+                        truth: truth.clone(),
+                    },
                 },
             ))
         }

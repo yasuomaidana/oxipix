@@ -9,6 +9,8 @@ import re
 import sys
 from pathlib import Path
 
+import cells
+
 BAR = 1.05
 # Under the 1 MiB limit of a job summary.
 LIMIT = 900_000
@@ -45,13 +47,26 @@ def against_base(sides):
     return [h["ox_ms"] / b["ox_ms"] if h and b and "ox_ms" in h and "ox_ms" in b else None for h, b in zip(head, base)]
 
 
+def error(message):
+    """The text for a side without a result. Only an error of oxipix itself is a loss."""
+    if "unavailable" in message:
+        return "n/a"
+    return "OpenCV error" if message.startswith("OpenCV:") else "**error** ❗"
+
+
+def named(kernel):
+    return f"{kernel} ≈" if cells.is_nearest(kernel) else kernel
+
+
 def cell(sides):
-    """The text of one table cell, and whether it is above the bar twice, and whether it is a repeated slowdown."""
+    """The text of one table cell, and whether it is lost (above the bar twice, or oxipix returns an error), and
+    whether it is a repeated slowdown."""
     first, again = sides.get("head", [None, None])
     if first is None:
         return "", False, False
     if "error" in first:
-        return ("n/a" if "unavailable" in first["error"] else "error"), False, False
+        text = error(first["error"])
+        return text, "❗" in text, False
     above, slower = repeats(ratios([first, again])), repeats(against_base(sides))
     text = f"**{first['r']:.2f}** ❗" if above else f"{first['r']:.2f}"
     if again and again.get("r") is not None:
@@ -77,7 +92,7 @@ def table(found):
             slowed.add(row)
     head = "| kernel | size | mode | " + " | ".join(" ".join(c) for c in columns) + " |\n"
     head += "|---|---|---|" + "---:|" * len(columns) + "\n"
-    line = {row: "| " + " | ".join(row) + " | " + " | ".join(by.get(c, "") for c in columns) + " |\n"
+    line = {row: "| " + " | ".join((named(row[0]), *row[1:])) + " | " + " | ".join(by.get(c, "") for c in columns) + " |\n"
             for row, by in rows.items()}
     return head, line, marked | slowed, len(marked), len(slowed)
 
@@ -93,38 +108,44 @@ def missing(found):
 
 
 def accuracy(root):
-    """The output comparison of every platform as a table; empty without one."""
-    rows, platforms = {}, set()
+    """The output comparison of every platform and variant as a table; empty without one."""
+    rows, columns = {}, set()
     for job in sorted(root.glob("gate-*/accuracy.jsonl")):
         platform = re.sub(r"^gate-|-\d+$", "", job.parent.name)
-        platforms.add(platform)
         for x in map(json.loads, job.read_text().splitlines()):
-            rows.setdefault((x["kernel"], x["size"]), {})[platform] = x
+            column = f"{platform} {x['build'].split('-', 1)[1]}"
+            columns.add(column)
+            rows.setdefault((x["kernel"], x["size"]), {})[column] = x
     if not rows:
         return ""
-    columns = sorted(platforms)
-    text = ("\n## Output difference\n\nWhole outputs, without timing; **❗** over the limit.\n\n"
+    columns = sorted(columns)
+    lost = sum(any("❗" in difference(x) for x in by.values()) for by in rows.values())
+    text = ("\n## Output difference\n\nWhole outputs, without timing; **❗** over the limit or an error of oxipix; "
+            "≈ against the nearest pipeline of OpenCV calls, not the same function; in brackets, what the limit does "
+            f"not cover.\n\nRows with a miss: {lost} of {len(rows)}.\n\n"
             "| kernel | size | limit | " + " | ".join(columns) + " |\n|---|---|---|" + "---:|" * len(columns) + "\n")
     for (kernel, size), by in sorted(rows.items()):
-        rule = next((x["rule"] for x in by.values() if "rule" in x), "")
-        cells = " | ".join(difference(by[c]) if c in by else "" for c in columns)
-        text += f"| {kernel} | {size} | {rule} | {cells} |\n"
+        rule = next(iter(by.values()))["rule"]
+        found = " | ".join(difference(by[c]) if c in by else "" for c in columns)
+        text += f"| {named(kernel)} | {size} | {rule} | {found} |\n"
     return text
 
 
 def difference(x):
     if "value" not in x:
-        return "n/a" if "unavailable" in x.get("failed", "") else "**error** ❗"
-    return f"{x['value']:.3g}" if x["ok"] else f"**{x['value']:.3g}** ❗"
+        return error(x.get("failed") or x["error"])
+    text = f"{x['value']:.3g}" if x["ok"] else f"**{x['value']:.3g}** ❗"
+    return text + (f" ({x['note']})" if x["note"] else "")
 
 
 def render(found, env):
     head, line, flagged, above, slower = table(found)
     text = (f"## oxipix / OpenCV\n\n{environment(env)}\n"
-            f"Ratio of lower quartiles; `(x)` is the in-job re-run; **❗** above {BAR} in both runs; "
+            f"Ratio of lower quartiles; `(x)` is the in-job re-run; **❗** lost: above {BAR} in both runs, or oxipix "
+            "returns an error; ≈ against the nearest pipeline of OpenCV calls, not the same function; "
             f"`×y` is ref / merge base (🐢 above {BAR} in both runs); ≠ parity mismatch (different work); "
             "n/a the ref lacks the API.\n\n"
-            f"Rows with a cell above {BAR}: {above}. Rows with a repeated slowdown: {slower}.\n\n")
+            f"Rows with a lost cell: {above}. Rows with a repeated slowdown: {slower}.\n\n")
     body = "".join(line[row] for row in sorted(line))
     if len((text + body).encode()) > LIMIT:
         text += "The full table is too large for a summary: only flagged rows are shown (all rows: the artifacts).\n\n"

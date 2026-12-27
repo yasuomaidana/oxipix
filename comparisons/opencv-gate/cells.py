@@ -101,6 +101,27 @@ def modes_for(kernel, size):
     return modes
 
 
+# Cells whose OpenCV side is the nearest pipeline of several calls, not one function that does the same.
+NEAREST = ("page_unsharp", "page_overlap", "page_drift", "page_stitch_*", "page_panorama*", "page_dewarp",
+           "page_vectorize", "page_phash", "page_dhash")
+
+
+def is_nearest(kernel):
+    return any(fnmatchcase(kernel, p) for p in NEAREST)
+
+
+# How far the mean of the measured numbers of a kernel may be from OpenCV's. Whole pixels and grey levels that must
+# agree get 0.5; a panorama reports its width, height and mean. Any other kernel (`ssim`) gets 0.001.
+VALUES = {"page_drift": 0.5, "page_otsu_level": 0.5, "page_otsu_vectorize": 1.0, "page_overlap": 1.0,
+          "page_panorama": 1.0, "page_panorama_scene": 1.0}
+
+
+def value_tolerance(kernel, value):
+    if kernel == "page_vectorize":
+        return 0.05 * abs(value)
+    return VALUES.get(kernel, 1e-3)
+
+
 def opencv_mode(mode):
     """The OpenCV run an oxipix mode is compared with."""
     if mode == "one":

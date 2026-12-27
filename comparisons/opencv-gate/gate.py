@@ -28,11 +28,15 @@ def lower_quartile(v):
     return v[int((len(v) - 1) * 0.25 + 0.5)]
 
 
-def parity(a, b):
-    """Counts (h == 1) within 25 %, otherwise size equal and mean within 2 or 5 %."""
+def parity(kernel, a, b):
+    """Counts (h == 1) within 25 %, measured numbers (h == 0) within the tolerance of their kernel, pictures of one
+    size with the mean within 2 levels or 5 %."""
     if a["h"] == 1 and b["h"] == 1:
         return abs(a["w"] - b["w"]) <= 0.25 * max(a["w"], b["w"], 1)
-    tol = 1e-3 if a["w"] == 0 else max(2.0, 0.05 * abs(a["mean"]))
+    if a["h"] == 0:
+        tol = cells.value_tolerance(kernel, a["mean"])
+    else:
+        tol = max(2.0, 0.05 * abs(a["mean"]))
     return a["w"] == b["w"] and a["h"] == b["h"] and abs(a["mean"] - b["mean"]) <= tol
 
 
@@ -81,7 +85,7 @@ class Group:
         om = cells.opencv_mode(mode)
         a, b = lower_quartile(self.ox[key]), lower_quartile(self.ocv[om])
         return dict(base, ox_ms=a, ocv_ms=b, r=a / b if b else None, load_max=max(self.loads), rounds=rounds,
-                    parity=parity(self.digests[om], self.digests[key]))
+                    parity=parity(self.kernel, self.digests[om], self.digests[key]))
 
 
 def key_of(x):

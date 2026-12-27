@@ -102,6 +102,7 @@ fn rows<const N: usize>(found: impl Iterator<Item = [f64; N]>) -> Output {
 #[allow(dead_code)]
 fn values(v: &[f64]) -> Output {
     Output {
+        // A height of 0 marks measured numbers for `gate.py`.
         digest: (v.len() as f64, 0.0, v.iter().sum::<f64>() / v.len() as f64),
         data: Data::Values(v.to_vec()),
     }

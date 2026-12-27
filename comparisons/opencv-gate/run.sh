@@ -70,7 +70,12 @@ for side in $sides; do
   done
 done
 first=${variants%% *}
+heads=$(printf ",head-%s" $variants)
+heads=${heads#,}
 "bin/ox_head-$first" prep data assets $(python3 -B -c 'import cells; print(*cells.sizes())')
+
+# The limits must notice wrong outputs before their verdicts mean anything.
+python3 -B selfcheck.py --only "${KERNELS:-}" --build "head-$first" | tee results/selfcheck.txt
 
 # Waits up to 10 minutes for the machine to be idle, after the builds.
 for _ in $(seq 60); do
@@ -80,4 +85,4 @@ for _ in $(seq 60); do
 done
 echo "load before measuring: $load" | tee -a results/env.txt
 python3 -B gate.py --only "${KERNELS:-}" ${skip[@]+"${skip[@]}"} --builds "${builds#,}" --shard "$1" --out results
-python3 -B accuracy.py --only "${KERNELS:-}" --build "head-$first" --shard "$1" --out results
+python3 -B accuracy.py --only "${KERNELS:-}" --builds "$heads" --shard "$1" --out results
