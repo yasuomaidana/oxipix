@@ -90,8 +90,8 @@ fn propose(matches: &[Match], tolerance: f64) -> Option<Mat3> {
     best.1
 }
 
-/// Moves `map` to where the blocks look most alike, and surveys the result.
-fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<(Mat3, Survey)> {
+/// Moves `map` to where the blocks look most alike.
+fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<Mat3> {
     for reach in REACHES {
         let found = Comparison::new(earlier, later, &map)?.run(reach);
         if found.share() < HOPELESS {
@@ -99,8 +99,7 @@ fn refine(earlier: &Frame, later: &Frame, mut map: Mat3) -> Option<(Mat3, Survey
         }
         map = tighten(map, &found.alike, &[f64::MAX, 6.0, 3.0, 1.5], LEAST)?;
     }
-    let survey = Comparison::new(earlier, later, &map)?.fine().survey();
-    Some((map, survey))
+    Some(map)
 }
 
 /// Whether the frames agree under `map` in all of the shared part, and in enough of it.
@@ -125,7 +124,9 @@ fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, Survey)> {
         let proposal = propose(&open, loose)?;
         let refined = tighten(proposal, &open, &[loose, loose, loose / 2.0], LEAST)
             .and_then(|map| refine(earlier, later, map));
-        if let Some((map, survey)) = refined
+        if let Some(map) = refined
+            && let Some(compared) = Comparison::new(earlier, later, &map).map(Comparison::fine)
+            && let survey = compared.survey(compared.faintest())
             && proven(earlier, later, &map, &survey)
         {
             return Some((map, survey));
@@ -196,12 +197,14 @@ fn rivals(earlier: &Frame, later: &Frame, map: &Mat3) -> Vec<Vec<Match>> {
         .collect()
 }
 
-/// The part of the printed squares that look alike under the map that `pairs` suggest.
-fn rival_share(earlier: &Frame, later: &Frame, pairs: &[Match]) -> f64 {
+/// The part of the printed squares that look alike under the map that `pairs` suggest. Print has steps of `ink`.
+fn rival_share(earlier: &Frame, later: &Frame, pairs: &[Match], ink: f32) -> f64 {
     tighten(IDENTITY, pairs, &[f64::MAX, BIN, BIN / 2.0], LEAST)
         .and_then(|map| refine(earlier, later, map))
-        .filter(|(_, survey)| survey.alike.len() >= LEAST)
-        .map_or(0.0, |(_, survey)| survey.share())
+        .and_then(|map| Comparison::new(earlier, later, &map))
+        .map(|compared| compared.fine().survey(ink))
+        .filter(|survey| survey.alike.len() >= LEAST)
+        .map_or(0.0, |survey| survey.share())
 }
 
 /// The shift by whole pixels next to `map`, a map between frames at full size, when it fits the squares that look
@@ -236,9 +239,10 @@ fn rescale(map: &Mat3, earlier: f64, later: f64) -> Mat3 {
 /// The homography from the pixels of `later` to those of `earlier`.
 pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> {
     let (map, survey) = search(earlier, later).ok_or(Refusal::NoOverlap)?;
+    let ink = survey.telling();
     let rivalled = rivals(earlier, later, &map)
         .iter()
-        .any(|others| rival_share(earlier, later, others) >= RIVAL * survey.share());
+        .any(|others| rival_share(earlier, later, others, ink) >= RIVAL * survey.share());
     if rivalled {
         return Err(Refusal::Ambiguous);
     }

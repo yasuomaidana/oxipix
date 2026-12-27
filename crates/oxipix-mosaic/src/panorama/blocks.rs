@@ -241,6 +241,7 @@ impl<'a> Comparison<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::homography::IDENTITY;
+    use super::super::survey::Noise;
     use super::*;
 
     #[test]
@@ -271,7 +272,7 @@ mod tests {
                 image::Luma([if dark { 40 } else { 235 }])
             }),
             shrink: 1.0,
-            noise: 0.0,
+            noise: Noise::default(),
             points: points.to_vec(),
             descriptors: Vec::new(),
         };

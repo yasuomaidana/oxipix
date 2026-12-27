@@ -3,8 +3,12 @@
 use super::homography::{Mat3, apply, invert, multiply};
 use image::{Rgba, RgbaImage};
 
-/// Printed paper: whether the point `(x, y)`, in dots of the 5x7 type, is ink.
-pub(super) type Paper<'a> = &'a (dyn Fn(f64, f64) -> bool + Sync);
+/// Printed paper: the grey level at the point `(x, y)`, in dots of the 5x7 type.
+pub(super) type Paper<'a> = &'a (dyn Fn(f64, f64) -> f64 + Sync);
+
+/// Grey levels of dark print and of blank paper.
+pub(super) const DARK: f64 = 45.0;
+pub(super) const BLANK: f64 = 235.0;
 
 /// Dots from one character, and from one row, to the next.
 const CELL: (f64, f64) = (6.0, 11.0);
@@ -172,10 +176,8 @@ impl Shot {
                 let (u, v) = apply(&map, (f64::from(x) + dx, f64::from(y) + dy));
                 sum += if !(0.0..width).contains(&u) {
                     30.0
-                } else if paper(u, v) {
-                    45.0
                 } else {
-                    235.0
+                    paper(u, v)
                 };
             }
             // The bright corner moves from photo to photo.
@@ -243,10 +245,22 @@ pub(super) fn handheld(size: (u32, u32), count: u32, overlap: f64, tilt: f64) ->
 
 /// Photos of these rows.
 pub(super) fn photos(shots: &[Shot], rows: &[String]) -> Vec<RgbaImage> {
-    shots
-        .iter()
-        .map(|s| s.take(&|x, y| printed(rows, x, y), INVOICE_WIDTH))
-        .collect()
+    photos_in(shots, rows, &|_| DARK)
+}
+
+/// Photos of these rows, each printed in the grey level that `ink` gives for its number.
+pub(super) fn photos_in(
+    shots: &[Shot],
+    rows: &[String],
+    ink: &(dyn Fn(usize) -> f64 + Sync),
+) -> Vec<RgbaImage> {
+    let longest = rows.iter().map(String::len).max().unwrap_or(0);
+    let width = longest.max(COLUMNS) as f64 * CELL.0 + 2.0 * BORDER;
+    let paper = |x: f64, y: f64| match printed(rows, x, y) {
+        true => ink((y / CELL.1) as usize),
+        false => BLANK,
+    };
+    shots.iter().map(|s| s.take(&paper, width)).collect()
 }
 
 /// A page of 64 lines of 110 small characters whose paper darkens towards the lower right corner, with grain and a
@@ -361,6 +375,9 @@ pub(super) fn long_invoice(run: Run) -> Vec<RgbaImage> {
     photos(&shots, &rows)
 }
 
+/// Rows of a heading.
+const HEADING: usize = 8;
+
 /// Two pages that are alike in part.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Pages {
@@ -370,6 +387,8 @@ pub(super) enum Pages {
     Form { digits: usize },
     /// A form of which only the first rows are filled in, then a full one.
     FormHalfEmpty,
+    /// The same dark heading on two pages, and other rows below it in this grey level.
+    FaintBelowHeading { ink: f64 },
 }
 
 /// A photo of each of the two pages, 660x880 pixels each.
@@ -389,15 +408,25 @@ pub(super) fn two_pages(kind: Pages, reversed: bool) -> Vec<RgbaImage> {
             rows.iter().enumerate().map(row).collect()
         }),
         Pages::FormHalfEmpty => [rows[..8].to_vec(), rows],
+        Pages::FaintBelowHeading { .. } => {
+            [4, 5].map(|seed| [&rows[..HEADING], &invoice(80, seed)].concat())
+        }
+    };
+    let ink = |row: usize| match kind {
+        Pages::FaintBelowHeading { ink } if row >= HEADING => ink,
+        _ => DARK,
     };
     if reversed {
         pages.reverse();
     }
     let mut shots = handheld((660, 880), 2, 0.0, 4.0);
     shots[1].centre = shots[0].centre;
+    if matches!(kind, Pages::FaintBelowHeading { .. }) {
+        shots.iter_mut().for_each(|shot| shot.noise = 4);
+    }
     shots
         .chunks(1)
         .zip(&pages)
-        .flat_map(|(shot, page)| photos(shot, page))
+        .flat_map(|(shot, page)| photos_in(shot, page, &ink))
         .collect()
 }

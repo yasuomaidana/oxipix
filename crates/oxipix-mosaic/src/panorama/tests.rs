@@ -4,7 +4,9 @@ use homography::IDENTITY;
 use image::{Rgba, imageops::crop_imm};
 use oxipix_core::testing::noise;
 use rstest::rstest;
-use scenes::{Pages, Run, corner_error, handheld, invoice, long_invoice, photos, truth, two_pages};
+use scenes::{
+    Pages, Run, corner_error, handheld, invoice, long_invoice, photos, photos_in, truth, two_pages,
+};
 
 fn rgba(gray: &GrayImage) -> RgbaImage {
     RgbaImage::from_fn(gray.width(), gray.height(), |x, y| {
@@ -183,7 +185,7 @@ fn five_photos_show_every_row_of_the_invoice_once() {
         let at = (f64::from(x) + left as f64, f64::from(y) + top as f64);
         let (u, v) = apply(&to_paper, at);
         let ink = scenes::printed(&rows, u, v);
-        Rgba([if ink { 45 } else { 235 }; 4])
+        Rgba([if ink { scenes::DARK } else { scenes::BLANK } as u8; 4])
     });
     let (out, paper) = (Frame::new(&out), Frame::new(&paper));
     // Four small errors in a row put the last photo up to 8 pixels off.
@@ -218,6 +220,14 @@ fn handheld_photos_of_an_invoice_register(
     let shots = handheld((660, 880), count, overlap, tilt);
     let frames = photos(&shots, &invoice(200, 1));
     assert_registered(&frames, &truth(&shots), pixels);
+}
+
+/// Rows in light grey are print like any other.
+#[test]
+fn photos_of_faint_print_register() {
+    let shots = handheld((660, 880), 2, 0.3, 4.0);
+    let frames = photos_in(&shots, &invoice(200, 1), &|_| 160.0);
+    assert_registered(&frames, &truth(&shots), 2.0);
 }
 
 /// A wrong panorama is worse than none.
@@ -257,6 +267,8 @@ fn frames_without_one_clear_place_are_refused(
 #[case::rows_then_blank_reversed(two_pages(Pages::RowsThenBlank { rows: 5 }, true))]
 #[case::a_form_filled_in_twice(two_pages(Pages::Form { digits: 2 }, false))]
 #[case::half_empty_form(two_pages(Pages::FormHalfEmpty, false))]
+#[case::faint_rows_below_one_heading(two_pages(Pages::FaintBelowHeading { ink: 210.0 }, false))]
+#[case::fainter_rows_below_one_heading(two_pages(Pages::FaintBelowHeading { ink: 218.0 }, false))]
 fn frames_that_disagree_somewhere_are_refused(#[case] frames: Vec<RgbaImage>) {
     assert_eq!(maps(&frames).err(), Some((0, Refusal::NoOverlap)));
 }
@@ -277,7 +289,10 @@ fn extreme_perspective_is_refused(#[case] lean: f64, #[case] refusal: Option<(us
         noise: 6,
         seed: 1 + i,
     };
-    let blocks = |x: f64, y: f64| scenes::hash((x / 9.0) as u32, (y / 9.0) as u32) % 2 == 0;
+    let blocks = |x: f64, y: f64| match scenes::hash((x / 9.0) as u32, (y / 9.0) as u32) % 2 {
+        0 => scenes::DARK,
+        _ => scenes::BLANK,
+    };
     let frames = [0, 1].map(|i| shot(i).take(&blocks, 1e4));
     assert_eq!(maps(&frames).err(), refusal);
 }
