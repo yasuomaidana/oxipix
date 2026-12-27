@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `rows::for_each_shared_band`: about eight bands per thread with the calling thread taking part, for short kernels
   (OXI-177).
 - `rows::on_single_thread_pool`: whether the caller is on a rayon pool of one thread (OXI-188).
+- `rows::for_each_taken_band`: shared bands that a thread of the pool takes one at a time itself (OXI-188).
 
 ## [0.2.1] - 2026-12-15
 
