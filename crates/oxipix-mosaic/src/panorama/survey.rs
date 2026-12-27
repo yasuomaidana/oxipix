@@ -150,9 +150,12 @@ impl Comparison<'_> {
         let (side, noise) = (self.side, [self.earlier.noise, self.later.noise]);
         let own: Vec<u8> = self.window(left, top).flatten().copied().collect();
         let blocks = [Block::new(&own), self.seen_later(left, top)];
-        let taken = [&blocks[0], &self.taken_later(left, top)];
-        let print = blocks.iter().zip(taken).filter_map(|(b, taken)| {
-            let (together, alone) = (b.deviation(side).0, taken.deviation(side).1);
+        let print = blocks.iter().enumerate().filter_map(|(i, block)| {
+            let (together, mut alone) = block.deviation(side);
+            // The view of the later frame is smoothed by its turning. Blank squares need no second look.
+            if i == 1 && together >= ink {
+                alone = self.taken_later(left, top).deviation(side).1;
+            }
             let print = together >= ink.max(TOGETHER * alone) || alone > TEXTURE;
             print.then_some(together.max(alone))
         });

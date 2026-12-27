@@ -80,9 +80,11 @@ impl Block {
     pub(super) fn deviation(&self, side: usize) -> (f32, f32) {
         let (n, middle) = (self.values.len() as f32, (side - 1) as f32 / 2.0);
         let (mut across, mut down) = (0.0, 0.0);
-        for (i, v) in self.values.iter().enumerate() {
-            across += ((i % side) as f32 - middle) * v;
-            down += ((i / side) as f32 - middle) * v;
+        for (y, row) in self.values.chunks_exact(side).enumerate() {
+            down += (y as f32 - middle) * row.iter().sum::<f32>();
+            for (x, v) in row.iter().enumerate() {
+                across += (x as f32 - middle) * v;
+            }
         }
         let light = (across.powi(2) + down.powi(2)) * 12.0 / (n * (n - 1.0));
         // The mean squared step of neighbours is twice what they deviate on their own, here in two directions.
