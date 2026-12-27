@@ -59,9 +59,32 @@ const PARALLEL_MIN_ELEMENTS: usize = if cfg!(all(
 #[cfg(all(feature = "parallel", not(target_vendor = "apple")))]
 const STRIPES_FROM: usize = 1 << 18;
 
-/// The bands of the resize kernels. On Apple targets they are stripes of about 32 KB, at most 128: on the Apple pool,
-/// or else on the rayon pool, where every thread takes the next stripe that is left ([`OutBuf::claimed`]). Outside
-/// them a small picture gets one band per thread and a larger one eight.
+/// The most stripes a resize is cut in on Apple targets. A stripe is about 32 KB of output until the output passes
+/// 48 of them (1.5 MB) and then grows instead: a 4K picture halved to three channels, which is bound by the
+/// memory, took 2 to 5 % less time in 48 stripes than in 128 on a 3-processor runner, with either pool, and no
+/// larger output measured took more (24 stripes were level, 12 and 384 slower).
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+const MAX_STRIPES: usize = 48;
+
+/// Rows that make one row of the Apple pool, which cuts 32 KB stripes (128 at most) by itself: one, until that
+/// would be more than [`MAX_STRIPES`] stripes.
+#[cfg(all(feature = "parallel", feature = "apple-pool", target_vendor = "apple"))]
+fn grouped_rows(len: usize, row_len: usize) -> usize {
+    if row_len == 0 || (len >> 15) <= MAX_STRIPES {
+        return 1;
+    }
+    (len / row_len).div_ceil(MAX_STRIPES)
+}
+
+/// Gives a closure the signature of a band kernel (the compiler does not infer the lifetimes of one).
+#[cfg(all(feature = "parallel", feature = "apple-pool", target_vendor = "apple"))]
+fn band_kernel<G: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync>(kernel: G) -> G {
+    kernel
+}
+
+/// The bands of the resize kernels. On Apple targets they are stripes of about 32 KB, at most [`MAX_STRIPES`]: on
+/// the Apple pool, or else on the rayon pool, where every thread takes the next stripe that is left
+/// ([`OutBuf::claimed`]). Outside them a small picture gets one band per thread and a larger one eight.
 pub(crate) fn for_each_band<'a, F>(mut out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
@@ -69,11 +92,20 @@ where
     #[cfg(feature = "parallel")]
     if rayon::current_num_threads() > 1 {
         #[cfg(all(feature = "apple-pool", target_vendor = "apple"))]
-        return crate::bands::for_each_short_band(PARALLEL_MIN_ELEMENTS, out, row_len, work);
+        {
+            let group = grouped_rows(out.len(), row_len);
+            let grouped = band_kernel(|first, band| work(first * group, band));
+            return crate::bands::for_each_short_band(
+                PARALLEL_MIN_ELEMENTS,
+                out,
+                group * row_len,
+                grouped,
+            );
+        }
         #[cfg(not(all(feature = "apple-pool", target_vendor = "apple")))]
         {
             #[cfg(target_vendor = "apple")]
-            let bands = (out.len() >> 15).clamp(1, 128);
+            let bands = (out.len() >> 15).clamp(1, MAX_STRIPES);
             #[cfg(target_vendor = "apple")]
             if row_len > 0 && out.len() >= PARALLEL_MIN_ELEMENTS {
                 let rows = (out.len() / row_len).div_ceil(bands);

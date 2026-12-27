@@ -232,3 +232,30 @@ fn resize_agrees_on_many_shapes() {
         }
     }
 }
+
+/// Outputs past the 48 stripes of 32 KB, whose stripes are several rows (the last one fewer): equal to the
+/// sequential path byte for byte, for an enlargement and a shrink in every mode.
+#[test]
+fn resize_agrees_past_the_stripe_cap() {
+    use image::{GrayImage, RgbaImage};
+    let grey = GrayImage::from_raw(811, 409, noise(811, 409, 23).into_raw()).unwrap();
+    let rgba = RgbaImage::from_fn(1402, 1202, |x, y| {
+        let v = (x * 7 + y * 13) as u8;
+        image::Rgba([v, v.wrapping_mul(5), 255 - v, v ^ 0x5a])
+    });
+    for compat in [
+        ResizeCompat::KleidiCv,
+        ResizeCompat::Portable,
+        ResizeCompat::Exact,
+    ] {
+        let run = |min| {
+            with_min_elements(min, || {
+                (
+                    resized(&grey, 1622, 1023, compat).into_raw(),
+                    resized(&rgba, 701, 601, compat).into_raw(),
+                )
+            })
+        };
+        assert_eq!(run(usize::MAX), run(0), "{compat:?}");
+    }
+}

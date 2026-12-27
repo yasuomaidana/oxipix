@@ -32,8 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   are kept; the halving by two works on a whole band; the work runs in 32 KB stripes that the calling thread helps
   with; a grey picture shrunk by two loads even and odd bytes with one de-interleaving load. With `parallel` and
   without `apple-pool` on Apple targets, every thread of the rayon pool takes the next stripe that is left (a counter,
-  no parallel iterator), and the threads keep looking for work for 300 µs after a resize. Off Apple, the halving on
-  AArch64 asks for its source rows 1 KB ahead. Every output byte is unchanged (OXI-187).
+  no parallel iterator), and the threads keep looking for work for 300 µs after a resize. On Apple targets an output
+  past 1.5 MB is cut in 48 stripes, not 128. Off Apple, the halving on AArch64 asks for its source rows 1 KB ahead.
+  Every output byte is unchanged (OXI-187).
 - `equalize::equalize_hist` is faster: the lookup of every pixel uses NEON `tbl` on AArch64, and with `parallel` the
   histogram and the lookup run on row bands from a quarter of a megapixel. Every output byte is unchanged (OXI-180).
 - `threshold::histogram`, `threshold::otsu_level` and `equalize::equalize_hist` are faster (up to 30 % on photos with
