@@ -31,6 +31,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
+  pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,

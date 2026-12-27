@@ -3,16 +3,23 @@
 //! The picture is cut into a grid of tiles (padded by reflection when its size is not a multiple of the grid).
 //! Each tile gets a 256-entry look-up table from its clipped histogram, built from four interleaved counters so
 //! the counting loop has no dependency chain. Every output pixel is then the bilinear blend of the four tables
-//! of the tile centres around it; the column and row weights are computed once, so the pixel loop is four table
-//! reads and a few multiplies and never allocates. Tables are built per tile row and pixels are blended per
-//! output row on the rayon pool when the `parallel` feature is on and the picture is large enough.
+//! of the tile centres around it. The four tables a pixel can need are interleaved, so a pixel is one 32-bit read,
+//! and the pixels go in blocks whose arithmetic the compiler turns into vector code. Tables are built per tile
+//! row and pixels are blended per output row on the rayon pool, in bands the calling thread takes part in, when
+//! the `parallel` feature is on and the picture is large enough.
 
-use crate::rows::{PARALLEL_MIN_ELEMENTS, for_each_band, for_each_band_with};
+use crate::rows::for_each_shared_band;
 use image::GrayImage;
 use std::borrow::Cow;
 
 /// Grey levels.
 const BINS: usize = 256;
+
+/// Pixels of a picture from which the rows of tiles, and of pixels, are shared between threads: 256x256.
+const THREADS_FROM: usize = 1 << 16;
+
+/// Pixels blended together.
+const BLOCK: usize = 16;
 
 /// Index `i` of a row of `n` pixels mirrored back into the row (`BORDER_REFLECT_101`); `i < 2 n - 1`.
 fn reflect(i: usize, n: usize) -> usize {
@@ -74,50 +81,146 @@ fn clip_histogram(hist: &mut [u32; BINS], limit: u32) {
     }
 }
 
-/// One table per tile, row-major, `BINS` bytes each.
-fn tile_tables(data: &[u8], pw: usize, (tx, ty): (usize, usize), clip_limit: f32) -> Vec<u8> {
-    let (tw, th) = (pw / tx, data.len() / pw / ty);
-    let area = (tw * th) as f32;
-    let limit = (clip_limit > 0.0).then(|| ((clip_limit * area / BINS as f32) as u32).max(1));
-    let scale = (BINS - 1) as f32 / area;
-    let mut tables = vec![0u8; tx * ty * BINS];
-    let min = if data.len() >= PARALLEL_MIN_ELEMENTS {
-        0
-    } else {
-        usize::MAX
-    };
-    for_each_band_with(min, &mut tables, tx * BINS, |first, band| {
-        for (k, row) in band.chunks_exact_mut(tx * BINS).enumerate() {
-            for (col, table) in row.as_chunks_mut::<BINS>().0.iter_mut().enumerate() {
-                let mut hist = tile_histogram(data, pw, (col * tw, (first + k) * th), (tw, th));
-                if let Some(limit) = limit {
-                    clip_histogram(&mut hist, limit);
-                }
-                let mut sum = 0u32;
-                for (slot, count) in table.iter_mut().zip(hist) {
-                    sum += count;
-                    *slot = (sum as f32 * scale + 0.5) as u8;
-                }
-            }
-        }
-    });
-    tables
+/// How the picture is cut: tiles as `(columns, rows)`, their size, and the clip limit in pixels.
+#[derive(Clone, Copy)]
+struct Grid {
+    tiles: (usize, usize),
+    size: (usize, usize),
+    limit: Option<u32>,
 }
 
-/// For every position along an axis of `n` pixels cut into `tiles` tiles of `size`: the byte offsets of the two
-/// nearest tile tables (`stride` bytes per tile) and the weight of the second.
-fn blend_axis(n: usize, (tiles, size): (usize, usize), stride: usize) -> Vec<(usize, usize, f32)> {
-    (0..n)
-        .map(|i| {
-            let at = i as f32 / size as f32 - 0.5;
-            let first = at.floor();
-            let (a, b) = (
-                first.max(0.0) as usize,
-                ((first + 1.0) as usize).min(tiles - 1),
-            );
-            (a * stride, b * stride, at - first)
+impl Grid {
+    fn new((pw, ph): (usize, usize), (tx, ty): (usize, usize), clip_limit: f32) -> Self {
+        let size = (pw / tx, ph / ty);
+        let area = (size.0 * size.1) as f32;
+        let limit = (clip_limit > 0.0).then(|| ((clip_limit * area / BINS as f32) as u32).max(1));
+        Self {
+            tiles: (tx, ty),
+            size,
+            limit,
+        }
+    }
+
+    /// The look-up table of the tile whose top-left pixel is `origin` in the padded `data`.
+    fn table(&self, data: &[u8], origin: (usize, usize)) -> [u8; BINS] {
+        let mut hist = tile_histogram(data, self.tiles.0 * self.size.0, origin, self.size);
+        if let Some(limit) = self.limit {
+            clip_histogram(&mut hist, limit);
+        }
+        let scale = (BINS - 1) as f32 / (self.size.0 * self.size.1) as f32;
+        let mut sum = 0u32;
+        hist.map(|count| {
+            sum += count;
+            (sum as f32 * scale + 0.5) as u8
         })
-        .collect()
+    }
+
+    /// One table per tile, row-major.
+    fn tables(&self, data: &[u8]) -> Vec<[u8; BINS]> {
+        let (tx, ty) = self.tiles;
+        let mut tables = vec![[0u8; BINS]; tx * ty];
+        let min = if data.len() >= THREADS_FROM {
+            0
+        } else {
+            usize::MAX
+        };
+        for_each_shared_band(min, &mut tables, tx, |first, band| {
+            for (k, row) in band.chunks_exact_mut(tx).enumerate() {
+                for (col, table) in row.iter_mut().enumerate() {
+                    *table = self.table(data, (col * self.size.0, (first + k) * self.size.1));
+                }
+            }
+        });
+        tables
+    }
+
+    /// Entries of one row of [`Grid::quads`]: one table per pair of neighbouring columns.
+    fn stride(&self) -> usize {
+        (self.tiles.0 + 1) * BINS
+    }
+
+    /// For `r` in `0..=rows` and `c` in `0..=columns`, the tables of the tile rows `r - 1` and `r` and columns
+    /// `c - 1` and `c` (all clamped to the grid) interleaved: at `r * stride + c * BINS + level`, the bytes
+    /// are, from the lowest, above left, above right, below left and below right.
+    fn quads(&self, tables: &[[u8; BINS]]) -> Vec<u32> {
+        let (tx, ty) = self.tiles;
+        let mut quads = vec![0u32; (ty + 1) * self.stride()];
+        for_each_shared_band(THREADS_FROM, &mut quads, self.stride(), |first, band| {
+            for (k, row) in band.chunks_exact_mut(self.stride()).enumerate() {
+                let r = first + k;
+                let (above, below) = (r.saturating_sub(1) * tx, r.min(ty - 1) * tx);
+                for (c, quad) in row.as_chunks_mut::<BINS>().0.iter_mut().enumerate() {
+                    let (left, right) = (c.saturating_sub(1), c.min(tx - 1));
+                    let (a, b) = (&tables[above + left], &tables[above + right]);
+                    let (d, e) = (&tables[below + left], &tables[below + right]);
+                    for (level, slot) in quad.iter_mut().enumerate() {
+                        *slot = u32::from_le_bytes([a[level], b[level], d[level], e[level]]);
+                    }
+                }
+            }
+        });
+        quads
+    }
+}
+
+/// For every position along an axis of `n` pixels cut into tiles of `size`: the number of tile centres at or
+/// before it, and the weight of the next centre.
+fn blend_axis(n: usize, size: usize) -> impl Iterator<Item = (usize, f32)> {
+    (0..n).map(move |i| {
+        let at = i as f32 / size as f32 - 0.5;
+        let first = at.floor();
+        ((first + 1.0) as usize, at - first)
+    })
+}
+
+/// Per column: where its table of quads starts in a row of them, and the weights of the left and right tables.
+struct Columns {
+    start: Vec<usize>,
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+/// The blend of `N` pixels: each `quad` is weighted across by `left` and `right`, then down by `wy`.
+#[inline]
+fn blend<const N: usize>(quads: &[u32; N], left: &[f32; N], right: &[f32; N], wy: f32) -> [u8; N] {
+    let up = 1.0 - wy;
+    let mut mixed = [0f32; N];
+    for (i, out) in mixed.iter_mut().enumerate() {
+        let level = |byte: u32| ((quads[i] >> (8 * byte)) & 255) as f32;
+        let above = level(0) * left[i] + level(1) * right[i];
+        let below = level(2) * left[i] + level(3) * right[i];
+        *out = above * up + below * wy + 0.5;
+    }
+    mixed.map(|v| v as u8)
+}
+
+impl Columns {
+    fn new(w: usize, tile: usize) -> Self {
+        let (start, right): (Vec<_>, Vec<_>) =
+            blend_axis(w, tile).map(|(c, t)| (c * BINS, t)).unzip();
+        let left = right.iter().map(|t| 1.0 - t).collect();
+        Self { start, left, right }
+    }
+
+    /// Blends one row of `source` levels into `out`; `quads` is the row of tables between the two nearest rows
+    /// of tiles and `wy` the weight of the lower one.
+    fn blend_row(&self, out: &mut [u8], source: &[u8], quads: &[u32], wy: f32) {
+        let (blocks, rest) = out.as_chunks_mut::<BLOCK>();
+        let (levels, last) = source.as_chunks::<BLOCK>();
+        let (start, start_rest) = self.start.as_chunks::<BLOCK>();
+        let (left, left_rest) = self.left.as_chunks::<BLOCK>();
+        let (right, right_rest) = self.right.as_chunks::<BLOCK>();
+        let columns = start.iter().zip(left).zip(right);
+        for ((block, levels), ((start, left), right)) in blocks.iter_mut().zip(levels).zip(columns)
+        {
+            let read = std::array::from_fn(|i| quads[start[i] + usize::from(levels[i])]);
+            *block = blend::<BLOCK>(&read, left, right, wy);
+        }
+        let columns = start_rest.iter().zip(left_rest).zip(right_rest);
+        for ((slot, &v), ((&start, &left), &right)) in rest.iter_mut().zip(last).zip(columns) {
+            *slot = blend(&[quads[start + usize::from(v)]], &[left], &[right], wy)[0];
+        }
+    }
 }
 
 /// Contrast limited adaptive histogram equalisation of a grey picture, like OpenCV's `CLAHE`.
@@ -147,21 +250,17 @@ pub fn clahe(image: &GrayImage, clip_limit: f32, tiles: (u32, u32)) -> GrayImage
     let tx = (tiles.0 as usize).clamp(1, w);
     let ty = (tiles.1 as usize).clamp(1, h);
     let (pw, ph) = (w.div_ceil(tx) * tx, h.div_ceil(ty) * ty);
-    let data = padded(image, (pw, ph));
-    let tables = tile_tables(&data, pw, (tx, ty), clip_limit);
-    let columns = blend_axis(w, (tx, pw / tx), BINS);
-    let rows = blend_axis(h, (ty, ph / ty), tx * BINS);
+    let grid = Grid::new((pw, ph), (tx, ty), clip_limit);
+    let tables = grid.tables(&padded(image, (pw, ph)));
+    let quads = grid.quads(&tables);
+    let columns = Columns::new(w, grid.size.0);
+    let rows: Vec<_> = blend_axis(h, grid.size.1).collect();
     let mut out = vec![0u8; w * h];
-    for_each_band(&mut out, w, |first, band| {
+    for_each_shared_band(THREADS_FROM, &mut out, w, |first, band| {
         for (k, row) in band.chunks_exact_mut(w).enumerate() {
-            let (top, bottom, wy) = rows[first + k];
-            let (top, bottom) = (&tables[top..][..tx * BINS], &tables[bottom..][..tx * BINS]);
-            let source = &image.as_raw()[(first + k) * w..][..w];
-            for ((pixel, level), &(a, b, wx)) in row.iter_mut().zip(source).zip(&columns) {
-                let v = usize::from(*level);
-                let blend = |t: &[u8]| f32::from(t[a + v]) * (1.0 - wx) + f32::from(t[b + v]) * wx;
-                *pixel = (blend(top) * (1.0 - wy) + blend(bottom) * wy + 0.5) as u8;
-            }
+            let (c, wy) = rows[first + k];
+            let tables = &quads[c * grid.stride()..][..grid.stride()];
+            columns.blend_row(row, &image.as_raw()[(first + k) * w..][..w], tables, wy);
         }
     });
     GrayImage::from_raw(image.width(), image.height(), out).expect("one byte per pixel")
@@ -315,8 +414,56 @@ mod tests {
         let sequential = clahe(&image, 3.0, (6, 5));
         let forced = with_min_elements(1, || clahe(&image, 3.0, (6, 5)));
         assert_eq!(sequential, forced);
-        let data = padded(&image, (132, 90));
-        let big = tile_tables(&data, 132, (6, 5), 3.0);
-        assert_eq!(big.len(), 6 * 5 * BINS);
+        let grid = Grid::new((132, 90), (6, 5), 3.0);
+        let quads = grid.quads(&grid.tables(&padded(&image, (132, 90))));
+        assert_eq!(quads.len(), 6 * 7 * BINS);
+    }
+
+    /// The single-precision blend of the four tables, one pixel at a time: the bytes `clahe` has always
+    /// produced, which any faster loop has to reproduce exactly.
+    fn pixelwise(image: &GrayImage, clip: f32, (tx, ty): (usize, usize)) -> GrayImage {
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let size = (w.div_ceil(tx), h.div_ceil(ty));
+        let padded = padded(image, (size.0 * tx, size.1 * ty));
+        let grid = Grid::new((size.0 * tx, size.1 * ty), (tx, ty), clip);
+        let tables: Vec<_> = (0..tx * ty)
+            .map(|i| grid.table(&padded, (i % tx * size.0, i / tx * size.1)))
+            .collect();
+        let at = |p: u32, size: usize, n: usize| {
+            let c = p as f32 / size as f32 - 0.5;
+            let lo = c.floor();
+            let hi = ((lo + 1.0) as usize).min(n - 1);
+            (lo.max(0.0) as usize, hi, c - lo)
+        };
+        GrayImage::from_fn(w as u32, h as u32, |x, y| {
+            let (x0, x1, fx) = at(x, size.0, tx);
+            let (y0, y1, fy) = at(y, size.1, ty);
+            let v = usize::from(image.get_pixel(x, y).0[0]);
+            let row = |j: usize| {
+                let left = f32::from(tables[j * tx + x0][v]) * (1.0 - fx);
+                left + f32::from(tables[j * tx + x1][v]) * fx
+            };
+            Luma([(row(y0) * (1.0 - fy) + row(y1) * fy + 0.5) as u8])
+        })
+    }
+
+    #[rstest]
+    #[case::benchmark_small((451, 300), 2.0, (8, 8))]
+    #[case::narrower_than_a_block((15, 40), 2.0, (3, 3))]
+    #[case::one_block((16, 16), 4.0, (8, 8))]
+    #[case::a_block_and_a_tail((17, 33), 0.0, (4, 2))]
+    #[case::more_tiles_than_block_pixels((97, 61), 3.0, (40, 30))]
+    #[case::one_tile((64, 48), 2.0, (1, 1))]
+    #[case::above_the_thread_threshold((301, 257), 2.0, (8, 8))]
+    fn the_bytes_equal_the_pixelwise_blend(
+        #[case] (w, h): (u32, u32),
+        #[case] clip: f32,
+        #[case] (tx, ty): (u32, u32),
+    ) {
+        let image = noise(w, h, 11);
+        let want = pixelwise(&image, clip, (tx as usize, ty as usize));
+        assert_eq!(clahe(&image, clip, (tx, ty)), want);
+        let forced = with_min_elements(1, || clahe(&image, clip, (tx, ty)));
+        assert_eq!(forced, want);
     }
 }
