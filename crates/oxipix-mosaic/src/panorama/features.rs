@@ -4,14 +4,19 @@ use super::homography::{Match, distance};
 use super::survey::noise_variance;
 use image::{GrayImage, RgbaImage};
 use oxipix_core::luma::rgba_to_luma_vec;
+use oxipix_imgproc::blur::gaussian_blur;
 use oxipix_imgproc::features::{Descriptor, MARGIN, hamming};
 use oxipix_imgproc::orb::{KeyPoint, OrbParams, orb_compute, orb_detect};
 use oxipix_imgproc::pyramid::pyr_down;
+use oxipix_imgproc::warp::warp_perspective;
 use std::collections::BTreeMap;
 
-/// A frame is halved as long as this many pixels are left. At full resolution the patch of a corner holds a single
-/// letter, and the page is full of the same letters. With fewer pixels a changed amount is not seen any more.
-const DETAIL: u32 = 1600 * 1200;
+/// Pixels up to which a frame is compared as it is. At full resolution the patch of a corner holds a single letter, and
+/// the page is full of the same letters.
+const LARGE: u32 = 3200 * 2400;
+/// Pixels that a larger frame keeps at least. With fewer a changed amount is not seen any more, and with more the noise
+/// is not averaged away.
+const DETAIL: u32 = 2000 * 1500;
 /// Each level of the pyramid is divided into this many cells across and down ...
 const CELLS: f32 = 8.0;
 /// ... and gives this many corners per cell, so that a badly lit part of the frame has as many as a bright one.
@@ -35,6 +40,27 @@ pub(super) struct Frame {
     pub(super) descriptors: Vec<Descriptor>,
 }
 
+/// `picture` with `DETAIL` pixels or more, but not many more, and how many of its pixels make one of those.
+fn reduced(mut picture: GrayImage) -> (GrayImage, f64) {
+    let pixels = |p: &GrayImage| p.width() * p.height();
+    let mut shrink = 1.0;
+    while pixels(&picture) / 4 >= DETAIL {
+        picture = pyr_down(&picture);
+        shrink *= 2.0;
+    }
+    if pixels(&picture) < LARGE {
+        return (picture, shrink);
+    }
+    // Halving once more would leave too little. Smoothed first, or thin strokes would be lost between the pixels read.
+    let rest = (f64::from(pixels(&picture)) / f64::from(DETAIL)).sqrt();
+    let smooth = gaussian_blur(&picture, 0.5 * (rest * rest - 1.0).sqrt() as f32);
+    let side = |v: u32| (f64::from(v) / rest) as u32;
+    let size = (side(smooth.width()), side(smooth.height()));
+    let r = rest as f32;
+    let map = [r, 0.0, 0.0, 0.0, r, 0.0, 0.0, 0.0, 1.0];
+    (warp_perspective(&smooth, &map, size), shrink * rest)
+}
+
 /// The strongest corners of every cell of every pyramid level.
 fn spread(found: Vec<KeyPoint>, (w, h): (u32, u32)) -> Vec<KeyPoint> {
     let cell = |at: f32, side: u32| (at * CELLS / side as f32) as u32;
@@ -56,13 +82,9 @@ fn spread(found: Vec<KeyPoint>, (w, h): (u32, u32)) -> Vec<KeyPoint> {
 impl Frame {
     pub(super) fn new(frame: &RgbaImage) -> Self {
         let (w, h) = frame.dimensions();
-        let mut picture =
+        let picture =
             GrayImage::from_raw(w, h, rgba_to_luma_vec(frame)).expect("one luma value per pixel");
-        let mut shrink = 1.0;
-        while picture.width() * picture.height() / 4 >= DETAIL {
-            picture = pyr_down(&picture);
-            shrink *= 2.0;
-        }
+        let (picture, shrink) = reduced(picture);
         let params = OrbParams {
             // Every corner: `spread` chooses.
             n_features: 1 << 20,

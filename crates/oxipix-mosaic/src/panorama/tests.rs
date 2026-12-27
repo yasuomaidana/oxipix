@@ -246,19 +246,23 @@ fn photos_that_are_overexposed_in_part_register() {
     assert_registered(&frames, &truth(&shots), 2.0);
 }
 
-/// Every usual size of photo is compared with at least the detail of one of 1200x1600 pixels.
+/// Every usual size of photo is compared at three megapixels or more, or as it is when it has less.
 #[rstest]
 #[case::two_megapixels((1200, 1600), 1.0)]
 #[case::three((1500, 2000), 1.0)]
 #[case::five((1944, 2592), 1.0)]
-#[case::eight((3264, 2448), 2.0)]
-#[case::twelve((3024, 4032), 2.0)]
+#[case::eight((3264, 2448), 1.632)]
+#[case::nine((2268, 4032), 1.746)]
+#[case::twelve((3000, 4000), 2.0)]
 #[case::thirteen((4160, 3120), 2.0)]
 #[case::sixteen((3472, 4624), 2.0)]
 #[case::twenty_four((4284, 5712), 2.0)]
 #[case::forty_eight((6048, 8064), 4.0)]
 fn frames_keep_enough_detail(#[case] (w, h): (u32, u32), #[case] shrink: f64) {
-    assert_eq!(Frame::new(&RgbaImage::new(w, h)).shrink, shrink);
+    let frame = Frame::new(&RgbaImage::new(w, h));
+    assert!((frame.shrink - shrink).abs() < 0.001, "{}", frame.shrink);
+    let pixels = frame.picture.width() * frame.picture.height();
+    assert!(pixels > 2_990_000 || pixels == w * h, "{pixels}");
 }
 
 /// A wrong panorama is worse than none.
