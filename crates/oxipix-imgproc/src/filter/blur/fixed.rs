@@ -76,6 +76,58 @@ fn windowed<const N: usize, F: Fn(&[u8], &mut [u8]) + Sync>(
     })
 }
 
+/// [`blur`] of a picture that is not empty into `out`, which has the length of its bytes. `false`, with `out` as
+/// it was, when the window is not one of 3, 5, 7 or 9 taps.
+pub(super) fn blur_into<P>(image: &ImageBuffer<P, Vec<u8>>, weights: &[u16], out: &mut [u8]) -> bool
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let kernel = match weights.len() {
+        3 => windowed_into::<3>,
+        5 => windowed_into::<5>,
+        7 => windowed_into::<7>,
+        9 => windowed_into::<9>,
+        _ => return false,
+    };
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let row_len = image.width() as usize * channels;
+    kernel(
+        &image.as_raw()[..out.len()],
+        (row_len, channels),
+        weights,
+        out,
+    );
+    true
+}
+
+/// `raw` filtered with a window of `N` taps into the bytes of an existing picture. The bands are those of a new
+/// picture: each is cleared by the thread that takes it and then filtered, so every byte of `out` is written.
+fn windowed_into<const N: usize>(
+    raw: &[u8],
+    (row_len, channels): (usize, usize),
+    weights: &[u16],
+    out: &mut [u8],
+) {
+    let nothing = |_: &[u8], _: &mut [u8]| {};
+    let window = Window::<N, _> {
+        raw,
+        row_len,
+        channels,
+        weights: std::array::from_fn(|t| weights[t]),
+        finish: &nothing,
+    };
+    let (ptr, len) = (out.as_mut_ptr(), out.len());
+    // SAFETY: `out` is borrowed mutably for the whole call, so its `len` bytes are writable and nothing else
+    // refers to them.
+    let bytes = unsafe { OutBuf::from_raw_parts_mut(ptr, len) };
+    let _ = fill_bands(
+        Threads::Shared,
+        bytes,
+        row_len * BAND_ROWS,
+        &|unit, band| window.fill(unit, band),
+    );
+}
+
 /// Calls `work(k, band)` on bands of `out` that start at `k * unit`.
 fn fill_bands<'a>(
     threads: Threads,
