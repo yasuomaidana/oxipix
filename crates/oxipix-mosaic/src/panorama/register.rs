@@ -7,7 +7,7 @@
 use super::blocks::Comparison;
 use super::features::{Frame, matches};
 use super::homography::{
-    IDENTITY, Mat3, Match, apply, distance, inliers, multiply, similarity, tighten,
+    IDENTITY, Mat3, Match, apply, corners, distance, inliers, multiply, similarity, tighten,
 };
 use super::survey::Survey;
 use oxipix_imgproc::features::hamming;
@@ -34,6 +34,8 @@ const BLEMISH: usize = 3;
 /// How far the squares that look alike must reach in every direction, as a part of the shorter side. A few equal
 /// rows prove nothing, and one line of print does not tell how the frame is tilted.
 const DEPTH: f64 = 0.165;
+/// Loss of correlation at which another map fits as well.
+const AS_WELL: f32 = 0.001;
 /// Part of the printed squares that may look alike at another offset, relative to the accepted map.
 const RIVAL: f64 = 0.6;
 /// Side in pixels of the squares in which offsets are counted, and how many of the fullest are examined.
@@ -188,6 +190,29 @@ fn rival_share(earlier: &Frame, later: &Frame, pairs: &[Match]) -> f64 {
         .map_or(0.0, |(_, survey)| survey.share())
 }
 
+/// The shift by whole pixels next to `map`, a map between frames at full size, when it fits the squares that look
+/// alike as well as `map` does. Frames cut from one picture are then copied exactly.
+fn whole_shift(earlier: &Frame, later: &Frame, map: &Mat3, alike: &[(f64, f64)]) -> Option<Mat3> {
+    let ends =
+        corners(later.picture.dimensions()).map(|(x, y)| (x * later.shrink, y * later.shrink));
+    let middle = (ends[2].0 / 2.0, ends[2].1 / 2.0);
+    let to = apply(map, middle);
+    let mut shift = IDENTITY;
+    (shift[2], shift[5]) = ((to.0 - middle.0).round(), (to.1 - middle.1).round());
+    let near = ends
+        .iter()
+        .all(|end| distance(apply(map, *end), apply(&shift, *end)) < 1.0);
+    let likeness = |full: &Mat3| {
+        let reduced = rescale(full, 1.0 / earlier.shrink, 1.0 / later.shrink);
+        Some(
+            Comparison::new(earlier, later, &reduced)?
+                .fine()
+                .likeness(alike),
+        )
+    };
+    (near && likeness(&shift)? >= likeness(map)? - AS_WELL).then_some(shift)
+}
+
 /// `map` between frames whose pixels are `earlier` and `later` times as many a side.
 fn rescale(map: &Mat3, earlier: f64, later: f64) -> Mat3 {
     let scale = |s: f64| [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 1.0];
@@ -203,7 +228,11 @@ pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> 
     if rivalled {
         return Err(Refusal::Ambiguous);
     }
-    Ok(rescale(&map, earlier.shrink, later.shrink))
+    let full = rescale(&map, earlier.shrink, later.shrink);
+    if let Some(shift) = whole_shift(earlier, later, &full, &survey.alike) {
+        return Ok(shift);
+    }
+    Ok(full)
 }
 
 /// The maps from every frame to the first one, or the first pair of frames that has none.

@@ -146,16 +146,17 @@ fn assert_registered(frames: &[RgbaImage], truth: &[Mat3], pixels: f64) {
 }
 
 /// Issue #96: the strongest corners of an unevenly lit page are where the light is best, not in the shared strip.
+/// Frames cut from one picture give that picture back, to its outermost pixels.
 #[rstest]
 #[case(1240, 1754)]
 #[case(2480, 3508)]
 #[case(4000, 3000)]
-fn parts_of_an_unevenly_lit_page_register(#[case] w: u32, #[case] h: u32) {
+fn parts_of_an_unevenly_lit_page_give_the_page(#[case] w: u32, #[case] h: u32) {
     let (page, part, step) = (scenes::page(w, h), h * 3 / 5, h * 2 / 5);
-    let cut = |top| crop_imm(&page, 0, top, w, part).to_image();
-    let mut below = IDENTITY;
-    below[5] = f64::from(step);
-    assert_registered(&[cut(0), cut(step)], &[IDENTITY, below], 1.0);
+    let cut = |top, height| crop_imm(&page, 0, top, w, height).to_image();
+    let out = stitch_panorama(&[&cut(0, part), &cut(step, part)]).unwrap();
+    assert_eq!(out.dimensions(), (w, step + part));
+    assert!(out == cut(0, step + part), "a pixel differs from the page");
 }
 
 /// Handheld photos of a long invoice: turned, a little askew, unevenly lit and noisy. The limits are far below the

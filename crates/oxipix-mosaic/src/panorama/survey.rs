@@ -139,6 +139,17 @@ impl Comparison<'_> {
         }
     }
 
+    /// The mean correlation of the squares around `middles` where they are.
+    pub(super) fn likeness(&self, middles: &[(f64, f64)]) -> f32 {
+        let corner = |v: f64| v as usize - self.side / 2;
+        let one = |p: &(f64, f64)| {
+            let (left, top) = (corner(p.0), corner(p.1));
+            self.seen_later(left, top)
+                .correlation(self.side, self.window(left, top))
+        };
+        middles.iter().map(one).sum::<f32>() / middles.len().max(1) as f32
+    }
+
     /// Compares the frames in squares, half a square apart, all over the shared part.
     pub(super) fn survey(&self) -> Survey {
         let (w, h) = self.earlier.picture.dimensions();
