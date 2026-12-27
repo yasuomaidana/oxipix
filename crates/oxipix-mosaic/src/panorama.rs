@@ -1,6 +1,6 @@
 //! Panorama stitching of overlapping frames: ORB keypoints propose a homography between each frame and the one
-//! before it, block correlation refines it, a survey of the shared part verifies it, and a feathered blend puts every warped frame on one
-//! canvas.
+//! before it, block correlation refines it, a survey of the shared part verifies it, and a feathered blend puts
+//! every warped frame on one canvas.
 
 mod blocks;
 mod features;
@@ -170,7 +170,8 @@ fn blend(
 /// nothing else is in sight there, the pictures are the same as those of a true overlap: photos that do not overlap
 /// are then stitched, and the repeated rows appear once. Runs of up to about three rows of a page 35 rows high are
 /// too short to be accepted. A single digit that differs in such a run is seen in most cases, not in all: the smaller
-/// the print in the photo, the likelier it goes unnoticed. An overlap of a quarter or more avoids both, because it always holds rows that are not repeated.
+/// the print in the photo, the likelier it goes unnoticed. An overlap of a quarter or more avoids both unless a whole
+/// quarter of a photo is bought again.
 ///
 /// # Errors
 ///

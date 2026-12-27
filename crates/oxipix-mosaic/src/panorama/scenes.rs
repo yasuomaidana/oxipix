@@ -306,19 +306,20 @@ fn copy(
     }
 }
 
+/// Where the two photos of such an invoice are taken.
+fn shots_of(run: Run) -> Vec<Shot> {
+    let (overlap, tilt) = match run {
+        Run::BoughtAgain { .. } => (-0.1, 4.0),
+        Run::Alone { .. } => (-0.1, 1.0),
+        Run::BelowOverlap { .. } => (0.05, 4.0),
+        Run::OneRowShared => (0.25, 4.0),
+    };
+    handheld((660, 880), 2, overlap, tilt)
+}
+
 /// The two photos of such an invoice.
 pub(super) fn long_invoice(run: Run) -> Vec<RgbaImage> {
-    let overlap = match run {
-        Run::BelowOverlap { .. } => 0.05,
-        Run::OneRowShared => 0.25,
-        _ => -0.1,
-    };
-    let tilt = if matches!(run, Run::Alone { .. }) {
-        1.0
-    } else {
-        4.0
-    };
-    let shots = handheld((660, 880), 2, overlap, tilt);
+    let shots = shots_of(run);
     let (end, start) = (
         rows_seen(&shots[0]).1 as usize,
         rows_seen(&shots[1]).0.ceil() as usize,
