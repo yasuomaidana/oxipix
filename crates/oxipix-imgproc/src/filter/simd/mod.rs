@@ -5,9 +5,13 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub(super) mod gradient;
 pub(super) mod morph;
 pub(super) mod pyramid;
 pub(super) mod pyramid_up;
+mod window;
+
+pub(super) use window::fill_window_rows;
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;

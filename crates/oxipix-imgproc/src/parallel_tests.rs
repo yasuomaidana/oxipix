@@ -1,7 +1,7 @@
 //! The parallel and the sequential path of every banded kernel must give identical results.
 
-use super::geometry::resize::{ResizeCompat, resize as resized};
-use super::threshold::{HsvRange, in_range_hsv};
+use super::geometry::resize::{ResizeCompat, resize as resized, resize_area};
+use super::threshold::{HsvRange, adaptive_threshold, in_range_hsv};
 use super::undistort::{Distortion, Intrinsics};
 use super::{bilateral, blur, filter2d, median, pyramid, sharpen, undistort, warp};
 use crate::rows::with_min_elements;
@@ -120,6 +120,24 @@ fn exact_up(image: &RgbImage) -> Vec<u8> {
     resized(image, 150, 90, ResizeCompat::Exact).into_raw()
 }
 
+fn area_whole(image: &RgbImage) -> Vec<u8> {
+    let page = image::imageops::crop_imm(image, 0, 0, 96, 60).to_image();
+    resize_area(&page, 32, 15).into_raw()
+}
+
+#[cfg(feature = "parallel")]
+fn area_half(image: &RgbImage) -> Vec<u8> {
+    resize_area(image, image.width() / 2, image.height() / 2).into_raw()
+}
+
+fn area_fractional(image: &RgbImage) -> Vec<u8> {
+    resize_area(image, 70, 43).into_raw()
+}
+
+fn area_up(image: &RgbImage) -> Vec<u8> {
+    resize_area(image, 70, 90).into_raw()
+}
+
 fn carotene_down(image: &RgbImage) -> Vec<u8> {
     let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
     resized(&grey, 30, 20, ResizeCompat::KleidiCv).into_raw()
@@ -132,6 +150,11 @@ fn unsharp(image: &RgbImage) -> Vec<u8> {
 fn laplacian(image: &RgbImage) -> Vec<u8> {
     let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
     sharpen::laplacian_sharpen(&grey, 1.0).into_raw()
+}
+
+fn adaptive(image: &RgbImage) -> Vec<u8> {
+    let grey = image::DynamicImage::ImageRgb8(image.clone()).into_luma8();
+    adaptive_threshold(&grey, 7, 2.0).into_raw()
 }
 
 #[rstest]
@@ -153,10 +176,14 @@ fn laplacian(image: &RgbImage) -> Vec<u8> {
 #[case(portable_up)]
 #[case(exact_down)]
 #[case(exact_up)]
+#[case(area_whole)]
+#[case(area_fractional)]
+#[case(area_up)]
 #[case(carotene_down)]
 #[case(unsharp)]
 #[case(laplacian)]
 #[case(hsv_range)]
+#[case(adaptive)]
 fn forced_parallel_equals_forced_sequential(#[case] kernel: Kernel) {
     let image = picture();
     let sequential = with_min_elements(usize::MAX, || kernel(&image));
@@ -172,7 +199,27 @@ fn grey_pictures_agree_too() {
     assert_eq!(run(usize::MAX), run(0));
 }
 
+/// A pool of one thread hands every kernel all rows at once; the bytes stay the same.
+#[cfg(feature = "parallel")]
+#[rstest]
+#[case(kleidi_down)]
+#[case(kleidi_up)]
+#[case(portable_down)]
+#[case(exact_up)]
+#[case(area_half)]
+#[case(area_whole)]
+#[case(area_fractional)]
+#[case(area_up)]
+#[case(carotene_down)]
+fn a_pool_of_one_thread_gives_the_sequential_bytes(#[case] kernel: Kernel) {
+    let image = picture();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+    let alone = pool.expect("a pool").install(|| kernel(&image));
+    assert_eq!(alone, with_min_elements(usize::MAX, || kernel(&image)));
+}
+
 /// The FFT kernels band rows, columns and the peak search; every band must give the sequential answer exactly.
+#[cfg(feature = "fft")]
 #[rstest]
 #[case(97, 61)]
 #[case(64, 48)]
@@ -191,5 +238,71 @@ fn fft_kernels_agree_exactly(#[case] w: u32, #[case] h: u32) {
             })
         };
         assert_eq!(scores(usize::MAX).into_raw(), scores(0).into_raw());
+    }
+}
+
+/// Resize over many shapes (widths below 16, one row or column, odd sizes, scales 1/3 to 3, 1 and 4 channels, every
+/// mode): the banded and striped paths must equal the sequential one byte for byte.
+#[test]
+fn resize_agrees_on_many_shapes() {
+    use image::{GrayImage, RgbaImage};
+    let widths = [1, 40, 5, 15, 17, 33, 100, 257];
+    let heights = [40, 1, 7, 9, 17, 31, 75, 129];
+    let shapes = widths.into_iter().zip(heights);
+    let scales = [(1, 3), (1, 2), (3, 4), (3, 2), (2, 1), (3, 1)];
+    let modes = [
+        ResizeCompat::KleidiCv,
+        ResizeCompat::Portable,
+        ResizeCompat::Exact,
+    ];
+    for (w, h) in shapes {
+        let (grey, rgba) = (
+            GrayImage::from_raw(w, h, noise(w, h, 21).into_raw()).unwrap(),
+            RgbaImage::from_fn(w, h, |x, y| {
+                let v = noise(w, h, 22).get_pixel(x, y).0[0];
+                image::Rgba([v, v.wrapping_mul(5), 255 - v, v ^ 0x5a])
+            }),
+        );
+        for (n, d) in scales {
+            let (dw, dh) = ((w * n / d).max(1), (h * n / d).max(1));
+            for compat in modes {
+                let run = |min| {
+                    with_min_elements(min, || {
+                        (
+                            resized(&grey, dw, dh, compat).into_raw(),
+                            resized(&rgba, dw, dh, compat).into_raw(),
+                        )
+                    })
+                };
+                assert_eq!(run(usize::MAX), run(0), "{w}x{h} -> {dw}x{dh} {compat:?}");
+            }
+        }
+    }
+}
+
+/// Outputs past the 48 stripes of 32 KB, whose stripes are several rows (the last one fewer): equal to the
+/// sequential path byte for byte, for an enlargement and a shrink in every mode.
+#[test]
+fn resize_agrees_past_the_stripe_cap() {
+    use image::{GrayImage, RgbaImage};
+    let grey = GrayImage::from_raw(811, 409, noise(811, 409, 23).into_raw()).unwrap();
+    let rgba = RgbaImage::from_fn(1402, 1202, |x, y| {
+        let v = (x * 7 + y * 13) as u8;
+        image::Rgba([v, v.wrapping_mul(5), 255 - v, v ^ 0x5a])
+    });
+    for compat in [
+        ResizeCompat::KleidiCv,
+        ResizeCompat::Portable,
+        ResizeCompat::Exact,
+    ] {
+        let run = |min| {
+            with_min_elements(min, || {
+                (
+                    resized(&grey, 1622, 1023, compat).into_raw(),
+                    resized(&rgba, 701, 601, compat).into_raw(),
+                )
+            })
+        };
+        assert_eq!(run(usize::MAX), run(0), "{compat:?}");
     }
 }

@@ -6,8 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `Sobel` chain operation (with `imgproc`): `scale_abs` or `normalize_abs` of `gradient::sobel_x` or `sobel_y` on a
+  resident grey picture, byte-equal to the CPU twin. The signed 16-bit response is not kept on the device (OXI-222).
 - `Filter2d` chain operation (with `imgproc`): `filter2d::filter2d` of resident grey and RGBA pictures for kernels with
   an integer form (`IntegerKernel`), byte-equal to the CPU twin (OXI-182).
+- `Resize` chain operation (with `imgproc`): `INTER_LINEAR` of OpenCV's generic code on resident grey and RGBA
+  pictures, byte-equal to `resize` with `ResizeCompat::Portable` (OXI-187).
 - `EqualizeHist` chain operation (with `imgproc`): histogram, table and lookup on the device, so a grey picture stays
   resident; byte-equal to `equalize::equalize_hist` (OXI-180).
 - `Threshold` chain operation (with `imgproc`): `THRESH_BINARY` of a resident grey picture with a fixed level or with
@@ -44,6 +48,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `DistanceColumns`, `DistanceRows`, `GpuChain::then_distance_transform` and `distance_values` (with `imgproc`,
   OXI-160): the exact Euclidean distance transform of a resident grey mask, equal to the CPU bit for bit, for sides
   up to 46340 pixels. No jump flooding, which is approximate. The result holds one `f32` in the four bytes of a pixel.
+
+### Changed
+
+- `hough_lines` follows the votes of `hough::hough_lines`, which are now those of OpenCV 5.1.0. The device adds 64-bit
+  whole numbers, so nothing depends on how a driver rounds (OXI-219).
+- `hough_lines` and `hough_lines_async` order lines with equal votes by `theta` and then by `rho`, as the CPU twin now
+  does and as OpenCV does (OXI-212).
+- `imgproc` no longer brings the FFT packages of `oxipix-imgproc`; `match_template` here never used them. If you call
+  the CPU `oxipix_imgproc::template::match_template` too, turn on the feature `fft` of `oxipix-imgproc` (OXI-216).
 
 ## [0.2.1] - 2026-12-15
 

@@ -6,11 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
+  `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
+  than 256 MiB of votes are refused (OXI-219).
+- `hough::hough_sharpness`: the sum of the squared votes of every angle, from the same kernel. OpenCV has no counterpart
+  (OXI-219).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
+- `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
+  OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
+- `geometry::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
+  any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
 
 ### Performance
 
+- `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
+  picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
+- `threshold::adaptive_threshold`: the row loops run on AVX2 where an x86_64 CPU has it. Every output byte is unchanged
+  (OXI-191).
+- `geometry::resize`: a resize too small to be split no longer starts rayon's global pool, so a program can still set
+  it up afterwards (OXI-192).
+- `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
+  the CPU has it and without a whole intermediate picture. It keeps to the threads of the caller's rayon pool, also with
+  `apple-pool`. Every output byte is unchanged (OXI-210).
+- `hough::hough_lines`: the cells of four points at a time without a call per point, which the baseline of x86_64 needs
+  for `f32::round`, and votes for neighbouring points no longer wait for each other. It keeps to the threads of the
+  caller's rayon pool, also with `apple-pool` (OXI-212).
+- `components::connected_components_with_stats`: with `parallel`, bands of rows are labelled on their own and joined, and
+  the labels are written in bands. One thread makes a single pass. Labels and statistics are unchanged (OXI-212).
+- `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
+  (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
+  rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 use AVX2 where the CPU has it, compute
+  the end of a row in a whole vector too, and the output is cleared by the threads that fill it. Every output byte is
+  unchanged (OXI-212).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
@@ -23,9 +52,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
+  instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
+  `x * cos + y * sin` once instead of twice (OXI-219).
+- `hough::hough_lines` orders lines with equal votes by `theta` and then by `rho`, as OpenCV does, instead of by `rho`
+  first. The set of lines is unchanged (OXI-212).
+- **Breaking with `default-features = false`:** `template::match_template` and the module `phase` are behind the new
+  feature `fft`, which is on by default; add `"fft"` to your features to keep them. `zaft` and `num-complex` are now
+  optional. `template::{Method, Scores}` need no feature. Nothing changes with default features (OXI-216).
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
   a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
   (OXI-182).
+- `resize` is faster. On AArch64 `ResizeCompat::Exact` computes the rows first and picks the sources of eight output
+  bytes with two table lookups (about four times faster on grey, three on colour); `ResizeCompat::Portable` resamples sixteen
+  bytes per step on NEON and blends rows in vector code; the setups of the latest resizes (taps and gather windows)
+  are kept; the halving by two works on a whole band; the work runs in 32 KB stripes that the calling thread helps
+  with; a grey picture shrunk by two loads even and odd bytes with one de-interleaving load. With `parallel` and
+  without `apple-pool` on Apple targets, every thread of the rayon pool takes the next stripe that is left (a counter,
+  no parallel iterator), and the threads keep looking for work for 300 µs after a resize. On Apple targets an output
+  past 1.5 MB is cut in 48 stripes, not 128. Off Apple, the halving on AArch64 asks for its source rows 1 KB ahead.
+  Every output byte is unchanged (OXI-187).
 - `equalize::equalize_hist` is faster: the lookup of every pixel uses NEON `tbl` on AArch64, and with `parallel` the
   histogram and the lookup run on row bands from a quarter of a megapixel. Every output byte is unchanged (OXI-180).
 - `threshold::histogram`, `threshold::otsu_level` and `equalize::equalize_hist` are faster (up to 30 % on photos with

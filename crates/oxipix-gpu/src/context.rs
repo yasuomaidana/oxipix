@@ -60,6 +60,8 @@ pub struct GpuContext {
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
+    resize_linear: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
     gaussian: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
     filter2d: wgpu::ComputePipeline,
@@ -81,6 +83,9 @@ pub struct GpuContext {
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) canny: std::sync::OnceLock<crate::ops::canny::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
+    pub(crate) sobel: std::sync::OnceLock<crate::ops::laplacian::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) equalize: std::sync::OnceLock<crate::ops::equalize::Pipelines>,
@@ -173,6 +178,8 @@ impl GpuContext {
         let filter2d = pipeline("oxipix filter2d", crate::ops::filter2d::WGSL);
         #[cfg(feature = "imgproc")]
         let pyr_down = pipeline("oxipix pyr down", crate::ops::pyr_down::WGSL);
+        #[cfg(feature = "imgproc")]
+        let resize_linear = pipeline("oxipix linear resize", crate::ops::resize::WGSL);
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -181,6 +188,8 @@ impl GpuContext {
             filter2d,
             #[cfg(feature = "imgproc")]
             pyr_down,
+            #[cfg(feature = "imgproc")]
+            resize_linear,
             #[cfg(feature = "imgproc")]
             laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -203,6 +212,8 @@ impl GpuContext {
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             canny: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            sobel: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             equalize: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -319,6 +330,9 @@ impl GpuContext {
             KernelId::Threshold => {
                 return crate::ops::threshold::record(self, encoder, step, (read[0], dst));
             }
+            KernelId::Sobel { .. } => {
+                return crate::ops::sobel::record(self, encoder, step, (read[0], dst));
+            }
             _ => {}
         }
         let pipeline = self.pipeline_of(step.kernel);
@@ -350,7 +364,7 @@ impl GpuContext {
     fn pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
         match kernel {
             #[cfg(feature = "imgproc")]
-            KernelId::Canny | KernelId::Equalize | KernelId::Threshold => {
+            KernelId::Canny | KernelId::Equalize | KernelId::Threshold | KernelId::Sobel { .. } => {
                 unreachable!("these kernels record their own passes")
             }
             KernelId::Convolve3x3 => &self.convolve,
@@ -364,7 +378,9 @@ impl GpuContext {
             | KernelId::DistanceColumns
             | KernelId::DistanceRows => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur | KernelId::PyrDown => self.filter_pipeline(kernel),
+            KernelId::GaussianBlur | KernelId::PyrDown | KernelId::ResizeLinear => {
+                self.filter_pipeline(kernel)
+            }
             #[cfg(feature = "imgproc")]
             KernelId::Filter2d => &self.filter2d,
             #[cfg(feature = "imgproc")]
@@ -405,10 +421,10 @@ impl GpuContext {
     /// The pipeline of a filter of the `imgproc` feature that is not the Laplacian.
     #[cfg(feature = "imgproc")]
     fn filter_pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
-        if matches!(kernel, KernelId::PyrDown) {
-            &self.pyr_down
-        } else {
-            &self.gaussian
+        match kernel {
+            KernelId::PyrDown => &self.pyr_down,
+            KernelId::ResizeLinear => &self.resize_linear,
+            _ => &self.gaussian,
         }
     }
 
