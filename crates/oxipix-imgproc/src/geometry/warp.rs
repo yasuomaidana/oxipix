@@ -5,6 +5,8 @@
 //! them with `WARP_INVERSE_MAP`.
 
 use super::bilinear::{CHUNK, Dest, GROUP, Source, Taps, as_dest, dest};
+#[cfg(target_arch = "x86_64")]
+use super::simd::Line;
 use crate::bands::{filled, fine_bands};
 use image::{ImageBuffer, Pixel};
 
@@ -58,12 +60,29 @@ fn fill_row<const C: usize>(
     if map.dw == 0.0 {
         let inverse = map.w.recip();
         let position = |x: f32| ((u + du * x) * inverse, (v + dv * x) * inverse);
+        #[cfg(target_arch = "x86_64")]
+        let line = Line {
+            u,
+            v,
+            du,
+            dv,
+            inverse,
+        };
+        #[cfg(target_arch = "x86_64")]
+        let span = source.span_along(row.len() / C, line, position);
+        #[cfg(not(target_arch = "x86_64"))]
         let span = source.inside_span(row.len() / C, position);
         let (before, rest) = row.split_at_mut(span.start * C);
         let (inside, after) = rest.split_at_mut(span.len() * C);
         if !black {
             before.fill(dest(0));
             after.fill(dest(0));
+        }
+        // The AVX2 kernel has a build for such a row, which locates offsets and weights only; elsewhere, and
+        // for one or two channels, the chunks.
+        #[cfg(target_arch = "x86_64")]
+        if taps.along(source, (line, span.start), inside) {
+            return;
         }
         fill::<C, true>((source, taps), inside, span.start, position);
     } else {
@@ -687,6 +706,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Colour pictures of every shape the kernels treat apart (one pixel, one row, one column, and sides around
+    /// the vector widths), turned, scaled and moved so that rows start, end and stay inside the source: the
+    /// kernel that follows an affine row must give the bytes of the sampler given every position.
+    fn affine_rows_equal_the_map<P>()
+    where
+        P: Pixel<Subpixel = u8>,
+    {
+        let channels = u32::from(P::CHANNEL_COUNT);
+        for (w, h) in [(1, 1), (1, 9), (9, 1), (2, 2), (3, 2), (8, 8), (37, 23)] {
+            let data: Vec<u8> = (0..w * h * channels)
+                .map(|i| (i.wrapping_mul(167) >> 2) as u8 ^ (i as u8).wrapping_mul(29))
+                .collect();
+            let image = ImageBuffer::<P, _>::from_raw(w, h, data).expect("size");
+            let (cx, cy) = ((w - 1) as f32 / 2.0, (h - 1) as f32 / 2.0);
+            let mut maps = vec![
+                [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                [0.5, 0.0, 0.0, 0.0, 0.5, 0.0],
+                [-1.0, 0.0, (w - 1) as f32, 0.0, -1.0, (h - 1) as f32],
+                [0.0, 0.0, cx, 0.0, 0.0, cy],
+                [0.25, 0.0, -3.0, 0.0, 0.25, -2.0],
+            ];
+            for k in 0..24 {
+                let (s, c) = (15.0 * k as f32).to_radians().sin_cos();
+                let scale = 0.11 + 0.07 * k as f32;
+                maps.push([c * scale, -s * scale, cx, s * scale, c * scale, cy]);
+                maps.push([c * scale, -s * scale, -1.5, s * scale, c * scale, 0.25]);
+            }
+            for m in &maps {
+                for size in [(1, 1), (7, 3), (8, 2), (9, 2), (70, 5), (131, 40)] {
+                    assert!(
+                        warp_affine(&image, m, size).into_raw()
+                            == warp_by_map(&image, m, size).into_raw(),
+                        "{channels} channels, {w}x{h}, map {m:?}, size {size:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn affine_rows_of_colour_pictures_equal_the_per_pixel_map() {
+        affine_rows_equal_the_map::<Rgb<u8>>();
+        affine_rows_equal_the_map::<image::Rgba<u8>>();
+        affine_rows_equal_the_map::<Luma<u8>>();
+    }
+
+    /// A source of more bytes than the kernel of affine rows loads straight into registers: rows that turn, and
+    /// rows that end on the last pixels of the picture.
+    fn affine_rows_of_a_large_source_equal_the_map<P>(w: u32, h: u32)
+    where
+        P: Pixel<Subpixel = u8>,
+    {
+        let channels = u32::from(P::CHANNEL_COUNT);
+        let data: Vec<u8> = (0..w * h * channels)
+            .map(|i| (i.wrapping_mul(167) >> 3) as u8 ^ i as u8)
+            .collect();
+        let image = ImageBuffer::<P, _>::from_raw(w, h, data).expect("size");
+        let (wf, hf) = (w as f32, h as f32);
+        let maps = [
+            [6.2, -3.6, 40.0, 3.6, 6.2, -30.5],
+            [1.0, 0.0, wf - 140.0, 0.0, 1.0, hf - 7.0],
+            [0.5, 0.0, wf - 60.25, 0.0, 0.5, hf - 3.5],
+        ];
+        for m in &maps {
+            for size in [(150, 9), (71, 5)] {
+                assert!(
+                    warp_affine(&image, m, size).into_raw()
+                        == warp_by_map(&image, m, size).into_raw(),
+                    "{channels} channels, map {m:?}, size {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn affine_rows_of_large_colour_pictures_equal_the_per_pixel_map() {
+        affine_rows_of_a_large_source_equal_the_map::<Rgb<u8>>(1200, 1180);
+        affine_rows_of_a_large_source_equal_the_map::<image::Rgba<u8>>(1100, 960);
     }
 
     /// Perspective maps whose rows lie well inside the source, cross its border, graze it or cross the horizon,

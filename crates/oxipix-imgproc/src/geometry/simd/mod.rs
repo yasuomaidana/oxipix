@@ -5,6 +5,8 @@
 //! these equal it on every byte.
 
 #[cfg(target_arch = "x86_64")]
+mod affine;
+#[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
@@ -44,6 +46,17 @@ pub(crate) struct Located<'a> {
     pub(crate) row: &'a [u32; CHUNK],
     pub(crate) fx: &'a [u32; CHUNK],
     pub(crate) fy: &'a [u32; CHUNK],
+}
+
+/// The positions of an affine row: column `x` reads the source at `((u + du * x) * inverse, (v + dv * x) * inverse)`.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+pub(crate) struct Line {
+    pub(crate) u: f32,
+    pub(crate) v: f32,
+    pub(crate) du: f32,
+    pub(crate) dv: f32,
+    pub(crate) inverse: f32,
 }
 
 /// The eight bytes of each row of neighbours, `at` and `picture.down` bytes further on. Bytes past the end of
@@ -106,4 +119,46 @@ pub(crate) unsafe fn blend<const C: usize>(
 ) {
     // SAFETY: AVX2 was detected, says the caller.
     unsafe { avx2::blend::<C>(picture, located, near, out) }
+}
+
+/// The scratch space of the kernel of affine rows: offsets in pixels and weights of a located chunk, its
+/// neighbours, and whether the neighbours go straight into registers instead.
+#[cfg(target_arch = "x86_64")]
+pub(crate) struct Scratch<'a> {
+    pub(crate) offsets: &'a mut [u32; CHUNK],
+    pub(crate) fx: &'a mut [u32; CHUNK],
+    pub(crate) fy: &'a mut [u32; CHUNK],
+    pub(crate) near: &'a mut Near,
+    pub(crate) registers: bool,
+}
+
+/// Fills `out`, the pixels of a destination row from column `start` on, from the positions of `line`, all inside
+/// the picture, with the AVX2 kernel; `C` is 3 or 4 and `last` the largest top-left neighbour.
+///
+/// # Safety
+///
+/// [`takes`] must hold for the picture.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) unsafe fn along<const C: usize>(
+    picture: Picture,
+    last: (u32, u32),
+    line: (Line, usize),
+    scratch: Scratch,
+    out: &mut [std::mem::MaybeUninit<u8>],
+) {
+    // SAFETY: AVX2 was detected, says the caller.
+    unsafe { affine::along::<C>(picture, last, line, scratch, out) }
+}
+
+/// [`affine::span`].
+///
+/// # Safety
+///
+/// The processor must have AVX2.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) unsafe fn span(line: Line, n: usize, limit: (f32, f32)) -> std::ops::Range<usize> {
+    // SAFETY: AVX2 was detected, says the caller.
+    unsafe { affine::span(line, n, limit) }
 }
