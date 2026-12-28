@@ -12,6 +12,7 @@ rayon = "1"
 cpu-time = "1"
 
 [features]
+variant = []
 default = ["apple-pool", "fft"]
 apple-pool = ["oxipix-imgproc/apple-pool"]
 # The transform behind `template`; `run.sh` always turns it on.

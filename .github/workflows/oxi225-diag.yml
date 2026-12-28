@@ -1,0 +1,52 @@
+# Diagnostics on a temporary branch; never merged.
+name: oxi225-diag
+permissions:
+  contents: read
+on:
+  push:
+    branches: ["bench/oxi225-**"]
+env:
+  OPENCV_VERSION: 5.1.0
+jobs:
+  opencv:
+    name: OpenCV from source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/cache@v4
+        id: cv
+        with:
+          path: ~/cv
+          key: opencv-gate-${{ env.OPENCV_VERSION }}-ubuntu-24.04-v1
+      - name: Build from source
+        if: steps.cv.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch "$OPENCV_VERSION" https://github.com/opencv/opencv "$RUNNER_TEMP/opencv"
+          cmake -S "$RUNNER_TEMP/opencv" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/cv" -DBUILD_LIST=core,imgproc,features,geometry \
+            -DOPENCV_GENERATE_PKGCONFIG=ON -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/build" -j "$(nproc)" --target install > /dev/null
+  perf:
+    name: perf ${{ matrix.n }}
+    needs: opencv
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/cv
+          key: opencv-gate-${{ env.OPENCV_VERSION }}-ubuntu-24.04-v1
+          fail-on-cache-miss: true
+      - name: Profiles
+        run: |
+          export PKG_CONFIG_PATH="$HOME/cv/lib/pkgconfig" LD_LIBRARY_PATH="$HOME/cv/lib"
+          comparisons/opencv-gate/perf.sh

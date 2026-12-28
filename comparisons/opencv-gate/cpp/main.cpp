@@ -76,10 +76,16 @@ int main(int argc, char** argv) {
     g_size = argv[3];
     std::sscanf(argv[3], "%dx%d", &W, &H);
     const std::string mode = argv[4];
-    if (mode == "one") cv::setNumThreads(1);
+    if (mode == "one" || mode == "spin") cv::setNumThreads(1);
     Op op = build(argv[2]);
     Digest d{};
     op(&d);
+    if (mode == "spin") {
+        double begin = wall_ms(); long calls = 0;
+        while (wall_ms() - begin < 4000.0) { op(nullptr); ++calls; }
+        std::cerr << calls << " calls, " << 4e6 / calls << " us each\n";
+        return 0;
+    }
     double ms = mode == "spaced" ? spaced(op) : sample(mode == "one" ? cpu_ms : wall_ms, op);
     std::cout.precision(12);
     std::cout << "{\"ms\": " << ms << ", \"w\": " << d.w << ", \"h\": " << d.h << ", \"mean\": " << d.mean << "}\n";

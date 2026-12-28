@@ -12,9 +12,14 @@ use std::path::Path;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    #[cfg(feature = "variant")]
+    if let Ok(v) = std::env::var("OXI_VARIANT") {
+        oxipix_imgproc::warp::set_variant(v.parse().expect("a number"));
+    }
     match a[1].as_str() {
         "prep" => inputs::prep(Path::new(&a[2]), Path::new(&a[3]), &a[4..]),
         "cell" => cell(Path::new(&a[2]), &a[3], &a[4], &a[5]),
+        "spin" => spin(Path::new(&a[2]), &a[3], &a[4]),
         other => panic!("unknown command {other}"),
     }
 }
@@ -57,4 +62,23 @@ fn cell(data: &Path, kernel: &str, size: &str, mode: &str) {
         "{{\"ms\": {ms}, \"w\": {}, \"h\": {}, \"mean\": {}}}",
         d.0, d.1, d.2
     );
+}
+
+/// `spin <data> <kernel> <WxH>`: the kernel on one thread for four seconds, for a profiler.
+fn spin(data: &Path, kernel: &str, size: &str) {
+    let (w, h) = inputs::parse_size(size);
+    let mut op = cases::build(&inputs::Inputs::new(data, w, h), kernel).expect("kernel");
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("pool")
+        .install(move || {
+            let begin = std::time::Instant::now();
+            let mut calls = 0u64;
+            while begin.elapsed().as_secs() < 4 {
+                op(false);
+                calls += 1;
+            }
+            eprintln!("{calls} calls, {:.1} us each", 4e6 / calls as f64);
+        });
 }
