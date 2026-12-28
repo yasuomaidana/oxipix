@@ -34,10 +34,10 @@ pub fn split<const N: usize>(pixels: &[Rgba]) -> [Vec<u8>; N] {
 
 /// [`split`], and a pixel that has the other channels of every pixel, where they are the same in all of them, as the
 /// alpha of an opaque picture is. [`merge_with_rest`] then does not have to read the picture. On x86_64 the split
-/// does not look and returns `None`: not reading the picture saves nothing there.
+/// does not look and returns `None`, see [`LOOKS`].
 #[must_use]
 pub fn split_with_rest<const N: usize>(pixels: &[Rgba]) -> ([Vec<u8>; N], Option<Rgba>) {
-    simd::split(pixels)
+    simd::split(pixels, LOOKS)
 }
 
 /// Puts `planes`, which are as long as `pixels`, in the place of the first `N` channels of `pixels`.
@@ -112,11 +112,15 @@ fn interleave(planes: &[[u8; BLOCK]; 4]) -> [Rgba; BLOCK] {
     pixels
 }
 
+/// Whether [`split_with_rest`] looks at the channels that stay behind. Not on x86: it has no load that takes the
+/// channels apart, so looking costs shuffles or a second pass, and that was more than the merge then saved: with the
+/// look, an A4 page at 150 dpi was 9 % slower on one thread and larger pages were level.
+const LOOKS: bool = !cfg!(target_arch = "x86_64");
+
 /// Gathers in `differs` the bits in which the channels of a block that stay behind differ from those of `like`.
 ///
 /// Plain index loops, called before the planes are written: the compiler then keeps the block in registers and adds
 /// two instructions per vector to the split; with iterators it wrote every block to the stack first.
-#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn note_rest<const N: usize>(differs: &mut [u8; BLOCK], all: &[[u8; BLOCK]; 4], like: Rgba) {
     for k in N..4 {
@@ -126,42 +130,23 @@ fn note_rest<const N: usize>(differs: &mut [u8; BLOCK], all: &[[u8; BLOCK]; 4], 
     }
 }
 
-/// Nothing: on x86 the split does not look at the channels that stay behind. There is no load that takes the
-/// channels apart, so looking costs shuffles or a second pass, and that was more than the merge then saved: with the
-/// look, an A4 page at 150 dpi was 9 % slower on one thread and larger pages were level.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn note_rest<const N: usize>(_: &mut [u8; BLOCK], _: &[[u8; BLOCK]; 4], _: Rgba) {}
-
-/// Whether the channels from `N` on are those of `like` in the `tail` behind the last whole block, and nothing was
-/// gathered in `differs` for the blocks.
-#[cfg(not(target_arch = "x86_64"))]
-#[inline(always)]
-fn rest_is<const N: usize>(tail: &[Rgba], like: Rgba, differs: &[u8; BLOCK]) -> bool {
-    tail.iter().all(|pixel| pixel[N..] == like[N..]) && *differs == [0; BLOCK]
-}
-
-/// Not known: see [`note_rest`].
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn rest_is<const N: usize>(_: &[Rgba], _: Rgba, _: &[u8; BLOCK]) -> bool {
-    false
-}
-
-/// Writes the first `N` planes of `pixels` to `planes`, which are as long as `pixels`, and returns whether the other
-/// channels of every pixel are known to be those of `like`.
+/// Writes the first `N` planes of `pixels` to `planes`, which are as long as `pixels`. With `look`, returns whether
+/// the other channels of every pixel are those of `like`; without, false.
 #[inline(always)]
 fn split_part<const N: usize>(
     pixels: &[Rgba],
     planes: &mut [&mut [MaybeUninit<u8>]; N],
     like: Rgba,
+    look: bool,
 ) -> bool {
     let (blocks, rest) = pixels.as_chunks::<BLOCK>();
     let done = blocks.len() * BLOCK;
     let mut differs = [0u8; BLOCK];
     for (b, block) in blocks.iter().enumerate() {
         let all = deinterleave(block);
-        note_rest::<N>(&mut differs, &all, like);
+        if look {
+            note_rest::<N>(&mut differs, &all, like);
+        }
         for (to, from) in planes.iter_mut().zip(all) {
             to[b * BLOCK..][..BLOCK].copy_from_slice(&from.map(MaybeUninit::new));
         }
@@ -171,7 +156,7 @@ fn split_part<const N: usize>(
             to.write(pixel[k]);
         }
     }
-    rest_is::<N>(rest, like, &differs)
+    look && differs == [0; BLOCK] && rest.iter().all(|pixel| pixel[N..] == like[N..])
 }
 
 /// [`merge_with_rest`] on the calling thread.
@@ -244,17 +229,20 @@ mod tests {
     /// Splits and merges `picture` and compares every byte with its place in the definition.
     fn check<const N: usize>(picture: &[Rgba]) {
         let count = picture.len();
-        let (planes, rest) = split_with_rest::<N>(picture);
-        for (k, plane) in planes.iter().enumerate() {
-            let wanted: Vec<u8> = picture.iter().map(|pixel| pixel[k]).collect();
-            assert_eq!(*plane, wanted, "plane {k} of {count}");
-        }
-        assert_eq!(split::<N>(picture), planes);
         let first = picture.first().copied().unwrap_or_default();
         let same = picture.iter().all(|pixel| pixel[N..] == first[N..]);
-        // x86_64 does not look, so it only knows about a picture without pixels.
-        let known = same && (picture.is_empty() || !cfg!(target_arch = "x86_64"));
-        assert_eq!(rest, known.then_some(first), "rest of {count}");
+        // A split that does not look only knows about a picture without pixels.
+        for look in [true, false] {
+            let (planes, rest) = simd::split::<N>(picture, look);
+            for (k, plane) in planes.iter().enumerate() {
+                let wanted: Vec<u8> = picture.iter().map(|pixel| pixel[k]).collect();
+                assert_eq!(*plane, wanted, "plane {k} of {count}");
+            }
+            let known = same && (look || picture.is_empty());
+            assert_eq!(rest, known.then_some(first), "rest of {count}");
+        }
+        assert_eq!(split_with_rest::<N>(picture), simd::split(picture, LOOKS));
+        assert_eq!(split::<N>(picture), simd::split(picture, LOOKS).0);
         let other = colours(count as u32, 4);
         let planes: [Vec<u8>; N] = split(&other);
         // With what a split that looks finds, and without it.

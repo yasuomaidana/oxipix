@@ -47,18 +47,17 @@ pub(crate) unsafe fn planes_from<const N: usize>(
     planes
 }
 
-/// [`super::split_with_rest`].
-pub(super) fn split<const N: usize>(pixels: &[Rgba]) -> ([Vec<u8>; N], Option<Rgba>) {
+/// [`super::split_with_rest`], which looks at the channels that stay behind where `look` says so.
+pub(super) fn split<const N: usize>(pixels: &[Rgba], look: bool) -> ([Vec<u8>; N], Option<Rgba>) {
     let like = pixels.first().copied().unwrap_or_default();
-    let varies = AtomicBool::new(false);
+    let unknown = AtomicBool::new(false);
     let convert = |from: &[Rgba], to: &mut [&mut [MaybeUninit<u8>]; N]| {
-        if !split_part(from, to, like) {
-            varies.store(true, Ordering::Relaxed);
-        }
+        let same = split_part(from, to, like, look);
+        unknown.fetch_or(!same, Ordering::Relaxed);
     };
     // SAFETY: `split_part` writes a byte of every plane for each pixel it gets, with and without AVX2.
     let planes = unsafe { planes_from(pixels, super::SHARED_FROM, convert) };
-    (planes, (!varies.into_inner()).then_some(like))
+    (planes, (!unknown.into_inner()).then_some(like))
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -92,7 +91,13 @@ mod x86 {
         };
     }
 
-    with_avx2!(split_part -> bool, pixels: &[Rgba], planes: &mut [&mut [MaybeUninit<u8>]; N], like: Rgba);
+    with_avx2!(
+        split_part -> bool,
+        pixels: &[Rgba],
+        planes: &mut [&mut [MaybeUninit<u8>]; N],
+        like: Rgba,
+        look: bool
+    );
     with_avx2!(merge_part -> (), pixels: &mut [Rgba], planes: [&[u8]; N], rest: Option<Rgba>);
 }
 
@@ -102,27 +107,27 @@ mod tests {
     use crate::testing::noise;
 
     /// The loops for the baseline CPU, which a CPU with AVX2 does not run by itself; with an alpha that differs from
-    /// pixel to pixel and with one that does not.
+    /// pixel to pixel and with one that does not, looked at and not.
     #[test]
     fn the_plain_loops_equal_the_chosen_ones() {
         for count in (0..=130).chain([1023, 8193]) {
-            for opaque in [false, true] {
+            for (opaque, look) in [(false, true), (true, true), (true, false)] {
                 let mut bytes = noise(4, count, 5).into_raw();
                 let alpha = bytes.iter_mut().skip(3).step_by(4);
                 alpha.for_each(|value| *value |= if opaque { 255 } else { 0 });
                 let pixels = bytes.as_chunks::<4>().0;
                 let like = pixels.first().copied().unwrap_or_default();
-                let varies = AtomicBool::new(false);
+                let unknown = AtomicBool::new(false);
                 let convert = |from: &[Rgba], to: &mut [&mut [MaybeUninit<u8>]; 3]| {
-                    let same = super::super::split_part(from, to, like);
-                    varies.fetch_or(!same, Ordering::Relaxed);
+                    let same = super::super::split_part(from, to, like, look);
+                    unknown.fetch_or(!same, Ordering::Relaxed);
                 };
                 // SAFETY: `split_part` writes a byte of every plane for each pixel it gets.
                 let plain: [Vec<u8>; 3] =
                     unsafe { planes_from(pixels, super::super::SHARED_FROM, convert) };
-                let (chosen, rest) = split(pixels);
+                let (chosen, rest) = split(pixels, look);
                 assert_eq!(plain, chosen, "{count}");
-                assert_eq!(rest.is_none(), varies.into_inner(), "{count}");
+                assert_eq!(rest.is_none(), unknown.into_inner(), "{count}");
                 // Red goes to green and so on, so that a merge that does nothing is seen.
                 let planes = [&plain[1][..], &plain[2], &plain[0]];
                 for rest in [rest, None] {
