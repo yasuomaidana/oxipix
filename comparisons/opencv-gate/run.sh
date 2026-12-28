@@ -22,6 +22,7 @@ fi
 mkdir -p bin results "$WORK"
 echo "OpenCV $(pkg-config --modversion opencv5); $(rustc --version); $(uname -sm)" | tee results/env.txt
 echo "ref $HEAD_SHA${BASE_SHA:+; merge base $BASE_SHA}" | tee -a results/env.txt
+echo "cpu $( (lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -1) || true)$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)" | tee -a results/env.txt
 c++ -O3 -std=c++17 cpp/*.cpp $(pkg-config --cflags --libs opencv5) -o bin/gate_cpp
 
 # prepare <side> <sha>: a checkout of the ref with this harness in it.
