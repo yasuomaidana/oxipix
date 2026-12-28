@@ -15,6 +15,10 @@ use image::{GrayImage, Luma};
 /// Largest width [`thin_regions`] accepts.
 const MAX_WIDTH: f32 = 65_536.0;
 
+/// Growth of the distance from one pixel to the next that is too steep for a bar that widens: about 1 at the end of an
+/// upright stub, less than 0.5 where a bar widens by 1 pixel in 2.
+const RISE: f32 = 0.75;
+
 /// Which regions [`thin_regions`] reports; the default is all of them. The options apply to the foreground and to the
 /// background separately, in the order of the fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,16 +36,13 @@ pub struct ThinOptions {
 /// for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThinRegion {
-    /// Width in pixels: `2 * d - 1`, where `d` is the largest distance from a counting pixel of the region to the nearest
-    /// pixel on the other side of the edge, between pixel centres. A pixel counts if it is more than a quarter of the
-    /// width asked for plus one pixel away from every disc that fits, so the place where a thin bar widens into a thick
-    /// part does not make the bar wider.
+    /// Width in pixels, between pixel centres: `2 * d - 1`, where `d` is the distance from [`location`](Self::location)
+    /// to the nearest pixel on the other side of the edge. It is a measure for display, not a guarantee: see the limits
+    /// in [`thin_regions`].
     ///
-    /// An upright bar of `w` pixels has the width `w` if `w` is odd and `w - 1` if it is even. A round spot with an even
-    /// diameter measures up to 2.4 pixels less than its diameter, because no pixel lies at its centre. In a stub or
-    /// notch that is hardly long enough to be reported only the pixels at its end count: it measures less than its width.
+    /// An upright bar of `w` pixels has the width `w` if `w` is odd and `w - 1` if it is even.
     pub width: f32,
-    /// The counting pixel `(x, y)` at that distance, the first one in reading order.
+    /// The pixel `(x, y)` where the width was measured.
     pub location: (u32, u32),
     /// Number of pixels.
     pub area: u32,
@@ -115,25 +116,94 @@ impl Side {
             )])
         });
         let (labels, stats) = connected_components_with_stats(&thin, Connectivity::Eight);
-        // The disc also misses the tip of a corner, up to 0.21 widths deep if the corner is 90 degrees or more.
-        let corner = radius + width / 4.0 + 1.0;
-        let mut deepest = vec![Deepest::default(); stats.len()];
-        let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
-        for ((x, y), label) in pixels.zip(labels).filter(|(_, label)| *label != 0) {
-            let i = self.index(x, y);
-            if away[i] > corner {
-                deepest[label as usize - 1].add((x, y), depth[i]);
-            }
-        }
-        select(&stats, &deepest, options)
+        let residue = Residue {
+            side: self,
+            size,
+            labels: &labels,
+            depth: &depth,
+            away: &away,
+            corner: counting_distance(width),
+        };
+        select(&stats, &residue.measures(stats.len()), options)
     }
 }
 
-/// The largest distance from the other side among the counting pixels of a region, 0 if it has none.
+/// A thin pixel counts if it is farther than this from every centre of a disc. The disc also misses the tip of a corner, up
+/// to 0.21 widths deep if the corner is 90 degrees or more.
+fn counting_distance(width: f32) -> f32 {
+    width / 2.0 + width / 4.0 + 1.0
+}
+
+/// The pixels that no disc covers, in regions.
+struct Residue<'a> {
+    side: &'a Side,
+    /// Size of the mask.
+    size: (u32, u32),
+    /// Region of every pixel of the mask, 0 for none.
+    labels: &'a [u32],
+    /// Distance from the other side, in the pixels of `side`.
+    depth: &'a [f32],
+    /// Distance from the nearest centre of a disc, in the pixels of `side`.
+    away: &'a [f32],
+    /// The [`counting_distance`].
+    corner: f32,
+}
+
+impl Residue<'_> {
+    /// The pixels of the regions in reading order, with the number of their region from 0 on.
+    fn pixels(&self) -> impl Iterator<Item = ((u32, u32), usize)> {
+        let (w, h) = self.size;
+        let pixels = (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)));
+        let labelled = pixels.zip(self.labels).filter(|(_, label)| **label != 0);
+        labelled.map(|(pixel, label)| (pixel, *label as usize - 1))
+    }
+
+    /// The neighbours of a pixel in its region. Regions never touch, so they are all its neighbours with a label.
+    fn neighbours(&self, (x, y): (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
+        let (w, h) = self.size;
+        let rows = y.saturating_sub(1)..(y + 2).min(h);
+        let around =
+            rows.flat_map(move |v| (x.saturating_sub(1)..(x + 2).min(w)).map(move |u| (u, v)));
+        around.filter(move |(u, v)| {
+            (*u, *v) != (x, y) && self.labels[*v as usize * w as usize + *u as usize] != 0
+        })
+    }
+
+    fn depth(&self, (x, y): (u32, u32)) -> f32 {
+        self.depth[self.side.index(x, y)]
+    }
+
+    fn counts(&self, (x, y): (u32, u32)) -> bool {
+        self.away[self.side.index(x, y)] > self.corner
+    }
+
+    /// Measures the `regions` regions.
+    fn measures(&self, regions: usize) -> Vec<Measure> {
+        let mut measures = vec![Measure::default(); regions];
+        for (pixel, region) in self.pixels() {
+            let depth = self.depth(pixel);
+            measures[region].whole.add(pixel, depth);
+            if self.counts(pixel) {
+                measures[region].counting.add(pixel, depth);
+            }
+        }
+        for (pixel, region) in self.pixels() {
+            let (measure, depth) = (&mut measures[region], self.depth(pixel));
+            let top = measure.counting.depth;
+            if self.counts(pixel) {
+                measure.settled |= depth == top && self.neighbours(pixel).all(|n| self.counts(n));
+            } else if top > 0.0 && depth > top + RISE {
+                measure.rises |= self.neighbours(pixel).any(|n| self.counts(n));
+            }
+        }
+        measures
+    }
+}
+
+/// The largest distance from the other side among some pixels, 0 without any, and the first pixel at that distance.
 #[derive(Clone, Copy, Default)]
 struct Deepest {
     depth: f32,
-    /// The first pixel at `depth`.
     location: (u32, u32),
 }
 
@@ -145,17 +215,48 @@ impl Deepest {
     }
 }
 
+/// What the width of a region is taken from.
+///
+/// Its counting pixels leave out the place where a thin bar widens into a thick part. In a short stub they are only the
+/// pixels near its end, where the distance is still growing: then the whole region is measured.
+#[derive(Clone, Copy, Default)]
+struct Measure {
+    counting: Deepest,
+    whole: Deepest,
+    /// A deepest counting pixel has only counting pixels around it.
+    settled: bool,
+    /// Next to a counting pixel the region is deeper by more than [`RISE`] than all counting pixels.
+    rises: bool,
+}
+
+impl Measure {
+    fn deepest(&self) -> Deepest {
+        if self.settled && !self.rises {
+            self.counting
+        } else {
+            self.whole
+        }
+    }
+}
+
 /// The regions that have a counting pixel and that `options` keeps, the thinnest first.
-fn select(stats: &[ComponentStats], deepest: &[Deepest], options: &ThinOptions) -> Vec<ThinRegion> {
+fn select(
+    stats: &[ComponentStats],
+    measures: &[Measure],
+    options: &ThinOptions,
+) -> Vec<ThinRegion> {
     let mut regions: Vec<ThinRegion> = stats
         .iter()
-        .zip(deepest)
-        .filter(|(stats, deepest)| deepest.depth > 0.0 && stats.area >= options.min_area)
-        .map(|(stats, deepest)| ThinRegion {
-            width: 2.0 * deepest.depth - 1.0,
-            location: deepest.location,
-            area: stats.area,
-            bbox: stats.bbox,
+        .zip(measures)
+        .filter(|(stats, measure)| measure.counting.depth > 0.0 && stats.area >= options.min_area)
+        .map(|(stats, measure)| {
+            let Deepest { depth, location } = measure.deepest();
+            ThinRegion {
+                width: 2.0 * depth - 1.0,
+                location,
+                area: stats.area,
+                bbox: stats.bbox,
+            }
         })
         .collect();
     regions.sort_by(|a, b| a.width.total_cmp(&b.width));
@@ -166,17 +267,31 @@ fn select(stats: &[ComponentStats], deepest: &[Deepest], options: &ThinOptions) 
 /// Finds the parts of a mask that are thinner than `width` pixels, and the gaps in its background that are.
 ///
 /// Every non-zero pixel is foreground, and everything outside the picture is background. A part is thin if no disc
-/// `width` pixels across that lies inside the shape covers it. Such a disc misses the tips of corners too: a tip is
-/// reported if it reaches more than a quarter of `width` plus one pixel away from the disc, which that of a corner of 90
-/// degrees or more does not, and that of a corner of 30 degrees does. For the same reason a thin bridge between two thick
-/// parts, or a gap that is open at both ends, is reported only if it is longer than about half of `width` plus two pixels.
+/// `width` pixels across that lies inside the shape covers it; thin pixels that touch, also diagonally, are one region.
 ///
-/// The widths are exact to about one pixel. An upright bar is reported if its [`ThinRegion::width`] is less than
-/// `width`; for an even `width` that includes a bar of just that many pixels, which measures one less. A round spot one
-/// pixel wider than `width` may be reported as well. Nothing is thinner than one pixel: a `width` up to 1 gives an empty
-/// report.
+/// Such a disc misses the tips of corners too. A thin pixel therefore counts only if its distance to the nearest place
+/// where the centre of a disc fits, less half of `width`, is more than a quarter of `width` plus one pixel. A region
+/// without a counting pixel is not reported. The width of a region is taken at its counting pixels, so a thick part that
+/// a bar joins does not make it wider. If the distance to the edge is still growing where the counting pixels end, as in
+/// a short stub, it is taken over the whole region.
 ///
-/// The background is measured in a picture that is larger by half of `width` on each side.
+/// The background is measured in a picture that is larger by three quarters of `width` plus one pixel on each side.
+///
+/// # Limits of the measure
+///
+/// - The widths are exact to about one pixel. An upright bar is reported if its [`ThinRegion::width`] is less than
+///   `width`; for an even `width` that includes a bar of just that many pixels, which measures one less.
+/// - Nothing is thinner than one pixel: a `width` up to 1 gives an empty report.
+/// - A part that widens gradually can read too large, the more so the larger `width` is against the part: for a `width`
+///   of 16 a bar of 3 pixels that widens by 1 pixel in 2 on each side reads 7.2, however long it is. A short straight part
+///   beside a widening can read as large as the widening.
+/// - A short part is not reported. An upright stub, or a notch closed at one end, up to about half of `width` wide is
+///   reported from a length of about a quarter of `width` plus 3 pixels on; one nearly as wide as `width` has to be
+///   longer (9 pixels for a `width` of 12, 16 for 24), and so has a bridge between two thick parts, or a gap open at both
+///   ends (7, 7 and 11 pixels for a bridge of 3 pixels and a `width` of 6, 9 and 12).
+/// - A short tilted stub can read low, by up to about half its width.
+/// - A disc reads up to 2.5 pixels low, and one whose diameter is `width` or a pixel more may be reported.
+/// - Corners of 90 degrees or more are not reported, tips of 45 degrees or less are; in between it depends on `width`.
 ///
 /// # Panics
 ///
@@ -219,8 +334,8 @@ pub fn thin_regions(mask: &GrayImage, width: f32, options: &ThinOptions) -> Thin
     if size.0 == 0 || size.1 == 0 {
         return ThinReport::default();
     }
-    // A disc whose centre is outside the frame covers pixels inside it up to its radius away.
-    let border = (width / 2.0).ceil() as u32;
+    // The centre of a disc may be outside the frame, up to the distance at which a pixel starts to count.
+    let border = counting_distance(width).ceil() as u32;
     let measure = |side: Side| side.regions(size, width, options);
     ThinReport {
         foreground: measure(Side::new(mask, true, 1)),

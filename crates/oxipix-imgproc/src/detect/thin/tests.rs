@@ -40,9 +40,8 @@ fn sweep() -> impl Iterator<Item = (i64, i64)> {
 /// Exactly one region of `w` pixels if that is thinner than `t`, else none.
 fn assert_one(regions: &[ThinRegion], w: i64, t: i64) {
     let expected = Some(measured(w)).filter(|width| *width < t as f32);
-    let found: Vec<f32> = regions.iter().map(|r| r.width).collect();
     assert_eq!(
-        found,
+        widths(regions),
         expected.into_iter().collect::<Vec<_>>(),
         "w {w}, t {t}"
     );
@@ -123,25 +122,24 @@ fn nothing_is_thin(
     assert_eq!(thin(&mask(40, 30, inside), t), ThinReport::default());
 }
 
-/// Criterion: a disc of diameter D above t gives nothing, one below t gives one region of width D, within one pixel. An
-/// even D measures up to 2.4 pixels less, because no pixel lies at the centre.
+/// Criterion: a disc of diameter D below t gives one region, one of D at least t + 2 gives none; its width is at most D and
+/// less than 2.5 pixels below it, wherever the centre lies. Away from the centre of a pixel a disc of
+/// diameter 1 may hold no pixel at all.
 #[test]
-fn a_spot_is_thin_below_the_width_within_one_pixel() {
-    for (t, d) in sweep() {
-        let centre = (d + 5) as f64 / 2.0;
-        let img = mask(d as u32 + 6, d as u32 + 6, |x, y| {
-            (x as f64 - centre).hypot(y as f64 - centre) < d as f64 / 2.0
+fn a_disc_is_thin_below_the_width() {
+    let places = [(0.0, 0.0), (0.2, 0.0), (0.4, 0.4), (0.5, 0.0), (0.5, 0.5)];
+    let discs = (1..=41).flat_map(|d| places.map(|place| (d, place)));
+    for (d, (dx, dy)) in discs.filter(|(d, place)| *d > 1 || *place == (0.0, 0.0)) {
+        let centre = (d / 2 + 3) as f64;
+        let img = mask(d as u32 + 8, d as u32 + 8, |x, y| {
+            (x as f64 - centre - dx).hypot(y as f64 - centre - dy) < d as f64 / 2.0
         });
-        let found = thin(&img, t as f32).foreground;
-        assert!(d >= t || found.len() == 1, "d {d}, t {t}");
-        assert!(d <= t + 1 || found.is_empty(), "d {d}, t {t}");
-        let tolerance = if d % 2 == 1 { 1.0 } else { 2.4 };
-        assert!(
-            found
-                .iter()
-                .all(|r| (r.width - d as f32).abs() <= tolerance),
-            "d {d}, t {t}"
-        );
+        let found = thin(&img, (d + 1) as f32).foreground;
+        assert_eq!(found.len(), 1, "d {d}, centre {dx} {dy}");
+        let low = d as f32 - found[0].width;
+        assert!((0.0..2.5).contains(&low), "d {d}, centre {dx} {dy}");
+        let wider = thin(&img, (d - 2).max(1) as f32);
+        assert!(wider.foreground.is_empty(), "d {d}, centre {dx} {dy}");
     }
 }
 
@@ -160,20 +158,6 @@ fn a_sharp_corner_is_one_thin_region() {
     assert!(tip.width < 8.0 && tip.bbox.2 < 20);
 }
 
-/// Two thick parts joined by a bridge 3 pixels high: as long as the tip of a corner may be, it is not reported.
-#[rstest]
-#[case::short(5, 0)]
-#[case::long(10, 1)]
-fn a_bridge_is_reported_from_half_the_width_on(#[case] long: i64, #[case] regions: usize) {
-    let img = mask(70, 40, |x, y| {
-        let bridge = within((25, 18, long, 3), x, y);
-        bridge || within((5, 9, 20, 21), x, y) || within((25 + long, 9, 20, 21), x, y)
-    });
-    let found = thin(&img, 9.0).foreground;
-    assert_eq!(found.len(), regions);
-    assert!(found.iter().all(|r| r.width == 3.0));
-}
-
 /// Criterion: a bar of 3 x 12 pixels that joins two squares of 20 pixels is one region of width 3 for t = 6.
 #[test]
 fn a_bridge_between_squares_has_its_own_width() {
@@ -187,38 +171,158 @@ fn a_bridge_between_squares_has_its_own_width() {
     assert!(report.background.is_empty());
 }
 
-/// A bar of 3 pixels that widens by one pixel per column into a block. The region reaches into the join, 7 pixels high,
-/// where the distance is largest (4.66 pixels wide), but the width is taken at the counting pixels only: the bar's.
-#[test]
-fn a_rounded_join_does_not_widen_a_bar() {
-    let img = mask(90, 60, |x, y| {
-        let half = 1 + (x - 29).max(0) / 2;
-        (5..80).contains(&x) && (y - 30).abs() <= half.min(20)
+/// Criterion: a bar of 3 pixels that widens at 1 in 2 into a block, with a straight part of at least 7 pixels, has the width
+/// 3 for t = 9; so has one that widens at 1 in 1, whatever t is. For t = 16 the widening is measured, however long the bar.
+#[rstest]
+#[case::one_in_two(2, 9.0, 7, 3.0)]
+#[case::one_in_two_and_long(2, 9.0, 60, 3.0)]
+#[case::one_in_one(1, 9.0, 7, 3.0)]
+#[case::one_in_one_and_wide(1, 40.0, 14, 3.0)]
+#[case::too_gradual_for_the_width(2, 16.0, 60, 7.246_211)]
+fn a_bar_that_widens(
+    #[case] columns: i64,
+    #[case] t: f32,
+    #[case] straight: i64,
+    #[case] width: f32,
+) {
+    let img = mask(200, 130, |x, y| {
+        let past = (x - 4 - straight).max(0);
+        (5..190).contains(&x) && (y - 65).abs() <= (1 + (past + columns - 1) / columns).min(55)
     });
-    let found = thin(&img, 9.0).foreground;
-    assert_eq!(found.len(), 1);
-    let ThinRegion {
-        width,
-        location,
-        bbox,
-        ..
-    } = found[0];
-    assert_eq!((width, location, bbox), (3.0, (6, 30), (5, 27, 29, 7)));
+    assert_eq!(widths(&thin(&img, t).foreground), [width]);
 }
 
-/// A stub 5 pixels wide on a block: only the pixels near its end count while it is short, so it measures less than 5.
+/// The widths of the regions in their order.
+fn widths(regions: &[ThinRegion]) -> Vec<f32> {
+    regions.iter().map(|region| region.width).collect()
+}
+
+/// A stub on a block, `w` pixels wide and `long` pixels long.
+fn stub(w: i64, long: i64) -> GrayImage {
+    mask(110, 100, |x, y| {
+        within((10, 15, 40, 70), x, y) || within((50, 40, long, w), x, y)
+    })
+}
+
+/// The picture with foreground and background exchanged, in a frame of background.
+fn negative(img: &GrayImage) -> GrayImage {
+    let (w, h) = img.dimensions();
+    mask(w, h, |x, y| {
+        within((3, 3, i64::from(w) - 6, i64::from(h) - 6), x, y)
+            && img.get_pixel(x as u32, y as u32).0[0] == 0
+    })
+}
+
+/// Criterion: a stub 5 pixels wide is reported for t = 6 from a length of 6 on, with the width 5; one 9 wide for t = 12 from
+/// a length of 7 on, with the width 7 at 7 and 9 from 8 on. The same as notches, in the background.
 #[rstest]
-#[case(5, &[])]
-#[case(6, &[1.0])]
-#[case(7, &[3.0])]
-#[case(8, &[5.0])]
-#[case(30, &[5.0])]
-fn a_short_stub_is_measured_near_its_end(#[case] long: i64, #[case] expected: &[f32]) {
-    let img = mask(90, 80, |x, y| {
-        within((10, 10, 40, 60), x, y) || within((50, 36, long, 5), x, y)
+#[case::five(5, 6.0, 6, 6)]
+#[case::nine(9, 12.0, 7, 8)]
+fn stubs_and_notches_have_their_width_from_a_length_on(
+    #[case] w: i64,
+    #[case] t: f32,
+    #[case] reported: i64,
+    #[case] exact: i64,
+) {
+    for long in (2..=14).chain([25, 40]) {
+        let expected = match long {
+            _ if long < reported => vec![],
+            _ if long < exact => vec![7.0],
+            _ => vec![w as f32],
+        };
+        let img = stub(w, long);
+        assert_eq!(widths(&thin(&img, t).foreground), expected, "stub {long}");
+        let gaps = thin(&negative(&img), t).background;
+        assert_eq!(widths(&gaps), expected, "notch {long}");
+    }
+}
+
+/// The shortest stub of a width that is reported, and the shortest bridge of 3 pixels between two blocks.
+#[rstest]
+#[case::thin(3, 12.0, 6)]
+#[case::thin_for_a_wide_disc(6, 24.0, 9)]
+#[case::nearly_as_wide(11, 12.0, 9)]
+#[case::nearly_as_wide_as_a_wide_disc(23, 24.0, 16)]
+fn a_short_stub_is_not_reported(#[case] w: i64, #[case] t: f32, #[case] shortest: i64) {
+    let found = |long| thin(&stub(w, long), t).foreground.len();
+    assert_eq!((found(shortest - 1), found(shortest)), (0, 1));
+}
+
+#[rstest]
+#[case(6.0, 7)]
+#[case(9.0, 7)]
+#[case(12.0, 11)]
+fn a_short_bridge_is_not_reported(#[case] t: f32, #[case] shortest: i64) {
+    let found = |long| {
+        let img = mask(110, 90, |x, y| {
+            let blocks = within((10, 20, 40, 50), x, y) || within((50 + long, 20, 40, 50), x, y);
+            blocks || within((50, 44, long, 3), x, y)
+        });
+        widths(&thin(&img, t).foreground)
+    };
+    assert_eq!((found(shortest - 1), found(shortest)), (vec![], vec![3.0]));
+}
+
+/// Criterion: a stub 9 pixels wide and 8 long, tilted by 11 degrees, reads more than 6 for t = 10, and never 1. Its deepest
+/// counting pixel is a corner pixel with counting neighbours only, and the region is deeper beside them. When it is 6
+/// long the distance grows slowly from the corner, but no deepest counting pixel lies among counting pixels only.
+#[rstest]
+#[case::the_distance_rises(8.0, 7.944_272)]
+#[case::the_counting_pixels_end(6.0, 5.0)]
+fn a_tilted_stub_is_not_measured_at_its_corner(#[case] long: f64, #[case] width: f32) {
+    let (sin, cos) = 11f64.to_radians().sin_cos();
+    let img = mask(90, 90, |x, y| {
+        let (dx, dy) = (x as f64 - 42.3, y as f64 - 42.2);
+        let (along, across) = (dx * cos + dy * sin, (dy * cos - dx * sin).abs());
+        let block = (-26.0..0.0).contains(&along) && across < 26.0;
+        block || ((0.0..long).contains(&along) && across <= 4.5)
     });
-    let found: Vec<f32> = thin(&img, 6.0).foreground.iter().map(|r| r.width).collect();
-    assert_eq!(found, expected);
+    assert_eq!(widths(&thin(&img, 10.0).foreground), [width]);
+}
+
+/// Criterion: a picture of 5 x 40 foreground pixels is one region of width 5 for t = 9.
+#[test]
+fn a_full_picture_is_a_shape() {
+    let report = thin(&mask(5, 40, |_, _| true), 9.0);
+    let whole = ThinRegion {
+        width: 5.0,
+        location: (2, 2),
+        area: 200,
+        bbox: (0, 0, 5, 40),
+    };
+    assert_eq!(report.foreground, [whole]);
+    assert!(report.background.is_empty());
+}
+
+/// Criterion: a corner of 90 degrees is never reported, however it is turned; a tip of 45 degrees is; one of 60 degrees
+/// depends on t.
+#[rstest]
+#[case::right(90.0, 2..=20, false)]
+#[case::sharp(45.0, 2..=20, true)]
+#[case::between_and_small(60.0, 2..=4, false)]
+#[case::between(60.0, 5..=20, true)]
+fn corners_are_reported_by_their_angle(
+    #[case] degrees: f64,
+    #[case] range: std::ops::RangeInclusive<i64>,
+    #[case] reported: bool,
+) {
+    let half = (degrees / 2.0).to_radians();
+    // The turned right angles; the sharp ones point to the left.
+    let turns = if reported || degrees < 90.0 {
+        vec![0.0]
+    } else {
+        vec![0.0, 9.0, 21.0, 30.0, 45.0]
+    };
+    for (t, turn) in range.flat_map(|t| turns.iter().map(move |turn| (t, *turn))) {
+        let img = mask(130, 130, |x, y| {
+            let (dx, dy) = ((x - 30) as f64, (y - 65) as f64);
+            let angle = dy.atan2(dx) - f64::to_radians(turn);
+            angle.abs() <= half + 1e-9 && dx.hypot(dy) < 80.0
+        });
+        let near = |r: &ThinRegion| r.bbox.0 < 32 && (50..80).contains(&r.bbox.1);
+        let found = thin(&img, t as f32).foreground.iter().any(near);
+        assert_eq!(found, reported, "t {t}, turned by {turn}");
+    }
 }
 
 /// The frame cuts a shape off: bars along it and up to it have the width that is in the picture.
@@ -311,6 +415,120 @@ fn the_uncovered_pixels_are_those_of_an_opening_by_a_disc(
         .collect();
     assert!(!found.is_empty());
     assert_eq!(found, uncovered(inside, (37, 29), radius));
+}
+
+/// The report of one side of the edge by its definition: every distance is searched for, pixel by pixel.
+fn by_definition(
+    side: impl Fn(i64, i64) -> bool,
+    size: (i64, i64),
+    t: f32,
+    margin: i64,
+) -> Vec<(f32, (u32, u32))> {
+    let reach = t.ceil() as i64;
+    let area = |out: i64| {
+        (-out..size.1 + out).flat_map(move |y| (-out..size.0 + out).map(move |x| (x, y)))
+    };
+    let nearest = |(x, y): (i64, i64), to: &[(i64, i64)]| {
+        let squares = to.iter().map(|(u, v)| (x - u).pow(2) + (y - v).pow(2));
+        squares.min().map_or(f32::INFINITY, |d| (d as f32).sqrt())
+    };
+    let other: Vec<_> = area(2 * reach).filter(|(x, y)| !side(*x, *y)).collect();
+    let centres: Vec<_> = area(reach)
+        .filter(|p| nearest(*p, &other) > t / 2.0)
+        .collect();
+    let inner = |x: i64, w: i64| x >= margin && x < w - margin;
+    let left: Vec<_> = uncovered(&side, size, t / 2.0)
+        .into_iter()
+        .filter(|(x, y)| inner(*x, size.0) && inner(*y, size.1))
+        .collect();
+    let picture = mask(size.0 as u32, size.1 as u32, |x, y| left.contains(&(x, y)));
+    let (labels, stats) = connected_components_with_stats(&picture, Connectivity::Eight);
+    let mut found: Vec<(f32, (u32, u32))> = (1..=stats.len() as u32)
+        .filter_map(|label| {
+            let pixels: Vec<_> = left
+                .iter()
+                .filter(|(x, y)| labels[(y * size.0 + x) as usize] == label)
+                .map(|p| {
+                    (
+                        *p,
+                        nearest(*p, &other),
+                        nearest(*p, &centres) - t / 2.0 > t / 4.0 + 1.0,
+                    )
+                })
+                .collect();
+            width_by_definition(&pixels)
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found
+}
+
+/// A pixel of a region, its distance from the other side, and whether it counts.
+type Pixel = ((i64, i64), f32, bool);
+
+/// The pixels of `region` that touch a pixel of it that counts (or that does not).
+fn touching(region: &[Pixel], counts: bool) -> Vec<Pixel> {
+    let near = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) == 1;
+    let others: Vec<_> = region.iter().filter(|q| q.2 == counts).collect();
+    let touches = |p: &&Pixel| others.iter().any(|q| near(p.0, q.0));
+    region.iter().filter(touches).copied().collect()
+}
+
+/// Width and place of a region from its pixels in reading order.
+fn width_by_definition(region: &[Pixel]) -> Option<(f32, (u32, u32))> {
+    let largest = |pixels: &[Pixel]| pixels.iter().map(|p| p.1).max_by(f32::total_cmp);
+    let (counting, rest): (Vec<Pixel>, Vec<Pixel>) = region.iter().partition(|p| p.2);
+    let m = largest(&counting)?;
+    let at_m = |pixels: &[Pixel]| pixels.iter().filter(|p| p.2 && p.1 == m).count();
+    let mut beside = touching(region, true);
+    beside.retain(|p| rest.contains(p));
+    let rises = largest(&beside).is_some_and(|b| b > m + 0.75);
+    let from = if rises || at_m(&touching(region, false)) == at_m(region) {
+        region
+    } else {
+        &counting
+    };
+    let top = largest(from)?;
+    let (place, ..) = from.iter().find(|p| p.1 == top)?;
+    Some((2.0 * top - 1.0, (place.0 as u32, place.1 as u32)))
+}
+
+/// Criterion: a fractional t, and a margin above 0, follow the definition of the width too.
+#[rstest]
+fn regions_are_measured_as_defined(
+    #[values(4.5, 6.0, 7.3)] t: f32,
+    #[values(0, 4)] margin: u32,
+    #[values(5, 8)] seed: u32,
+) {
+    let picture = crate::blur::box_blur(&noise(41, 37, seed), 2);
+    let img = crate::threshold::threshold_binary(&picture, 127);
+    let options = ThinOptions { margin, ..ALL };
+    let report = thin_regions(&img, t, &options);
+    for (regions, foreground) in [(report.foreground, true), (report.background, false)] {
+        let side = |x: i64, y: i64| {
+            let framed = (0..41).contains(&x) && (0..37).contains(&y);
+            (framed && img.get_pixel(x as u32, y as u32).0[0] != 0) == foreground
+        };
+        let found: Vec<_> = regions.iter().map(|r| (r.width, r.location)).collect();
+        assert!(!found.is_empty());
+        assert_eq!(found, by_definition(side, (41, 37), t, margin.into()));
+    }
+}
+
+/// The margin leaves two rows of a stub of 5. Their distances are still those in the whole picture.
+#[rstest]
+#[case::none(0, 5.0, (40, 5))]
+#[case::across_the_stub(43, 3.0, (43, 2))]
+#[case::one_row(44, 1.0, (44, 1))]
+fn a_margin_is_taken_off_before_the_width(
+    #[case] margin: u32,
+    #[case] width: f32,
+    #[case] rows: (u32, u32),
+) {
+    let options = ThinOptions { margin, ..ALL };
+    let found = thin_regions(&stub(5, 12), 6.5, &options).foreground;
+    assert_eq!(widths(&found), [width]);
+    assert_eq!((found[0].bbox.1, found[0].bbox.3), rows);
 }
 
 /// Criterion: equal inputs give identical reports.
