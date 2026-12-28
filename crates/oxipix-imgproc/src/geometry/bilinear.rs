@@ -259,12 +259,18 @@ impl<'a, const C: usize> Source<'a, C> {
     /// up to seven pixels after them are written too, with any value: a whole register is one write.
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    pub(crate) fn along(&self, line: (simd::Line, usize, usize), out: &mut [Dest]) -> bool {
+    pub(crate) fn along(
+        &self,
+        line: (simd::Line, usize, usize),
+        taps: &mut Taps<C>,
+        out: &mut [Dest],
+    ) -> bool {
         (C == 3 || C == 4) && self.wide && {
             let picture =
                 simd::Picture::new(self.pixels.as_flattened(), self.width, self.step.1 * C);
+            let near = (!self.small).then_some(&mut taps.near);
             // SAFETY: `wide` says that the processor has the kernel and that it takes the picture.
-            unsafe { simd::along::<C>(picture, self.last, line, self.small, out) };
+            unsafe { simd::along::<C>(picture, self.last, line, near, out) };
             true
         }
     }

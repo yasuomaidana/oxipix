@@ -123,8 +123,8 @@ pub(crate) unsafe fn blend<const C: usize>(
 
 /// Fills the first `n` pixels of `out`, those of a destination row from column `start` on, from the positions of
 /// `line`, all inside the picture, with the AVX2 kernel; `C` is 3 or 4 and `last` the largest top-left neighbour.
-/// Up to seven pixels after them are written too, with any value, where `out` holds them. With `registers` the
-/// neighbours of a group go straight into registers; without, those of a chunk are collected first.
+/// Up to seven pixels after them are written too, with any value, where `out` holds them. Without `near` the
+/// neighbours of a group go straight into registers; with it, those of a chunk are collected there first.
 ///
 /// # Safety
 ///
@@ -135,11 +135,11 @@ pub(crate) unsafe fn along<const C: usize>(
     picture: Picture,
     last: (u32, u32),
     line: (Line, usize, usize),
-    registers: bool,
+    near: Option<&mut Near>,
     out: &mut [std::mem::MaybeUninit<u8>],
 ) {
     // SAFETY: AVX2 was detected, says the caller.
-    unsafe { affine::along::<C>(picture, last, line, registers, out) }
+    unsafe { affine::along::<C>(picture, last, line, near, out) }
 }
 
 /// [`affine::span`].

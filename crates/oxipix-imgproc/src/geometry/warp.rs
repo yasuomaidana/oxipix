@@ -81,7 +81,7 @@ fn fill_row<const C: usize>(
         #[cfg(target_arch = "x86_64")]
         let reach = &mut row[span.start * C..room * C];
         #[cfg(target_arch = "x86_64")]
-        let done = source.along((line, span.start, span.len()), reach);
+        let done = source.along((line, span.start, span.len()), taps, reach);
         let (before, rest) = row.split_at_mut(span.start * C);
         let (inside, after) = rest.split_at_mut(span.len() * C);
         if !black {
