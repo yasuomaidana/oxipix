@@ -47,7 +47,7 @@ def matrix(count):
 
 def main():
     values = request()
-    values["matrix"] = json.dumps({"include": matrix(len(cells.pairs(values["kernels"])))})
+    values["matrix"] = json.dumps({"include": matrix(len(cells.timed_pairs(values["kernels"])))})
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         out.writelines(f"{k}={v}\n" for k, v in values.items())
     print(values)
