@@ -7,6 +7,12 @@ on:
     branches: [develop, main, "feature/**", "OXI-*"]
   pull_request:
 
+# A new push to a pull request or to its OXI-* branch cancels the outdated run of the same event. Every other
+# run (main, develop, feature/**) has a group of its own: never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || startsWith(github.ref, 'refs/heads/OXI-') && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   LOOM_GATE_REV: b3dd79d0190b29fe9815b21b30ca22c402c6f2be

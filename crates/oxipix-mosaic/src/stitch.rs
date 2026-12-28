@@ -1,9 +1,12 @@
 //! Image stitching and multi-frame feathered composition.
 
+mod blend;
+mod frames;
+mod pair;
+
 use super::error::MosaicError;
 use super::registration::OverlapAxis;
-use image::{Rgba, RgbaImage};
-use oxipix_core::rows::for_each_band;
+use image::RgbaImage;
 
 /// Merges two vertically overlapping document image sections into a unified canvas.
 pub fn stitch_pair_vertical(
@@ -47,50 +50,6 @@ fn check_dimensions(
     })
 }
 
-/// Where two sections sit on the shared canvas.
-struct PairLayout {
-    axis: OverlapAxis,
-    /// Overlap clamped to both sections' extents along the axis.
-    overlap: u32,
-    /// Position along the axis where the second section starts.
-    seam_start: u32,
-    width: u32,
-    height: u32,
-}
-
-impl PairLayout {
-    fn new(first: &RgbaImage, second: &RgbaImage, overlap: u32, axis: OverlapAxis) -> Self {
-        let (w1, h1) = first.dimensions();
-        let (w2, h2) = second.dimensions();
-        // Along the axis the extents add up minus the overlap; across it the larger one wins.
-        let (extent1, extent2, across) = match axis {
-            OverlapAxis::Vertical => (h1, h2, w1.max(w2)),
-            OverlapAxis::Horizontal => (w1, w2, h1.max(h2)),
-        };
-        let overlap = overlap.min(extent1).min(extent2);
-        let along = extent1 + extent2 - overlap;
-        let (width, height) = match axis {
-            OverlapAxis::Vertical => (across, along),
-            OverlapAxis::Horizontal => (along, across),
-        };
-        Self {
-            axis,
-            overlap,
-            seam_start: extent1 - overlap,
-            width,
-            height,
-        }
-    }
-
-    /// Canvas position of the second section's pixel `(x, y)` and its depth into the overlap.
-    fn place(&self, x: u32, y: u32) -> (u32, u32, u32) {
-        match self.axis {
-            OverlapAxis::Vertical => (x, self.seam_start + y, y),
-            OverlapAxis::Horizontal => (self.seam_start + x, y, x),
-        }
-    }
-}
-
 /// Cross-fades `second` over `first` along `axis`; the overlap is clamped to both extents.
 fn stitch_pair(
     first: &RgbaImage,
@@ -99,44 +58,23 @@ fn stitch_pair(
     axis: OverlapAxis,
 ) -> Result<RgbaImage, MosaicError> {
     check_dimensions(first, second, axis)?;
-    let layout = PairLayout::new(first, second, overlap, axis);
-
-    let mut canvas = RgbaImage::from_pixel(layout.width, layout.height, Rgba([255, 255, 255, 255]));
-    image::imageops::replace(&mut canvas, first, 0, 0);
-
-    for (x, y, pixel) in second.enumerate_pixels() {
-        let (canvas_x, canvas_y, depth) = layout.place(x, y);
-        let out = if depth < layout.overlap {
-            let alpha = depth as f32 / layout.overlap as f32;
-            feather(canvas.get_pixel(canvas_x, canvas_y), pixel, alpha)
-        } else {
-            *pixel
-        };
-        canvas.put_pixel(canvas_x, canvas_y, out);
-    }
-
-    Ok(canvas)
-}
-
-/// Linear blend of the colour channels; the result is opaque.
-fn feather(below: &Rgba<u8>, above: &Rgba<u8>, alpha: f32) -> Rgba<u8> {
-    let mix = |c: usize| ((1.0 - alpha) * f32::from(below[c]) + alpha * f32::from(above[c])) as u8;
-    Rgba([mix(0), mix(1), mix(2), 255])
+    let (w1, h1) = first.dimensions();
+    let (w2, h2) = second.dimensions();
+    // Along the axis the extents add up minus the overlap; across it the larger one wins.
+    Ok(match axis {
+        OverlapAxis::Vertical => {
+            let overlap = overlap.min(h1).min(h2);
+            pair::stitch_down(first, second, overlap, (w1.max(w2), h1 + h2 - overlap))
+        }
+        OverlapAxis::Horizontal => {
+            let overlap = overlap.min(w1).min(w2);
+            pair::stitch_across(first, second, overlap, (w1 + w2 - overlap, h1.max(h2)))
+        }
+    })
 }
 
 /// Largest canvas `stitch_frames_feathered` will allocate, in pixels.
 const MAX_CANVAS_PIXELS: u64 = 1 << 29;
-
-/// A frame placed on the canvas: its pixels, size, canvas column of its first column and per-column weights.
-struct Placed<'a> {
-    raw: &'a [u8],
-    width: usize,
-    height: usize,
-    /// Canvas column of the frame's first column and the frame's first row in canvas rows.
-    origin: (usize, i64),
-    /// Distance in pixels from each column to the nearer vertical edge (at least 1).
-    edge: Vec<u32>,
-}
 
 /// Top-left corner and size of the canvas that holds every non-empty frame, checked against overflow.
 fn canvas_bounds(frames: &[(&RgbaImage, i64, i64)]) -> Result<(i64, i64, u32, u32), MosaicError> {
@@ -172,34 +110,6 @@ fn canvas_bounds(frames: &[(&RgbaImage, i64, i64)]) -> Result<(i64, i64, u32, u3
     Ok((left, top, w as u32, h as u32))
 }
 
-/// Adds the pixels of `frame` that lie on canvas row `y` to the running sums, weighted by how far each pixel is
-/// from its frame's edges (full weight at `blend` pixels or more; with `blend` of 0 the frame overwrites).
-fn accumulate_row(frame: &Placed, y: i64, blend: u32, sums: (&mut [f32], &mut [f32])) {
-    let fy = y - frame.origin.1;
-    if fy < 0 || fy >= frame.height as i64 {
-        return;
-    }
-    let fy = fy as usize;
-    let row_edge = (fy + 1).min(frame.height - fy) as u32;
-    let line = &frame.raw[fy * frame.width * 4..][..frame.width * 4];
-    let (colour, weight) = sums;
-    let start = frame.origin.0;
-    for (fx, pixel) in line.as_chunks::<4>().0.iter().enumerate() {
-        let cx = start + fx;
-        let w = if blend == 0 {
-            colour[cx * 3..][..3].fill(0.0);
-            weight[cx] = 0.0;
-            1.0
-        } else {
-            frame.edge[fx].min(row_edge).min(blend) as f32 / blend as f32
-        };
-        weight[cx] += w;
-        for (sum, c) in colour[cx * 3..][..3].iter_mut().zip(pixel) {
-            *sum += w * f32::from(*c);
-        }
-    }
-}
-
 /// Stitches multiple RGBA frames with pixel offsets and linear alpha feathering.
 ///
 /// Each frame's top-left corner goes to its `(x, y)` offset (negative offsets are fine; the canvas grows to
@@ -218,59 +128,18 @@ pub fn stitch_frames_feathered(
         });
     }
     let (left, top, width, height) = canvas_bounds(frames)?;
-    let placed: Vec<Placed> = frames
+    let placed: Vec<(&RgbaImage, usize, usize)> = frames
         .iter()
         .filter(|(img, _, _)| img.width() > 0 && img.height() > 0)
-        .map(|(img, ox, oy)| {
-            let w = img.width() as usize;
-            Placed {
-                raw: img.as_raw(),
-                width: w,
-                height: img.height() as usize,
-                origin: ((ox - left) as usize, *oy),
-                edge: (0..w).map(|x| (x + 1).min(w - x) as u32).collect(),
-            }
-        })
+        .map(|(img, ox, oy)| (*img, (ox - left) as usize, (oy - top) as usize))
         .collect();
-
-    let canvas_w = width as usize;
-    let mut out = vec![0u8; canvas_w * height as usize * 4];
-    for_each_band(&mut out, canvas_w * 4, |first, band| {
-        let mut colour = vec![0f32; canvas_w * 3];
-        let mut weight = vec![0f32; canvas_w];
-        for (k, row) in band.chunks_exact_mut(canvas_w * 4).enumerate() {
-            colour.fill(0.0);
-            weight.fill(0.0);
-            let y = top + (first + k) as i64;
-            for frame in &placed {
-                accumulate_row(frame, y, blend_width_px, (&mut colour, &mut weight));
-            }
-            let covered = row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(colour.as_chunks::<3>().0)
-                .zip(&weight);
-            for ((px, c), w) in covered {
-                if *w > 0.0 {
-                    let scale = 1.0 / w;
-                    px[..3]
-                        .iter_mut()
-                        .zip(c)
-                        .for_each(|(o, v)| *o = (v * scale + 0.5) as u8);
-                    px[3] = 255;
-                } else {
-                    px.fill(255);
-                }
-            }
-        }
-    });
-    Ok(RgbaImage::from_raw(width, height, out).expect("four bytes per canvas pixel"))
+    Ok(frames::stitch(&placed, (width, height), blend_width_px))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgba;
 
     fn solid(w: u32, h: u32, v: u8) -> RgbaImage {
         RgbaImage::from_pixel(w, h, Rgba([v, v, v, 255]))
@@ -299,6 +168,17 @@ mod tests {
         assert_eq!(out.get_pixel(6, 0), &Rgba([10, 10, 10, 255]));
         assert_eq!(out.get_pixel(0, 5), &Rgba([20, 20, 20, 255]));
         assert_eq!(out.get_pixel(0, 0), &Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn the_middle_of_a_shared_part_is_the_mean() {
+        let (a, b) = (solid(40, 30, 10), solid(40, 30, 21));
+        let out = stitch_frames_feathered(&[(&a, 0, 0), (&b, 0, 10)], 4).unwrap();
+        // Rows 13 to 26 are at least 4 pixels inside both frames.
+        assert_eq!(out.get_pixel(20, 13), &Rgba([16, 16, 16, 255]));
+        assert_eq!(out.get_pixel(0, 26), &Rgba([16, 16, 16, 255]));
+        assert_eq!(out.get_pixel(20, 10)[0], 12);
+        assert_eq!(out.get_pixel(20, 29)[0], 19);
     }
 
     #[test]

@@ -53,6 +53,10 @@ All notable changes to this project are documented here. The format follows
   `fft`, which is on by default. Add `"fft"` to your features to keep `imgproc::template::match_template`,
   `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`. Without it `zaft`, `novtb`, `core_affinity` and
   `winapi` are no longer dependencies. Nothing changes with default features (OXI-216).
+- Faster `mosaic` page functions with unchanged results (OXI-211): `unwarp_quad_rgba` of an upright quadrilateral copies rows,
+  `detect_strip_overlap_zmad` ranks the overlaps with integers and computes the exact score only for the best ones,
+  and `stitch_pair_vertical`, `stitch_pair_horizontal` and `stitch_frames_feathered` blend only the pixels that two
+  sections or frames share. With `parallel` all of them use several threads on large pictures.
 - Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
 - Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
 - Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).
