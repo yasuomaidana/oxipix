@@ -11,7 +11,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   than 256 MiB of votes are refused (OXI-219).
 - `hough::hough_sharpness`: the sum of the squared votes of every angle, from the same kernel. OpenCV has no counterpart
   (OXI-219).
-- `median::median_blur` with radius 1 uses AVX2 lanes on x86_64 CPUs that have them, detected at run time; the
 - `median::median_blur` with radius 1 and 2 uses AVX2 lanes on x86_64 CPUs that have them, detected at run time; the
   output is unchanged (OXI-173).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
