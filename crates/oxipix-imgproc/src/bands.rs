@@ -1,9 +1,11 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod lines;
 mod simd;
 
+pub(crate) use lines::Lines;
 pub(crate) use simd::{
-    OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
+    OutBuf, RowWork, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
 };
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
@@ -59,7 +61,7 @@ pub(crate) fn for_each_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    split(effective(threshold), out, row_len, work)
+    split(effective(threshold), out, row_len, work, false)
 }
 
 /// [`for_each_band`] for a kernel that stays on a rayon pool of one thread: the caller asked for one thread, so the
@@ -81,7 +83,7 @@ where
 {
     #[cfg(feature = "parallel")]
     if crate::rows::on_pool_thread() && rayon::current_num_threads() == 1 {
-        return simd::run_rows(out, effective(single), row_len, &work);
+        return simd::run_rows_on(out, effective(single), row_len, &work, false);
     }
     let _ = single;
     for_each_band(threshold, out, row_len, work)
@@ -101,7 +103,19 @@ pub(crate) fn for_each_short_band<'a, F>(
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
-    split(threshold, out, row_len, work)
+    split(threshold, out, row_len, work, false)
+}
+
+/// [`for_each_band`] for a kernel whose rows a pool thread takes a band at a time, like any other caller, on the
+/// portable path.
+#[inline(always)]
+pub(crate) fn for_each_taken_band<'a>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: &RowWork<'_>,
+) -> &'a mut [u8] {
+    split(effective(threshold), out, row_len, work, true)
 }
 
 /// [`for_each_band`] for a kernel that keeps to the threads of the caller's rayon pool. The Apple pool, which has a thread
@@ -127,7 +141,7 @@ where
     if crate::rows::on_pool_thread()
         || out.len() >= effective(threshold) && rayon::current_num_threads() < pool_threads()
     {
-        return simd::run_rows(out, effective(threshold), row_len, &work);
+        return simd::run_rows_on(out, effective(threshold), row_len, &work, false);
     }
     for_each_band(threshold, out, row_len, work)
 }
@@ -140,7 +154,13 @@ pub(crate) fn pool_threads() -> usize {
 
 /// The bands of [`for_each_band`] and [`for_each_short_band`].
 #[inline(always)]
-fn split<'a, F>(threshold: usize, out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+fn split<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+    taken: bool,
+) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
@@ -150,10 +170,10 @@ where
         target_vendor = "apple",
         not(test)
     ))]
-    if row_len > 0 && out.len() >= threshold {
+    if row_len > 0 && out.len() >= threshold && !crate::rows::on_single_thread_pool() {
         return dispatch_bands(out, row_len, work);
     }
-    simd::run_rows(out, threshold, row_len, &work)
+    simd::run_rows_on(out, threshold, row_len, &work, taken)
 }
 
 /// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).

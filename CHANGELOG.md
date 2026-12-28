@@ -39,6 +39,8 @@ All notable changes to this project are documented here. The format follows
   with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
 - `imgproc::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
   any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
+- `MedianBlur3x3` and `MedianBlur5x5` chain operations (with `imgproc`): per-channel medians of resident grey or RGBA
+  pictures, byte-equal to `imgproc::median::median_blur` (OXI-158).
 
 ### Changed
 
@@ -118,6 +120,9 @@ All notable changes to this project are documented here. The format follows
   more than one offset".
 - `mosaic::stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 
