@@ -6,7 +6,7 @@ mkdir -p bin
 lscpu | grep -E 'Model name|L1d|L2|L3' || true
 c++ -O3 -g -std=c++17 cpp/*.cpp $(pkg-config --cflags --libs opencv5) -o bin/gate_cpp
 # name:sha[:variant]
-REFS=${REFS:-base:15643f8c5cbb77970f90fc225ec904e529fb7c2c tip:395258dd8f43470172198ae123cd2112d670a2a9 old:32bc9eda4cd54cb73a10ea40df87b85d64785682:13 c1:785f4e09b1953cdcf7ec982bb69371a449f44699 c2:caaf0b78272b412e271e37eb893aabff844e65e7}
+REFS=${REFS:-base:15643f8c5cbb77970f90fc225ec904e529fb7c2c tip:395258dd8f43470172198ae123cd2112d670a2a9 old:32bc9eda4cd54cb73a10ea40df87b85d64785682:13 c3:22684fafd14c5c02f8ffb2e7b1eae38f095247d6 new:5618ae495674f3434ae500cf57b71a9a02a02644}
 SIZES=${SIZES:-451x300 640x480 1920x1080 3840x2160}
 names=""
 for ref in $REFS; do
