@@ -271,6 +271,7 @@ version = "0.2.1"
 dependencies = [
  "image",
  "oxipix-core",
+ "oxipix-imgproc",
 ]
 
 [[package]]
