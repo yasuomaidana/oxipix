@@ -259,10 +259,18 @@ unsafe fn from_registers<const C: usize>(
     for i in (0..chunk.len() / C).step_by(LANES) {
         let at: &[u32; LANES] = offsets[i..].first_chunk().expect("whole groups");
         // SAFETY: eight bytes to read at every pixel of both rows, says the caller.
+        // Each register is named: an array built by a closure went through memory, and the kernel took two and
+        // a half times as long.
         let rows = unsafe {
             (
-                ORDER.map(|order| four_of::<C>(top, at, order)),
-                ORDER.map(|order| four_of::<C>(bottom, at, order)),
+                [
+                    four_of::<C>(top, at, ORDER[0]),
+                    four_of::<C>(top, at, ORDER[1]),
+                ],
+                [
+                    four_of::<C>(bottom, at, ORDER[0]),
+                    four_of::<C>(bottom, at, ORDER[1]),
+                ],
             )
         };
         let pixels = mix2::<C>(rows, eight(fx, i), eight(fy, i));
