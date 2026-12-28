@@ -4,6 +4,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Changed
+
+- **The outlines are different, and now those of OpenCV** (OXI-212, issue #4). `trace_moore_neighbor_contours` and
+  `vectorize_rgba_to_svg` follow each border once, holes included, from its first point back to it, like `findContours`.
+  Before, holes gave small loops inside the ink, borders were followed several times, and a contour ended after 1000
+  steps. On a page of text the SVG has about a third of the points.
+- `trace_moore_neighbor_contours` also returns contours of one or two points (single cells and pairs), which it left
+  out. `vectorize_rgba_to_svg` still leaves out polygons of fewer than three points.
+- `vectorize_rgba_to_svg` simplifies closed contours like `approxPolyDP`, which also moves the first point of a path and
+  drops the start point where it lies on a straight line.
+- `otsu_threshold` counts the grey levels in about half the time; its results are unchanged.
+- The crate depends on `oxipix-imgproc`, whose border following and histogram it uses. That adds `zaft`, `wide` and their
+  dependencies to the build, but no threads.
+
+### Added
+
+- `approx_closed_polygon`: `approxPolyDP` for closed contours, point for point.
+
 ## [0.2.1] - 2026-12-15
 
 ### Changed

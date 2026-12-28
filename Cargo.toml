@@ -24,6 +24,13 @@ rstest = "0.29.0"
 imageproc = { version = "0.27.0", default-features = false }
 wide = "1.7"
 
+# Pixel loops without any optimisation take most of the time of the tests.
+[profile.dev.package.oxipix-imgproc]
+opt-level = 1
+
+[profile.dev.package.oxipix-mosaic]
+opt-level = 1
+
 [package]
 name = "oxipix"
 version.workspace = true
@@ -63,7 +70,7 @@ default = ["mosaic", "vectorize", "imgproc", "apple-pool", "fft"]
 gpu = ["dep:oxipix-gpu", "oxipix-mosaic?/gpu"]
 # 2D registration, strip overlap detection, perspective unwarp and stitching
 mosaic = ["imgproc", "dep:oxipix-mosaic"]
-# Otsu + Moore-neighbour contour tracing + RDP simplification + SVG synthesis
+# Otsu + contours and polygons as in OpenCV + SVG synthesis
 vectorize = ["dep:oxipix-vectorize"]
 # OpenCV-style image processing kernels on u8 images: morphology, median, contours, warps
 imgproc = ["dep:oxipix-imgproc", "oxipix-gpu?/imgproc"]

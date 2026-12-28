@@ -136,7 +136,12 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | oxipix | OpenCV |
 |---|---|
 | `hough_lines` (1 px and 1 degree resolution) | `cv::HoughLines` |
+| `hough_lines_with` (`LineParams`: steps, range of angles, threshold; returns the votes too) | `cv::HoughLines` with `rho`, `theta`, `min_theta` and `max_theta` |
+| `hough_sharpness` (sum of the squared votes per angle, for the tilt of a page) | none |
 | `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
+
+The lines, their votes and their order equal the official builds of OpenCV 5.1.0 on arm64 and x86_64. Between
+the two single votes can differ, because OpenCV's do.
 
 ### Quality metrics (`imgproc::quality`, greyscale)
 
@@ -156,7 +161,7 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` on a resident `GpuImage` | several operations in one submission |
 | `hough_lines` (with `imgproc`) | standard Hough lines of a resident grey edge picture, equal to the CPU |
 | `hough_circles` (with `imgproc`) | gradient-method Hough circles of a resident grey picture, equal to the CPU |
-| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `EqualizeHist` and `Bilateral` (with `imgproc`) | the chainable operations and their CPU twins |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `EqualizeHist`, `Clahe` and `Bilateral` (with `imgproc`) | the chainable operations and their CPU twins |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
 
@@ -178,8 +183,9 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 | oxipix | What it does |
 |---|---|
 | `vectorize_rgba_to_svg`, `VectorizeConfig` | raster to SVG |
-| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace |
-| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification |
+| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace (the contours of `cv::findContours`) |
+| `approx_closed_polygon` | simplification of a closed contour (`cv::approxPolyDP`) |
+| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification of an open line |
 | `VectorizedGraphic`, `SvgVectorPath` | result types and SVG output |
 
 ## Install
@@ -438,7 +444,7 @@ and are not repeated here. Details:
 - Kernels take 8-bit `image` buffers (RGB channel order, no `Mat`, no region-of-interest views). Several are
   greyscale only: morphology, Canny, contours, components, Hough, CLAHE, quality metrics, phase correlation.
 - Parameters are fewer than in OpenCV: morphology has rectangular windows only, `canny` fixes its blur,
-  `hough_lines` fixes its resolution. Invalid arguments such as a non-positive sigma, an oversized blur
+  `hough_lines_with` has no multi-scale mode. Invalid arguments such as a non-positive sigma, an oversized blur
   radius or an even `filter2d` side panic.
 - `parallel` is off by default.
 - `gpu` takes RGBA8 only. A buffer over the device's storage binding limit, like a missing adapter, falls back to the
@@ -448,9 +454,16 @@ and are not repeated here. Details:
   pixels from the middle of the overlap. It returns 0 for overlaps under 4 px, for a weak correlation peak, and for
   drifts of a quarter of the cross extent or more.
 - `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
+- `stitch_panorama` takes flat subjects and frames in order. Neighbours should share at least a quarter of their
+  extent; below a fifth it often returns an error. It also returns an error when it sees print that differs between
+  two frames in the part that they would share, when that part is small, and when rows repeat so that another offset
+  fits nearly as well. Below about 8 megapixels it also often refuses photos that are noisy JPEGs, partly overexposed
+  or taken on a dark table. It can miss a small difference: often a single digit when a whole page is in the photo, at
+  any size, and print that hardly stands out from the noise. So two documents that differ in one digit can be joined.
+  It cannot tell a true overlap from rows printed exactly alike at the end of one photo and the start of the next.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.
-- The `vectorize` Moore tracer stops a contour after 1000 steps. (`imgproc::contours` is a separate implementation.)
+- `vectorize_rgba_to_svg` leaves out dots and straight lines one cell wide: their polygons have fewer than three points.
 - `vectorize::otsu_threshold` and `imgproc::threshold::otsu_level` are separate functions.
 - CI tests Linux x86_64, Linux arm64 and macOS arm64. wasm32, iOS and Android builds are not checked.
 
