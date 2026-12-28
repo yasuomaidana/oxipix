@@ -45,6 +45,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
+- On x86_64 processors with AVX2, `geometry::warp::remap`, `warp_affine` and `warp_perspective` locate the source
+  positions on vectors and blend 3- and 4-channel pixels eight at a time. Every output byte is unchanged (OXI-189).
+- On x86_64, the AVX2 blend of the warps and `remap` loads the neighbours of a whole chunk before it blends them, a new
+  picture is written once into memory that was not cleared, and `remap` of a source of 16 MB or more asks the processor
+  for the source lines of the rows ahead. A warp or `remap` into 16 MB or more that is called from outside a rayon
+  pool runs inside it, where each thread fills long runs of rows. Every output byte is unchanged (OXI-189).
+- The warps and `remap` keep one scratch space for a band of rows, not one for every row, and an affine row finds
+  the columns that read the source without a search when the row does not cross a border of it. On x86_64 the AVX2
+  kernel is chosen once for a picture, a chunk is located in whole groups of eight pixels, its offsets are worked
+  out before its neighbours are loaded, the two neighbours of a row are subtracted in one step, and a picture of at
+  most 2^22 columns and 2^18 rows converts its positions to fixed point in a third of the instructions. Every
+  output byte is unchanged (OXI-189).
+- On x86_64 off Apple targets, with `parallel`, up to three threads of the rayon pool keep looking for work for
+  300 µs after a warp or `remap` into 256 KB to 4 MB, then sleep as before; no thread is created and nothing is
+  kept awake longer. A processor that has been idle for about 2 ms takes more than 100 µs to wake, and OpenCV's
+  threads look for work for about 1 ms after a call. Measured on hosted 4-thread runners, `remap` into 451x300
+  called every 2 ms on a Xeon 6975P-C: 155 µs without and 122 µs with it (OpenCV 132 µs); on EPYC 7763, 9V74 and
+  9V45 and on Xeon 8370C the time is the same with and without it, and so it is everywhere at a call every 3 ms or
+  slower and in a tight loop. The price is processor time, summed over all threads, for each call into 451x300:
+  0.89 ms without and 1.51 ms with it on an EPYC 9V74 (OpenCV 3.04 ms), 1.09 and 1.73 ms on an EPYC 7763 (OpenCV
+  3.68 ms), 1.24 and 1.97 ms on a Xeon 8370C (OpenCV 2.60 ms) for a single call or one every 100 ms; 0.53 and
+  1.04 ms at one call every 1 ms on the EPYC 9V74 (OpenCV 2.51 ms) (OXI-189).
 - `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
   `remap`), and a new picture is cleared by the threads that fill it (OXI-170).
 - With `apple-pool`, a warp or `remap` called from outside a rayon pool runs on the spinning worker pool, whose
