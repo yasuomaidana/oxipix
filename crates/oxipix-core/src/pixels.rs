@@ -2,6 +2,10 @@
 
 pub(crate) mod simd;
 
+/// Bench only: which hand-out `planes_from` uses; from 10 on the output lines are zeroed with `dc zva` first.
+#[doc(hidden)]
+pub static DIAG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 use crate::rows::for_each_shared_band;
 use image::RgbaImage;
 use std::mem::MaybeUninit;
@@ -62,8 +66,17 @@ pub fn merge_with_rest<const N: usize>(
     assert!(planes.iter().all(|plane| plane.len() == pixels.len()));
     // Four planes leave no channel to keep.
     let rest = if N == 4 { Some([0; 4]) } else { rest };
+    let zva = DIAG.load(std::sync::atomic::Ordering::Relaxed) >= 10 && rest.is_some();
     for_each_shared_band(MERGE_FROM, pixels, MERGE_ROW, |first, band| {
         let from = first * MERGE_ROW;
+        if zva {
+            for (n, part) in band.chunks_mut(2048).enumerate() {
+                simd::zero_lines(part.as_mut_ptr().cast(), part.len() * 4);
+                let at = from + n * 2048;
+                simd::merge_part(part, planes.map(|plane| &plane[at..][..part.len()]), rest);
+            }
+            return;
+        }
         simd::merge_part(band, planes.map(|plane| &plane[from..][..band.len()]), rest);
     });
 }

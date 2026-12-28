@@ -1,0 +1,36 @@
+# Throw-away diagnostic for OXI-214. Never merged.
+name: oxi214-diag
+permissions:
+  contents: read
+on:
+  push:
+    branches: ["bench/oxi214-diag**"]
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: brew install opencv pkgconf
+      - name: Build
+        working-directory: comparisons/diag
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix opencv)/lib/pkgconfig"
+          c++ -O3 -std=c++17 diag.cpp $(pkg-config --cflags --libs opencv5) -o diagcpp
+          cargo build -q --release
+          sysctl -n machdep.cpu.brand_string; getconf _NPROCESSORS_ONLN; sysctl -n hw.memsize hw.pagesize
+      - name: Measure
+        working-directory: comparisons/diag
+        run: |
+          export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix opencv)/lib"
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          for _ in $(seq 30); do
+            load=$(uptime | sed 's/.*average[s]*: *//' | awk '{print $1}' | tr -d ,)
+            if awk -v l="$load" 'BEGIN { exit !(l < 4) }'; then break; fi
+            sleep 10
+          done
+          echo "load $load"
+          python3 -B drive.py 11 | tee -a "$GITHUB_STEP_SUMMARY"

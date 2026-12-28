@@ -1,0 +1,14 @@
+# Throw-away diagnostic for OXI-214. Never merged.
+[package]
+name = "oxi214-diag"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+oxipix-core = { path = "../../crates/oxipix-core", features = ["parallel"] }
+oxipix-mosaic = { path = "../../crates/oxipix-mosaic", default-features = false, features = ["parallel"] }
+rayon = "1"
+
+[workspace]
