@@ -1,7 +1,7 @@
 //! The AVX2 kernel of affine rows: the ends of a row, and the row located, loaded and blended chunk by chunk.
 
 use super::avx2::{LANES, across, between, eight, four, store, twice};
-use super::{Line, Near, Picture, Scratch, rows};
+use super::{Line, Near, Picture, rows};
 use crate::geometry::bilinear::{CHUNK, true_span};
 use std::arch::x86_64::{
     __m128i, __m256, __m256i, _CMP_GE_OQ, _CMP_LE_OQ, _mm_loadl_epi64, _mm_unpacklo_epi64,
@@ -185,8 +185,8 @@ const ORDER: [[usize; 4]; 2] = [[0, 1, 4, 5], [2, 3, 6, 7]];
 /// than the `n` pixels: the bytes after them are then written too, with any value, up to seven pixels of them. Every byte is that of `locate` of
 /// `bilinear` and `blend` of `avx2`.
 ///
-/// A chunk is located first, into `scratch`: offsets and weights only, with no row, column or test for the
-/// outside. Then, if `scratch.registers`, the neighbours of each group go from the picture straight into
+/// A chunk is located first: offsets and weights only, with no row, column or test for the
+/// outside. Then, if `registers`, the neighbours of each group go from the picture straight into
 /// registers and are blended; otherwise they are collected for the whole chunk first, as `gather` of `avx2` does. Locating
 /// and loading in one go for each group, with no array at all, was measured too and took 18 to 59 percent more
 /// time than the kernel of the chunks: each group is then one long chain from the position to the blend, and the
@@ -196,18 +196,14 @@ pub(super) fn along<const C: usize>(
     picture: Picture,
     last: (u32, u32),
     (line, start, n): (Line, usize, usize),
-    scratch: Scratch,
+    registers: bool,
     out: &mut [MaybeUninit<u8>],
 ) {
     let locator = Locator::new::<C>(picture, last, line);
     let ones = _mm256_set1_epi32(-1);
-    let Scratch {
-        offsets,
-        fx,
-        fy,
-        near,
-        registers,
-    } = scratch;
+    // The scratch space of a chunk is here, on the stack, and not that of the warps: with theirs, handed in by
+    // reference, the same kernel took 2 to 8 percent more time on the hosted x86_64 runners.
+    let (mut offsets, mut fx, mut fy) = ([0u32; CHUNK], [0u32; CHUNK], [0u32; CHUNK]);
     for k in 0..n.div_ceil(CHUNK) {
         // A chunk is given the rest of `out`, so that its last group is written as a whole wherever there is room.
         let chunk = (&mut out[k * CHUNK * C..], (n - k * CHUNK).min(CHUNK));
@@ -225,7 +221,7 @@ pub(super) fn along<const C: usize>(
                 _mm256_storeu_si256(fy[g * LANES..][..LANES].as_mut_ptr().cast(), wy);
             }
         }
-        let located = (&*offsets, &*fx, &*fy);
+        let located = (&offsets, &fx, &fy);
         if _mm256_testc_si256(far, ones) != 1 {
             at_the_edge::<C>(picture, located, chunk);
         } else if registers {
@@ -233,8 +229,7 @@ pub(super) fn along<const C: usize>(
             unsafe { from_registers::<C>(picture, located, chunk) };
         } else {
             // SAFETY: as above.
-            unsafe { collect::<C>(picture, offsets, near, groups) };
-            blend_collected::<C>(near, (fx, fy), chunk);
+            unsafe { collected::<C>(picture, located, chunk) };
         }
     }
 }
@@ -283,22 +278,22 @@ unsafe fn from_registers<const C: usize>(
     }
 }
 
-/// Collects the two rows of neighbours of the first `groups` groups of a located chunk into `near`, each pixel
-/// at its place in the registers of its group.
+/// Blends a located chunk after collecting the two rows of neighbours of all its groups, each pixel at its place
+/// in the registers of its group.
 ///
 /// # Safety
 ///
 /// As [`from_registers`].
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn collect<const C: usize>(
+unsafe fn collected<const C: usize>(
     picture: Picture,
-    offsets: &[u32; CHUNK],
-    near: &mut Near,
-    groups: usize,
+    (offsets, fx, fy): Chunk,
+    (out, pixels): (&mut [MaybeUninit<u8>], usize),
 ) {
     let base = picture.bytes.as_ptr();
-    for i in (0..groups * LANES).step_by(LANES) {
+    let mut near = [[0u64; CHUNK]; 2];
+    for i in (0..pixels).step_by(LANES) {
         for (pixel, place) in PLACE.into_iter().enumerate() {
             let at = offsets[i + pixel] as usize * C;
             // SAFETY: eight bytes to read at the pixel in both rows, says the caller.
@@ -308,6 +303,7 @@ unsafe fn collect<const C: usize>(
             }
         }
     }
+    blend_collected::<C>(&near, (fx, fy), (out, pixels));
 }
 
 /// Where each pixel of a group goes in the two registers [`mix2`] takes: the inverse of [`ORDER`].

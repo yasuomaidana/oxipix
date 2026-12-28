@@ -253,6 +253,22 @@ impl<'a, const C: usize> Source<'a, C> {
         span.unwrap_or_else(|| self.inside_span(n, position))
     }
 
+    /// Fills the first `n` pixels of `out`, those of a destination row from column `start` on, from the positions
+    /// of `line`, all of them inside the picture, if the AVX2 kernel takes the picture, and says whether it did.
+    /// The bytes are those of [`Taps::locate`] and [`Taps::blend`] for the same positions. Where `out` is longer,
+    /// up to seven pixels after them are written too, with any value: a whole register is one write.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn along(&self, line: (simd::Line, usize, usize), out: &mut [Dest]) -> bool {
+        (C == 3 || C == 4) && self.wide && {
+            let picture =
+                simd::Picture::new(self.pixels.as_flattened(), self.width, self.step.1 * C);
+            // SAFETY: `wide` says that the processor has the kernel and that it takes the picture.
+            unsafe { simd::along::<C>(picture, self.last, line, self.small, out) };
+            true
+        }
+    }
+
     /// No step: only the AVX2 kernel asks for source lines ahead of time.
     #[cfg(not(target_arch = "x86_64"))]
     #[inline(always)]
@@ -456,33 +472,6 @@ impl<const C: usize> Taps<C> {
             *row = if inside { y0 } else { OUTSIDE };
             *fx = xi.wrapping_sub(x0 << X_BITS);
             *fy = yi.wrapping_sub(y0 << Y_BITS);
-        }
-    }
-
-    /// Fills the first `n` pixels of `out`, those of a destination row from column `start` on, from the positions
-    /// of `line`, all of them inside the picture, if the AVX2 kernel takes the picture, and says whether it did.
-    /// The bytes are those of [`Taps::locate`] and [`Taps::blend`] for the same positions. Where `out` is longer,
-    /// up to seven pixels after them are written too, with any value: a whole register is one write.
-    #[cfg(target_arch = "x86_64")]
-    #[inline(always)]
-    pub(crate) fn along(
-        &mut self,
-        source: &Source<C>,
-        line: (simd::Line, usize, usize),
-        out: &mut [Dest],
-    ) -> bool {
-        (C == 3 || C == 4) && source.wide && {
-            let (picture, _) = vector_inputs!(self, source);
-            let scratch = simd::Scratch {
-                offsets: &mut self.column,
-                fx: &mut self.fx,
-                fy: &mut self.fy,
-                near: &mut self.near,
-                registers: source.small,
-            };
-            // SAFETY: `wide` says that the processor has the kernel and that it takes the picture.
-            unsafe { simd::along::<C>(picture, source.last, line, scratch, out) };
-            true
         }
     }
 

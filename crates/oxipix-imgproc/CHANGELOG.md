@@ -22,6 +22,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `geometry::warp_affine` of RGB and RGBA pictures on x86_64 with AVX2: a row is located in registers, offsets and
+  weights only, its neighbours go straight from the picture into registers (collected chunk by chunk first from 4 MB
+  of source), and the ends of a row are found eight columns at a time. On one thread it takes 8 to 20 percent less time
+  on the hosted runners. Every output byte is unchanged, and no other target changes (OXI-225).
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
 - `threshold::adaptive_threshold`: the row loops run on AVX2 where an x86_64 CPU has it. Every output byte is unchanged

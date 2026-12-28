@@ -121,20 +121,10 @@ pub(crate) unsafe fn blend<const C: usize>(
     unsafe { avx2::blend::<C>(picture, located, near, out) }
 }
 
-/// The scratch space of the kernel of affine rows: offsets in pixels and weights of a located chunk, its
-/// neighbours, and whether the neighbours go straight into registers instead.
-#[cfg(target_arch = "x86_64")]
-pub(crate) struct Scratch<'a> {
-    pub(crate) offsets: &'a mut [u32; CHUNK],
-    pub(crate) fx: &'a mut [u32; CHUNK],
-    pub(crate) fy: &'a mut [u32; CHUNK],
-    pub(crate) near: &'a mut Near,
-    pub(crate) registers: bool,
-}
-
 /// Fills the first `n` pixels of `out`, those of a destination row from column `start` on, from the positions of
 /// `line`, all inside the picture, with the AVX2 kernel; `C` is 3 or 4 and `last` the largest top-left neighbour.
-/// Up to seven pixels after them are written too, with any value, where `out` holds them.
+/// Up to seven pixels after them are written too, with any value, where `out` holds them. With `registers` the
+/// neighbours of a group go straight into registers; without, those of a chunk are collected first.
 ///
 /// # Safety
 ///
@@ -145,11 +135,11 @@ pub(crate) unsafe fn along<const C: usize>(
     picture: Picture,
     last: (u32, u32),
     line: (Line, usize, usize),
-    scratch: Scratch,
+    registers: bool,
     out: &mut [std::mem::MaybeUninit<u8>],
 ) {
     // SAFETY: AVX2 was detected, says the caller.
-    unsafe { affine::along::<C>(picture, last, line, scratch, out) }
+    unsafe { affine::along::<C>(picture, last, line, registers, out) }
 }
 
 /// [`affine::span`].
