@@ -161,7 +161,7 @@ the two single votes can differ, because OpenCV's do.
 | `GpuContext::chain`, `GpuChain::{then, run, run_keep_all}` on a resident `GpuImage` | several operations in one submission |
 | `hough_lines` (with `imgproc`) | standard Hough lines of a resident grey edge picture, equal to the CPU |
 | `hough_circles` (with `imgproc`) | gradient-method Hough circles of a resident grey picture, equal to the CPU |
-| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `EqualizeHist` and `Bilateral` (with `imgproc`) | the chainable operations and their CPU twins |
+| `GpuOp`, `Convolve3x3`, `WarpPerspective`, `Undistort`, `GaussianBlur`, `Filter2d`, `Canny`, `Laplacian`, `EqualizeHist`, `Clahe` and `Bilateral` (with `imgproc`) | the chainable operations and their CPU twins |
 | `cpu::{convolve3x3, warp_perspective}` | single-threaded CPU reference and fallback |
 | `shaders` | the WGSL sources |
 
