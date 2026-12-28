@@ -28,7 +28,7 @@ mod kleidi;
     not(all(not(feature = "apple-pool"), target_vendor = "apple")),
     allow(dead_code)
 )]
-mod linger;
+pub(crate) mod linger;
 mod plan;
 mod simd;
 

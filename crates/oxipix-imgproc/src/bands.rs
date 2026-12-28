@@ -106,8 +106,8 @@ where
     split(threshold, out, row_len, work, false)
 }
 
-/// [`for_each_band`] for a kernel whose rows a pool thread takes a band at a time, like any other caller, on the
-/// portable path.
+/// [`for_each_band`] for the median: a pool thread takes its rows a band at a time, like any other caller, and on Apple
+/// targets the threads that ran them stay awake for [`MEDIAN_LINGER`].
 #[inline(always)]
 pub(crate) fn for_each_taken_band<'a>(
     threshold: usize,
@@ -152,6 +152,14 @@ pub(crate) fn pool_threads() -> usize {
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
+/// How long the threads that ran a median stay awake for the next one. A call every few milliseconds, such as one
+/// per 2 ms, otherwise finds them asleep and waits for them to wake. The price is up to this much processor time on
+/// each helper after the last call; no thread stays longer.
+#[cfg(all(feature = "parallel", target_vendor = "apple"))]
+// Unit tests leave the Apple pool alone (see `split`), so with `apple-pool` nothing reads this there.
+#[cfg_attr(test, allow(dead_code))]
+const MEDIAN_LINGER: std::time::Duration = std::time::Duration::from_millis(4);
+
 /// The bands of [`for_each_band`] and [`for_each_short_band`].
 #[inline(always)]
 fn split<'a, F>(
@@ -171,9 +179,25 @@ where
         not(test)
     ))]
     if row_len > 0 && out.len() >= threshold && !crate::rows::on_single_thread_pool() {
-        return dispatch_bands(out, row_len, work);
+        let linger = if taken { MEDIAN_LINGER } else { simd::SPIN };
+        return dispatch_bands(out, row_len, linger, work);
     }
-    simd::run_rows_on(out, threshold, row_len, &work, taken)
+    #[cfg(all(
+        feature = "parallel",
+        not(feature = "apple-pool"),
+        target_vendor = "apple"
+    ))]
+    let linger = taken && out.len() >= threshold && !crate::rows::on_single_thread_pool();
+    let done = simd::run_rows_on(out, threshold, row_len, &work, taken);
+    #[cfg(all(
+        feature = "parallel",
+        not(feature = "apple-pool"),
+        target_vendor = "apple"
+    ))]
+    if linger {
+        crate::geometry::resize::linger::stay_awake_for(MEDIAN_LINGER);
+    }
+    done
 }
 
 /// Rows per stripe for ~32K-byte work-stealing chunks (at most 128 stripes).
@@ -186,12 +210,17 @@ fn stripe_rows(len: usize, row_len: usize) -> usize {
 
 /// Runs the bands of `out` on the Apple spinning-then-parking pool.
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
-fn dispatch_bands<'a, F>(out: OutBuf<'a>, row_len: usize, work: F) -> &'a mut [u8]
+fn dispatch_bands<'a, F>(
+    out: OutBuf<'a>,
+    row_len: usize,
+    linger: std::time::Duration,
+    work: F,
+) -> &'a mut [u8]
 where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     let stripe = stripe_rows(out.len(), row_len);
-    simd::apply_bands(out, row_len, stripe, &work)
+    simd::apply_bands(out, row_len, stripe, linger, &work)
 }
 
 #[cfg(test)]
@@ -202,6 +231,8 @@ mod tests {
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     };
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+    use std::time::{Duration, Instant};
 
     #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
@@ -403,7 +434,7 @@ mod tests {
         let caller = std::thread::current().id();
         let worker_ran = AtomicBool::new(false);
         let out = filled(256 * 1024, |buf| {
-            dispatch_bands(buf, 64, |first, band| {
+            dispatch_bands(buf, 64, simd::SPIN, |first, band| {
                 if std::thread::current().id() != caller {
                     worker_ran.store(true, Ordering::Relaxed);
                 } else if first == 0 {
@@ -435,7 +466,7 @@ mod tests {
     #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     fn panic_in_second_band() {
         let _ = filled(256 * 1024, |buf| {
-            dispatch_bands(buf, 64, |first, band| {
+            dispatch_bands(buf, 64, simd::SPIN, |first, band| {
                 assert!(first == 0, "band failed");
                 stamp::<64>(first, band)
             })
@@ -459,16 +490,47 @@ mod tests {
         run_parallel_stamp_checked();
     }
 
+    /// A call that asks its workers to stay awake finds them awake well after the usual 300 us, and they park once the
+    /// time is up; a call that does not ask leaves the usual time.
+    #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+    #[test]
+    fn workers_stay_awake_as_long_as_a_call_asks_and_then_park() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let workers = pool_threads() - 1;
+        if workers == 0 {
+            return;
+        }
+        let call = |linger: Duration| {
+            let out = filled(256 * 1024, |buf| {
+                dispatch_bands(buf, 64, linger, stamp::<64>)
+            });
+            assert_eq!(out, stamped::<64>(4096));
+        };
+        let all_park = || {
+            let begin = Instant::now();
+            while simd::sleeping_workers() != workers && begin.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            simd::sleeping_workers() == workers
+        };
+        call(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(simd::sleeping_workers(), 0);
+        assert!(all_park());
+        call(simd::SPIN);
+        assert!(all_park());
+    }
+
     #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
     #[test]
     fn nested_and_single_band_calls_run_inline() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        let tiny = filled(64, |buf| dispatch_bands(buf, 8, stamp::<8>));
+        let tiny = filled(64, |buf| dispatch_bands(buf, 8, simd::SPIN, stamp::<8>));
         assert_eq!(tiny, stamped::<8>(8));
 
         let outer = filled(256 * 1024, |buf| {
-            dispatch_bands(buf, 64, |first, band| {
-                let inner = filled(128, |ibuf| dispatch_bands(ibuf, 8, stamp::<8>));
+            dispatch_bands(buf, 64, simd::SPIN, |first, band| {
+                let inner = filled(128, |ibuf| dispatch_bands(ibuf, 8, simd::SPIN, stamp::<8>));
                 assert_eq!(inner, stamped::<8>(16));
                 stamp::<64>(first, band)
             })
@@ -480,18 +542,22 @@ mod tests {
     #[test]
     fn contended_caller_runs_inline_and_workers_wake_after_parking() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        let _warm = filled(256 * 1024, |buf| dispatch_bands(buf, 64, stamp::<64>));
+        let _warm = filled(256 * 1024, |buf| {
+            dispatch_bands(buf, 64, simd::SPIN, stamp::<64>)
+        });
         std::thread::sleep(std::time::Duration::from_millis(2));
 
         let gate = std::sync::Barrier::new(2);
         let out = std::thread::scope(|s| {
             let contender = s.spawn(|| {
                 gate.wait();
-                let inner = filled(256 * 1024, |buf| dispatch_bands(buf, 64, stamp::<64>));
+                let inner = filled(256 * 1024, |buf| {
+                    dispatch_bands(buf, 64, simd::SPIN, stamp::<64>)
+                });
                 assert_eq!(inner, stamped::<64>(4096));
             });
             let out = filled(256 * 1024, |buf| {
-                dispatch_bands(buf, 64, |first, band| {
+                dispatch_bands(buf, 64, simd::SPIN, |first, band| {
                     if first == 0 {
                         gate.wait();
                     } else {

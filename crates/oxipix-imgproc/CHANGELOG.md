@@ -54,6 +54,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- On Apple targets (with `parallel`) the threads that ran a `median::median_blur` of radius 1 or 2 stay awake for 4 ms,
+  so that a next call that soon after does not wait for them to wake. After the last call each helper uses up to 4 ms of
+  processor time. Output is unchanged (OXI-188).
 - `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
   instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
   `x * cos + y * sin` once instead of twice (OXI-219).

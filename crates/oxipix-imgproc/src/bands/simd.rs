@@ -13,6 +13,19 @@ use std::sync::{Condvar, Mutex, OnceLock, PoisonError, TryLockError};
 use std::{any::Any, cell::Cell, time::Duration, time::Instant};
 
 mod groups;
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+mod wait;
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+pub(in crate::bands) use wait::SPIN;
+#[cfg(all(
+    test,
+    feature = "apple-pool",
+    feature = "parallel",
+    target_vendor = "apple"
+))]
+pub(in crate::bands) use wait::sleeping_workers;
+#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
+use wait::spin_while;
 mod run;
 
 pub(crate) use run::RowWork;
@@ -263,7 +276,7 @@ pub(crate) fn fine_bands<T: Send>(
         };
         let (ptr, len) = (out.as_mut_ptr().cast::<u8>(), out.len());
         // SAFETY: `ptr[..len]` is `out`, exclusively borrowed.
-        unsafe { Pool::run(ptr, len, POOL_ROWS * row_len, POOL_ROWS, &adapter) };
+        unsafe { Pool::run(ptr, len, POOL_ROWS * row_len, POOL_ROWS, SPIN, &adapter) };
         return;
     }
     crate::rows::for_each_fine_band(out, row_len, work);
@@ -332,6 +345,7 @@ struct Job {
     per_band_bytes: AtomicUsize,
     per_band_rows: AtomicUsize,
     count: AtomicUsize,
+    linger_micros: AtomicUsize,
     work_ptr: AtomicPtr<()>,
     panic: Mutex<Option<Box<dyn Any + Send>>>,
     workers_in_flight: CachePadded,
@@ -349,6 +363,7 @@ impl Job {
             per_band_bytes: AtomicUsize::new(0),
             per_band_rows: AtomicUsize::new(0),
             count: AtomicUsize::new(0),
+            linger_micros: AtomicUsize::new(0),
             work_ptr: AtomicPtr::new(std::ptr::null_mut()),
             panic: Mutex::new(None),
             workers_in_flight: CachePadded(AtomicUsize::new(0)),
@@ -396,13 +411,6 @@ fn get_pool() -> &'static Pool {
         }
         pool
     })
-}
-
-#[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
-fn spin_while(mut cond: impl FnMut() -> bool) {
-    while cond() {
-        std::hint::spin_loop();
-    }
 }
 
 /// # Safety
@@ -455,20 +463,9 @@ impl Pool {
         }
     }
 
-    fn park(&self, seen: usize) {
-        self.sleepers.fetch_add(1, Ordering::SeqCst);
-        let mut g = self
-            .park_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        while self.epoch.0.load(Ordering::SeqCst) == seen {
-            g = self.park_cv.wait(g).unwrap_or_else(PoisonError::into_inner);
-        }
-        self.sleepers.fetch_sub(1, Ordering::Relaxed);
-    }
-
     fn worker_loop(&self) {
         let mut seen = 0usize;
+        let mut linger = SPIN;
         loop {
             let mut spins = 0u32;
             let start = Instant::now();
@@ -476,6 +473,8 @@ impl Pool {
                 let ep = self.epoch.0.load(Ordering::Acquire);
                 if ep != seen {
                     seen = ep;
+                    let micros = self.job.linger_micros.load(Ordering::Acquire);
+                    linger = Duration::from_micros(micros as u64);
                     self.job.workers_in_flight.0.fetch_add(1, Ordering::SeqCst);
                     if self.job.active.load(Ordering::SeqCst) {
                         let layout = BandLayout {
@@ -503,8 +502,8 @@ impl Pool {
                 }
                 std::hint::spin_loop();
                 spins += 1;
-                if spins & 63 == 0 && start.elapsed() >= Duration::from_micros(300) {
-                    self.park(seen);
+                if spins & 63 == 0 {
+                    self.rest(seen, start.elapsed(), linger);
                 }
             }
         }
@@ -517,6 +516,7 @@ impl Pool {
         out_len: usize,
         per_band_bytes: usize,
         per_band_rows: usize,
+        linger: Duration,
         work: BandWork<'_>,
     ) {
         let count = out_len.div_ceil(per_band_bytes);
@@ -553,6 +553,8 @@ impl Pool {
             .per_band_rows
             .store(per_band_rows, Ordering::Relaxed);
         pool.job.count.store(count, Ordering::Relaxed);
+        let micros = usize::try_from(linger.as_micros()).unwrap_or(usize::MAX);
+        pool.job.linger_micros.store(micros, Ordering::Release);
         pool.job.next.0.store(0, Ordering::Relaxed);
         pool.job.done.0.store(0, Ordering::Relaxed);
         pool.job
@@ -594,6 +596,7 @@ pub(super) fn apply_bands<'a>(
     mut out: OutBuf<'a>,
     row_len: usize,
     per_band_rows: usize,
+    linger: Duration,
     work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
 ) -> &'a mut [u8] {
     let adapter = |first: usize, ptr: *mut u8, len: usize| {
@@ -605,7 +608,16 @@ pub(super) fn apply_bands<'a>(
     let len = out.len();
     let ptr = out.as_mut_ptr();
     // SAFETY: `out[..len]` is exclusively borrowed and every band verifies full initialisation.
-    unsafe { Pool::run(ptr, len, per_band_rows * row_len, per_band_rows, &adapter) };
+    unsafe {
+        Pool::run(
+            ptr,
+            len,
+            per_band_rows * row_len,
+            per_band_rows,
+            linger,
+            &adapter,
+        )
+    };
     // SAFETY: `Pool::run` completed all bands without unwinding, so `out` is initialised.
     unsafe { out.assume_init() }
 }

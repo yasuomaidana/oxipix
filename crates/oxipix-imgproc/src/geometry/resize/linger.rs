@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How long the threads stay awake after a resize, in microseconds: as long as the Apple pool spins before it parks.
 const MICROS: u64 = 300;
@@ -31,7 +31,13 @@ fn now() -> u64 {
 
 /// Keeps the other threads of the current rayon pool looking for work for [`MICROS`] from now.
 pub(super) fn stay_awake() {
-    UNTIL.store(now().saturating_add(MICROS * 1000), Ordering::Release);
+    stay_awake_for(Duration::from_micros(MICROS));
+}
+
+/// [`stay_awake`] for `linger` from now. A later, shorter request does not cut a longer one short.
+pub(crate) fn stay_awake_for(linger: Duration) {
+    let nanos = u64::try_from(linger.as_nanos()).unwrap_or(u64::MAX);
+    UNTIL.fetch_max(now().saturating_add(nanos), Ordering::AcqRel);
     // The calling thread, when it is one of the pool, is not kept: it is the one that has the next call to make.
     let caller = rayon::current_thread_index();
     let others = rayon::current_num_threads() - usize::from(caller.is_some());
@@ -56,8 +62,15 @@ fn work_until_late() {
         }
         std::hint::spin_loop();
         looks += 1;
-        if looks % LOOKS == 0 && now() >= UNTIL.load(Ordering::Acquire) {
-            break;
+        if looks % LOOKS == 0 {
+            let (time, until) = (now(), UNTIL.load(Ordering::Acquire));
+            if time >= until {
+                break;
+            }
+            // Staying longer than after a resize: let any other thread have the core.
+            if until - time > MICROS * 1000 {
+                std::thread::yield_now();
+            }
         }
     }
 }
@@ -65,7 +78,6 @@ fn work_until_late() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     /// Waits for the threads to finish their tasks; they must, a few hundred microseconds after the last call.
     fn all_asleep() -> bool {
@@ -93,6 +105,12 @@ mod tests {
         for _ in 0..100 {
             pool.install(stay_awake);
         }
+        assert!(all_asleep());
+        // A caller that asks for longer keeps them longer, and a shorter request does not cut that short.
+        pool.install(|| stay_awake_for(Duration::from_millis(500)));
+        pool.install(stay_awake);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_ne!(AWAKE.load(Ordering::Acquire), 0);
         assert!(all_asleep());
         // A pool of one thread has nobody else to keep.
         let alone = rayon::ThreadPoolBuilder::new()
