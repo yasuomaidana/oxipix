@@ -1,12 +1,14 @@
 //! Drift between overlapping strips by phase correlation (feature `fft`).
 
-use super::{OverlapAxis, rgb_sum};
+use super::OverlapAxis;
 use image::{GrayImage, Luma, Rgba, RgbaImage};
 use oxipix_imgproc::phase::phase_correlate;
 
-/// Integer mean of the colour channels.
+/// Integer mean of the colour channels. Registration uses the plain mean of the three channels as brightness, not the
+/// BT.601 weighting of [`crate::luma::rgb_to_luma_u8`].
 fn mean_luma(p: &Rgba<u8>) -> u8 {
-    (rgb_sum(p) / 3) as u8
+    let sum = u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    (sum / 3) as u8
 }
 
 /// Brightness of the `w` x `h` window of `img` whose top-left corner is `(x0, y0)`.

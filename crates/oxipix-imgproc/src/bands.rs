@@ -2,10 +2,12 @@
 
 mod simd;
 
-pub(crate) use simd::{OutBuf, extend_filled, filled, fine_bands, for_each_band_in_place};
+pub(crate) use simd::{
+    OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
+};
 
 /// Calls `work(first_row, band)` on bands of whole rows of `row_cells` 32-bit cells: on Apple targets with
-/// `apple-pool` and `parallel` on the worker pool of [`for_each_band`], elsewhere on the rayon pool of
+/// `apple-pool` and `parallel` on the threads of [`for_each_band_within_limit`], elsewhere on the rayon pool of
 /// [`crate::rows`].
 #[cfg(all(feature = "apple-pool", feature = "parallel", target_vendor = "apple"))]
 pub(crate) use simd::for_each_cell_band;
@@ -100,6 +102,34 @@ where
     F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
 {
     split(threshold, out, row_len, work)
+}
+
+/// [`for_each_band`] for a kernel that keeps to the threads of the caller's rayon pool. The Apple pool, which has a thread
+/// per core, only gets the bands of a caller outside a pool, and only when the global pool is not limited to fewer.
+#[inline(always)]
+pub(crate) fn for_each_band_within_limit<'a, F>(
+    threshold: usize,
+    out: OutBuf<'a>,
+    row_len: usize,
+    work: F,
+) -> &'a mut [u8]
+where
+    F: for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync,
+{
+    // As for `fine_bands`, unit tests stay on rayon. The number of threads is only asked for a large output, because the
+    // question starts the global pool.
+    #[cfg(all(
+        feature = "apple-pool",
+        feature = "parallel",
+        target_vendor = "apple",
+        not(test)
+    ))]
+    if crate::rows::on_pool_thread()
+        || out.len() >= effective(threshold) && rayon::current_num_threads() < pool_threads()
+    {
+        return simd::run_rows(out, effective(threshold), row_len, &work);
+    }
+    for_each_band(threshold, out, row_len, work)
 }
 
 /// Threads of the machine, read once.
@@ -209,6 +239,42 @@ mod tests {
         for (y, row) in cells.chunks(9).enumerate() {
             assert!(row.iter().all(|&v| v == 7 + y as u32));
         }
+    }
+
+    #[test]
+    fn filled_cells_are_cleared_and_keep_what_is_written() {
+        for min in [0, usize::MAX] {
+            let cells = crate::rows::with_min_elements(min, || {
+                filled_cells(90, 9, |first, rows| {
+                    for (i, cell) in (first as u32 * 9..).zip(rows) {
+                        assert_eq!(*cell, 0);
+                        *cell = if i % 4 == 0 { i } else { 0 };
+                    }
+                })
+            });
+            let want = (0..90).map(|i| if i % 4 == 0 { i } else { 0 });
+            assert!(cells.into_iter().eq(want));
+        }
+    }
+
+    /// Clearing them band by band would be a second pass over memory that the system has cleared.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn one_thread_fills_many_cells_in_one_call() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one thread");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cells = pool.install(|| {
+            filled_cells(1 << 18, 1 << 9, |first, rows| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(first == 0 && rows.iter().all(|&cell| cell == 0));
+                rows.fill(7);
+            })
+        });
+        assert_eq!(calls.into_inner(), 1);
+        assert_eq!(cells, vec![7; 1 << 18]);
     }
 
     #[test]

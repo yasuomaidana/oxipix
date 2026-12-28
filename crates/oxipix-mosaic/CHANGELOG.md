@@ -6,8 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps, and block
+  correlation refines them. Frames turned against each other, unevenly lit or full of repeated letters now stitch. A
+  map is taken only when a survey of the shared part finds no print that contradicts it, seen from either frame, and
+  when that part is large enough; a single changed digit or very faint print is often missed; an offset that is not
+  the only good one is an error instead of a wrong panorama ([#96](https://github.com/yasuomaidana/oxipix/issues/96),
+  OXI-193). The API is unchanged; results differ by parts of a pixel, some pairs with less than a fifth in common are
+  now refused, and the error texts gain "look the same at more than one offset".
+- `stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
+  shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
 - **Breaking with `default-features = false`:** `estimate_orthogonal_drift_ecc` is behind the new feature `fft`, which
   is on by default; add `"fft"` to your features to keep it. Nothing changes with default features (OXI-216).
+- Faster page functions with unchanged results (OXI-211): `unwarp_quad_rgba` of an upright quadrilateral copies rows,
+  `detect_strip_overlap_zmad` ranks the overlaps with integers and computes the exact score only for the best ones,
+  and `stitch_pair_vertical`, `stitch_pair_horizontal` and `stitch_frames_feathered` blend only the pixels that two
+  sections or frames share. With `parallel` all of them use several threads on large pictures.
+
+### Added
+
+- `map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane (OXI-210).
+
+### Performance
+
+- `map_rgb_channels` and `map_rgba_channels` take the planes apart in one pass over the picture and put them back in one,
+  with AVX2 where the CPU has it and on threads with `parallel`, instead of two passes per channel. The memory peak is
+  during the last call of the closure, when all planes and the result being made are held: four planes for
+  `map_rgb_channels`, where it was two. Every output byte is unchanged (OXI-210).
+
+### Changed
+
+- `map_rgb_channels` and `map_rgba_channels` leave the picture unchanged when the closure panics. Before, the channels
+  that were already finished had been written (OXI-210).
 
 ## [0.2.1] - 2026-12-15
 

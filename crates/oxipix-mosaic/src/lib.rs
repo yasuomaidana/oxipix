@@ -18,11 +18,14 @@ pub mod panorama;
 pub mod perspective;
 /// Strip overlap detection and drift estimation.
 pub mod registration;
+mod simd;
 /// Pairwise and multi-frame stitching.
 pub mod stitch;
 
 pub use error::MosaicError;
-pub use luma::{map_rgb_channels, map_rgba_channels, rgb_to_luma_u8, rgba_to_luma_vec};
+pub use luma::{
+    map_rgb_channels, map_rgb_planes, map_rgba_channels, rgb_to_luma_u8, rgba_to_luma_vec,
+};
 pub use panorama::stitch_panorama;
 pub use perspective::{auto_dewarp_dominant_quad, unwarp_quad_rgba};
 #[cfg(feature = "fft")]

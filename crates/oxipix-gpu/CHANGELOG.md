@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   an integer form (`IntegerKernel`), byte-equal to the CPU twin (OXI-182).
 - `Resize` chain operation (with `imgproc`): `INTER_LINEAR` of OpenCV's generic code on resident grey and RGBA
   pictures, byte-equal to `resize` with `ResizeCompat::Portable` (OXI-187).
+- `Clahe` chain operation (with `imgproc`): contrast limited adaptive histogram equalisation of a resident grey
+  picture; histograms, tables and blend on the device, byte-equal to `clahe::clahe` on Metal (OXI-221).
 - `EqualizeHist` chain operation (with `imgproc`): histogram, table and lookup on the device, so a grey picture stays
   resident; byte-equal to `equalize::equalize_hist` (OXI-180).
 - `Threshold` chain operation (with `imgproc`): `THRESH_BINARY` of a resident grey picture with a fixed level or with
@@ -51,6 +53,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough_lines` follows the votes of `hough::hough_lines`, which are now those of OpenCV 5.1.0. The device adds 64-bit
+  whole numbers, so nothing depends on how a driver rounds (OXI-219).
+- `hough_lines` and `hough_lines_async` order lines with equal votes by `theta` and then by `rho`, as the CPU twin now
+  does and as OpenCV does (OXI-212).
 - `imgproc` no longer brings the FFT packages of `oxipix-imgproc`; `match_template` here never used them. If you call
   the CPU `oxipix_imgproc::template::match_template` too, turn on the feature `fft` of `oxipix-imgproc` (OXI-216).
 

@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
+  `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
+  than 256 MiB of votes are refused (OXI-219).
+- `hough::hough_sharpness`: the sum of the squared votes of every angle, from the same kernel. OpenCV has no counterpart
+  (OXI-219).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
 - `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
@@ -21,6 +26,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   (OXI-191).
 - `geometry::resize`: a resize too small to be split no longer starts rayon's global pool, so a program can still set
   it up afterwards (OXI-192).
+- `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
+  the CPU has it and without a whole intermediate picture. It keeps to the threads of the caller's rayon pool, also with
+  `apple-pool`. Every output byte is unchanged (OXI-210).
+- `hough::hough_lines`: the cells of four points at a time without a call per point, which the baseline of x86_64 needs
+  for `f32::round`, and votes for neighbouring points no longer wait for each other. It keeps to the threads of the
+  caller's rayon pool, also with `apple-pool` (OXI-212).
+- `components::connected_components_with_stats`: with `parallel`, bands of rows are labelled on their own and joined, and
+  the labels are written in bands. One thread makes a single pass. Labels and statistics are unchanged (OXI-212).
+- `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
+  (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
+  rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 use AVX2 where the CPU has it, compute
+  the end of a row in a whole vector too, and the output is cleared by the threads that fill it. Every output byte is
+  unchanged (OXI-212).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
@@ -33,6 +52,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
+  instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
+  `x * cos + y * sin` once instead of twice (OXI-219).
+- `hough::hough_lines` orders lines with equal votes by `theta` and then by `rho`, as OpenCV does, instead of by `rho`
+  first. The set of lines is unchanged (OXI-212).
 - **Breaking with `default-features = false`:** `template::match_template` and the module `phase` are behind the new
   feature `fft`, which is on by default; add `"fft"` to your features to keep them. `zaft` and `num-complex` are now
   optional. `template::{Method, Scores}` need no feature. Nothing changes with default features (OXI-216).
