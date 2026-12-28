@@ -43,6 +43,7 @@ fn bits(lines: &[(f32, f32)]) -> Vec<(u32, u32)> {
 #[case::full(33, 17, 1, 0)]
 #[case::many_lines(301, 200, 7, 4)]
 #[case::large(640, 480, 11, 60)]
+#[case::votes_next_to_a_half(1240, 1754, 40, 60)]
 #[case::none_pass(64, 64, 5, 100_000)]
 fn resident_lines_equal_the_cpu(
     context: Option<GpuContext>,

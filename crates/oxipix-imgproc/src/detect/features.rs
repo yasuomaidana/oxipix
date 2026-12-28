@@ -293,4 +293,11 @@ mod tests {
                 .all(|d| d[1] == 0)
         );
     }
+
+    #[test]
+    fn a_box_cut_off_by_the_border_is_averaged_over_what_is_left() {
+        let flat = GrayImage::from_pixel(40, 40, Luma([100]));
+        let last = 40 - MARGIN - 1;
+        assert_eq!(brief(&flat, &[(last, last)], &[(30, 30, 0, 0)]), [[0; 4]]);
+    }
 }

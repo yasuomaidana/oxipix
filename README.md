@@ -136,7 +136,12 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | oxipix | OpenCV |
 |---|---|
 | `hough_lines` (1 px and 1 degree resolution) | `cv::HoughLines` |
+| `hough_lines_with` (`LineParams`: steps, range of angles, threshold; returns the votes too) | `cv::HoughLines` with `rho`, `theta`, `min_theta` and `max_theta` |
+| `hough_sharpness` (sum of the squared votes per angle, for the tilt of a page) | none |
 | `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
+
+The lines, their votes and their order equal the official builds of OpenCV 5.1.0 on arm64 and x86_64. Between
+the two single votes can differ, because OpenCV's do.
 
 ### Quality metrics (`imgproc::quality`, greyscale)
 
@@ -171,15 +176,16 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 | `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
 | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
 | `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
-| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels`, `MosaicError` | helpers |
+| `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels`, `MosaicError` | helpers |
 
 ### Vectorize (`vectorize`)
 
 | oxipix | What it does |
 |---|---|
 | `vectorize_rgba_to_svg`, `VectorizeConfig` | raster to SVG |
-| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace |
-| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification |
+| `otsu_threshold`, `trace_moore_neighbor_contours` | binarise and trace (the contours of `cv::findContours`) |
+| `approx_closed_polygon` | simplification of a closed contour (`cv::approxPolyDP`) |
+| `simplify_rdp`, `perpendicular_distance` | Ramer-Douglas-Peucker simplification of an open line |
 | `VectorizedGraphic`, `SvgVectorPath` | result types and SVG output |
 
 ## Install
@@ -206,16 +212,21 @@ Requires Rust 1.89 or newer.
 | `fft` | yes | `imgproc::template::match_template`, `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`, the functions that need a Fourier transform (enables `imgproc`) | no |
 
 With `parallel`, these split large outputs (262,144 elements and up; the crops and the stitching of `mosaic` from
-1,048,576 bytes and its overlap search from 131,072 samples) into row bands on the rayon pool: box and
-Gaussian blur, median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`,
-`undistort`, the FFTs behind `match_template` and `phase_correlate`, and the upright crops, the overlap search and the
-stitching of `mosaic`; functions built on them benefit in those stages. Results are the same with and without it. Choose the thread count with
+1,048,576 bytes and its overlap search from 131,072 samples) into bands on the rayon pool: box and Gaussian blur,
+median, bilateral, `filter2d`, `pyr_down`, `pyr_up`, sharpening, CLAHE, the warps, `remap`, `undistort`, connected
+components, the FFTs behind `match_template` and `phase_correlate`, the upright crops, the overlap search and the
+stitching of `mosaic`, and, from 262,144 pixels, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgba_channels` and
+`map_rgb_planes` (the closure itself runs on the calling thread); functions built on them benefit in those stages.
+Results are the same with and without it. Choose the thread count with
 `rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(|| ..)`.
 
-On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. That pool is
-the only place with `unsafe` and `Box::leak` in the band code (contained as ADR-0006 requires). Disable it with
-`default-features = false` (re-enable `mosaic`, `vectorize`, `imgproc` and `fft` as needed) and the bands take the
-portable rayon path; the pool code is then not compiled.
+On Apple targets `parallel` runs the small, fast kernels on a dedicated spin-then-park pool instead of rayon. Box
+blur, `unsharp_mask`, `hough_lines` and the warps use it only when they are called from outside a rayon pool, and all
+of them but the warps only when the global pool is not limited to fewer threads than the machine has. That pool is the
+only place with `Box::leak` in the band code, and its `unsafe` is contained as ADR-0006 requires; the code that fills
+buffers without zeroing them, in `oxipix-imgproc` and `oxipix-core`, has `unsafe` too, with and without the pool.
+Disable the pool with `default-features = false` (re-enable `mosaic`, `vectorize`, `imgproc` and `fft` as needed) and
+the bands take the portable rayon path; the pool code is then not compiled.
 
 Without `fft` (`main` only; for example `default-features = false, features = ["imgproc", "mosaic"]`) the functions in its
 row are absent, and `zaft` with its dependencies (`novtb`, `core_affinity` and, on Windows, `winapi` with prebuilt import
@@ -435,7 +446,7 @@ and are not repeated here. Details:
 - Kernels take 8-bit `image` buffers (RGB channel order, no `Mat`, no region-of-interest views). Several are
   greyscale only: morphology, Canny, contours, components, Hough, CLAHE, quality metrics, phase correlation.
 - Parameters are fewer than in OpenCV: morphology has rectangular windows only, `canny` fixes its blur,
-  `hough_lines` fixes its resolution. Invalid arguments such as a non-positive sigma, an oversized blur
+  `hough_lines_with` has no multi-scale mode. Invalid arguments such as a non-positive sigma, an oversized blur
   radius or an even `filter2d` side panic.
 - `parallel` is off by default.
 - `gpu` takes RGBA8 only. A buffer over the device's storage binding limit, like a missing adapter, falls back to the
@@ -445,9 +456,16 @@ and are not repeated here. Details:
   pixels from the middle of the overlap. It returns 0 for overlaps under 4 px, for a weak correlation peak, and for
   drifts of a quarter of the cross extent or more.
 - `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
+- `stitch_panorama` takes flat subjects and frames in order. Neighbours should share at least a quarter of their
+  extent; below a fifth it often returns an error. It also returns an error when it sees print that differs between
+  two frames in the part that they would share, when that part is small, and when rows repeat so that another offset
+  fits nearly as well. Below about 8 megapixels it also often refuses photos that are noisy JPEGs, partly overexposed
+  or taken on a dark table. It can miss a small difference: often a single digit when a whole page is in the photo, at
+  any size, and print that hardly stands out from the noise. So two documents that differ in one digit can be joined.
+  It cannot tell a true overlap from rows printed exactly alike at the end of one photo and the start of the next.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.
-- The `vectorize` Moore tracer stops a contour after 1000 steps. (`imgproc::contours` is a separate implementation.)
+- `vectorize_rgba_to_svg` leaves out dots and straight lines one cell wide: their polygons have fewer than three points.
 - `vectorize::otsu_threshold` and `imgproc::threshold::otsu_level` are separate functions.
 - CI tests Linux x86_64, Linux arm64 and macOS arm64. wasm32, iOS and Android builds are not checked.
 

@@ -1,5 +1,6 @@
 //! Threshold against the mean of the window around each pixel.
 
+use super::simd;
 use crate::rows::{clamp_row, for_each_band};
 use image::GrayImage;
 
@@ -60,7 +61,7 @@ pub fn adaptive_threshold(image: &GrayImage, radius: u32, offset: f32) -> GrayIm
 const NARROW_RADIUS: usize = 90;
 
 /// A number that holds the sum of a column of the window.
-trait Column: Copy + Default + Send {
+pub(super) trait Column: Copy + Default + Send {
     /// The sum after one pixel entered the column and one left it.
     fn slide(self, enters: u8, leaves: u8) -> Self;
     fn wide(self) -> i32;
@@ -69,24 +70,30 @@ trait Column: Copy + Default + Send {
 }
 
 impl Column for u16 {
+    #[inline(always)]
     fn slide(self, enters: u8, leaves: u8) -> Self {
         self.wrapping_add(enters.into()).wrapping_sub(leaves.into())
     }
+    #[inline(always)]
     fn wide(self) -> i32 {
         self.into()
     }
+    #[inline(always)]
     fn product(area: i32, level: i16) -> i32 {
         i32::from(area as i16) * i32::from(level)
     }
 }
 
 impl Column for i32 {
+    #[inline(always)]
     fn slide(self, enters: u8, leaves: u8) -> Self {
         self + Self::from(enters) - Self::from(leaves)
     }
+    #[inline(always)]
     fn wide(self) -> i32 {
         self
     }
+    #[inline(always)]
     fn product(area: i32, level: i16) -> i32 {
         area * i32::from(level)
     }
@@ -147,35 +154,73 @@ impl<'a, T: Column> Window<'a, T> {
         let radius = self.radius as isize;
         let (enters, leaves) = (self.source(y, radius), self.source(y - 1, -radius));
         let columns = &mut self.columns[self.radius..][..self.row_len];
-        for ((sum, &new), &old) in columns.iter_mut().zip(enters).zip(leaves) {
-            *sum = sum.slide(new, old);
-        }
+        simd::slide(columns, enters, leaves);
     }
 
     /// Writes 255 where the pixel of row `y` is above its mean minus `offset`, 0 elsewhere.
     fn compare(&mut self, y: usize, offset: i16, out: &mut [u8]) {
-        let (side, last) = (2 * self.radius + 1, self.radius + self.row_len - 1);
+        let last = self.radius + self.row_len - 1;
         let edges = (self.columns[self.radius], self.columns[last]);
         self.columns[..self.radius].fill(edges.0);
         self.columns[last + 1..].fill(edges.1);
-        // The differences do not depend on each other, so only the running sum below is one pixel at a time.
-        let (enters, leaves) = (&self.columns[side..], &self.columns[..self.row_len - 1]);
-        for ((step, enters), leaves) in self.sums[1..].iter_mut().zip(enters).zip(leaves) {
-            *step = enters.wide() - leaves.wide();
-        }
-        self.sums[0] = self.columns[..side].iter().map(|sum| sum.wide()).sum();
-        let mut sum = 0;
-        for step in &mut self.sums {
-            sum += *step;
-            *step = sum;
-        }
-        // `mean = (sum + half) / area` is below `level = pixel + offset` exactly when `sum + half < area * level`.
-        let area = (side * side) as i32;
-        let half = area / 2;
-        for ((byte, &pixel), &sum) in out.iter_mut().zip(self.source(y, 0)).zip(&self.sums) {
-            let above = T::product(area, i16::from(pixel) + offset) > sum + half;
-            *byte = if above { 255 } else { 0 };
-        }
+        let pixels = self.source(y, 0);
+        simd::compare(&self.columns, pixels, offset, &mut self.sums, out);
+    }
+}
+
+/// Moves the column sums one row down: `enters` comes in, `leaves` goes out.
+#[inline(always)]
+pub(super) fn slide<T: Column>(columns: &mut [T], enters: &[u8], leaves: &[u8]) {
+    for ((sum, &new), &old) in columns.iter_mut().zip(enters).zip(leaves) {
+        *sum = sum.slide(new, old);
+    }
+}
+
+/// [`Window::compare`] from the padded column sums and the `pixels` of the row; `sums` has a place per pixel.
+#[inline(always)]
+pub(super) fn compare<T: Column>(
+    columns: &[T],
+    pixels: &[u8],
+    offset: i16,
+    sums: &mut [i32],
+    out: &mut [u8],
+) {
+    compare_with(columns, pixels, offset, sums, out, accumulate);
+}
+
+/// [`compare`] with a running sum that equals [`accumulate`].
+#[inline(always)]
+pub(super) fn compare_with<T: Column>(
+    columns: &[T],
+    pixels: &[u8],
+    offset: i16,
+    sums: &mut [i32],
+    out: &mut [u8],
+    accumulate: impl Fn(&mut [i32], i32),
+) {
+    let side = columns.len() - pixels.len() + 1;
+    // The differences do not depend on each other, so only the running sum is made in order.
+    let (enters, leaves) = (&columns[side..], &columns[..pixels.len() - 1]);
+    for ((step, enters), leaves) in sums[1..].iter_mut().zip(enters).zip(leaves) {
+        *step = enters.wide() - leaves.wide();
+    }
+    sums[0] = columns[..side].iter().map(|sum| sum.wide()).sum();
+    accumulate(sums, 0);
+    // `mean = (sum + half) / area` is below `level = pixel + offset` exactly when `sum + half < area * level`.
+    let area = (side * side) as i32;
+    let half = area / 2;
+    for ((byte, &pixel), &sum) in out.iter_mut().zip(pixels).zip(&*sums) {
+        let above = T::product(area, i16::from(pixel) + offset) > sum + half;
+        *byte = if above { 255 } else { 0 };
+    }
+}
+
+/// Replaces every value by `total` and the sum of the values up to it.
+#[inline(always)]
+pub(super) fn accumulate(values: &mut [i32], mut total: i32) {
+    for value in values {
+        total += *value;
+        *value = total;
     }
 }
 

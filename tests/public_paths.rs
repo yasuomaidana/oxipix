@@ -26,6 +26,7 @@ mod mosaic {
     use oxipix::mosaic::{map_rgb_channels, map_rgba_channels, rgb_to_luma_u8};
     use oxipix::mosaic::{rgba_to_luma_vec, stitch_frames_feathered, stitch_pair_horizontal};
     use oxipix::mosaic::{stitch_pair_vertical, stitch_panorama, unwarp_quad_rgba};
+    use oxipix::mosaic::map_rgb_planes;
     use oxipix::mosaic::{error, luma, panorama, perspective, registration, stitch};
 }
 
@@ -33,7 +34,7 @@ mod mosaic {
 #[rustfmt::skip]
 mod vectorize {
     use oxipix::vectorize::{SvgVectorPath, VectorizeConfig, VectorizedGraphic, contour, otsu_threshold};
-    use oxipix::vectorize::{perpendicular_distance, simplify_rdp, trace_moore_neighbor_contours};
+    use oxipix::vectorize::{approx_closed_polygon, perpendicular_distance, simplify_rdp, trace_moore_neighbor_contours};
     use oxipix::vectorize::vectorize_rgba_to_svg;
 }
 
