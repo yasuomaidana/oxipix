@@ -79,11 +79,13 @@ fn fill_row<const C: usize>(
             after.fill(dest(0));
         }
         // The AVX2 kernel has a build for such a row, which locates offsets and weights only; elsewhere, and
-        // for one or two channels, the chunks.
+        // for one or two channels, the chunks. One line each: coverage counts a generic function by its best
+        // instantiation, not by their union.
         #[cfg(target_arch = "x86_64")]
-        if taps.along(source, (line, span.start), inside) {
-            return;
-        }
+        let done = taps.along(source, (line, span.start), inside);
+        #[cfg(target_arch = "x86_64")]
+        (!done).then(|| fill::<C, true>((source, taps), inside, span.start, position));
+        #[cfg(not(target_arch = "x86_64"))]
         fill::<C, true>((source, taps), inside, span.start, position);
     } else {
         let (w, dw) = (map.w, map.dw);
