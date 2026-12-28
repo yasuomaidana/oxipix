@@ -34,7 +34,7 @@ pub fn split<const N: usize>(pixels: &[Rgba]) -> [Vec<u8>; N] {
 
 /// [`split`], and a pixel that has the other channels of every pixel, where they are the same in all of them, as the
 /// alpha of an opaque picture is. [`merge_with_rest`] then does not have to read the picture. On x86_64 the split
-/// does not look and returns `None`, see [`LOOKS`].
+/// does not look and returns `None`: looking cost more there than the merge then saved.
 #[must_use]
 pub fn split_with_rest<const N: usize>(pixels: &[Rgba]) -> ([Vec<u8>; N], Option<Rgba>) {
     simd::split(pixels, LOOKS)
