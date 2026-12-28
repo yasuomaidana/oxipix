@@ -62,15 +62,8 @@ fn work_until_late() {
         }
         std::hint::spin_loop();
         looks += 1;
-        if looks % LOOKS == 0 {
-            let (time, until) = (now(), UNTIL.load(Ordering::Acquire));
-            if time >= until {
-                break;
-            }
-            // Staying longer than after a resize: let any other thread have the core.
-            if until - time > MICROS * 1000 {
-                std::thread::yield_now();
-            }
+        if looks % LOOKS == 0 && now() >= UNTIL.load(Ordering::Acquire) {
+            break;
         }
     }
 }

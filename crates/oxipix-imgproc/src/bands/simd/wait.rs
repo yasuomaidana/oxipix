@@ -23,12 +23,11 @@ impl Pool {
     }
 
     /// What an idle worker that has seen call `seen` does after `idle` without another one: it parks once the
-    /// `linger` of that call is over. Past [`SPIN`] it lets any other thread have the core between looks.
+    /// `linger` of that call is over, and spins until then. Yielding instead kept no worker awake on macOS: calls
+    /// 2 ms apart took as long as with workers that parked.
     pub(super) fn rest(&self, seen: usize, idle: Duration, linger: Duration) {
         if idle >= linger {
             self.park(seen);
-        } else if idle >= SPIN {
-            std::thread::yield_now();
         }
     }
 }
