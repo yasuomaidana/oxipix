@@ -35,7 +35,7 @@ pub mod filter;
 pub mod geometry;
 
 pub use color::{arith, clahe, equalize, hash, quality, threshold};
-pub use detect::{canny, components, contours, features, hough, orb, template};
+pub use detect::{canny, components, contours, features, hough, orb, template, thin};
 pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid, sharpen};
 #[cfg(feature = "fft")]
 pub use geometry::phase;
