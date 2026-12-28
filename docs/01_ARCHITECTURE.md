@@ -82,11 +82,11 @@ or `#[inline]` where they sit in a per-pixel loop.
 | Concern | Public items | Notes |
 |---|---|---|
 | Brightness | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels` | BT.601 weights. Registration deliberately uses the plain channel mean instead; see §5. |
-| Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). |
+| Overlap search | `detect_strip_overlap_zmad`, `OverlapAxis` | Zero-mean absolute difference over a sparse sample grid (about 15 depths, every third cross position). Integers rank the overlaps; the `f64` score is computed for the best ones only. |
 | Drift | `estimate_orthogonal_drift_ecc` | Phase correlation ([`imgproc::phase`](../crates/oxipix-imgproc/src/geometry/phase.rs)) of a centred window of the overlap strips, at most 512 x 128 pixels. The name is historical. |
-| Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain crop; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |
+| Unwarp | `unwarp_quad_rgba`, `auto_dewarp_dominant_quad` | Axis-aligned quads are a plain copy of rows; otherwise a homography (`imgproc::warp::homography`) and either the single-pass GPU warp or the single-pass CPU `warp_perspective`. The page is the largest outer contour (`imgproc::contours`) of an Otsu mask. |
 | Features | `features::fast`, `fast9`, `suppress_non_max`, `strongest`, `brief` | `fast` reproduces `cv::FAST` (`TYPE_9_16`) exactly (corners, scores, order); `suppress_non_max` keeps a corner only if strictly above all 8 neighbours. Timings vs OpenCV are indicative (measured under load); the ADR-0006 gate is undecided. |
-| Stitch | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | Pairwise cross-fade and the multi-frame distance-to-edge feather are oxipix's own. `stitch_panorama` proposes similarities from ORB matches of reduced frames (RANSAC), refines each to a homography by block correlation, surveys all of the shared part from both frames in 16-pixel squares (frames are halved while 1200x1600 pixels are left; the limit for print follows the measured noise), refuses a map with more than three differing squares side by side, one that rests on too small a part or one that another offset equals, and blends the warped frames. |
+| Stitch | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | Pairwise cross-fade and the multi-frame distance-to-edge feather are oxipix's own; pixels of a single section or frame are copied. `stitch_panorama` proposes similarities from ORB matches of reduced frames (RANSAC), refines each to a homography by block correlation, surveys all of the shared part from both frames in 16-pixel squares (frames are halved while 1200x1600 pixels are left; the limit for print follows the measured noise), refuses a map with more than three differing squares side by side, one that rests on too small a part or one that another offset equals, and blends the warped frames. |
 
 ## 4. The vectorize module
 
@@ -121,7 +121,7 @@ crates/
   oxipix-core/src/     luma, rows, testing
   oxipix-imgproc/src/  {color,detect,filter,geometry,generated}/, fft
   oxipix-gpu/src/      context, cpu, ext, shaders
-  oxipix-mosaic/src/   registration, perspective, stitch, panorama, luma, error
+  oxipix-mosaic/src/   registration, perspective, stitch, panorama, luma, error, simd/
   oxipix-vectorize/src/ contour, polygon
 tests/                 facade paths and golden hashes (characterization*.rs)
 benches/, examples/    run against the facade
