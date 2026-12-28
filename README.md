@@ -445,7 +445,8 @@ and are not repeated here. Details:
   fits nearly as well. It also often refuses photos with strong noise that JPEG has compressed much or the phone has
   smoothed. It can miss a small difference: often a single digit when a whole page is in the photo, at any size, now
   and then a whole amount, and print that hardly stands out from the noise. So two documents that differ in a digit or
-  an amount can be joined. It cannot tell a true overlap from rows printed exactly alike at the end of one photo and
+  an amount can be joined, and in noisy photos of faded print two receipts of one shop with the same header although
+  all goods differ. It cannot tell a true overlap from rows printed exactly alike at the end of one photo and
   the start of the next.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.

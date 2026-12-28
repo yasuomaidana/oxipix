@@ -183,8 +183,9 @@ fn blend(
 /// whole page is in the photo, whatever the size of the photo, so two documents that differ in one digit can be
 /// joined.** Now and then a whole changed amount is missed too, more often the smaller it is printed, and so is print
 /// that hardly stands out from the noise. The more pixels a character has after the reduction above, the likelier it
-/// is seen. A panorama is no proof that all print in the shared part is equal; compare the number and the total of an
-/// invoice yourself.
+/// is seen. When the print is faded and the photo is noisy, only the dark print is compared: two receipts of one shop
+/// with the same header can then be joined although all goods differ. A panorama is no proof that all print in the
+/// shared part is equal; compare the number and the total of an invoice yourself.
 ///
 /// # Errors
 ///
@@ -210,6 +211,7 @@ pub fn stitch_panorama(frames: &[&RgbaImage]) -> Result<RgbaImage, MosaicError> 
         };
         MosaicError::RegistrationError(format!("Frames {k} and {} {reason}", k + 1))
     })?;
+    drop(reduced); // the blend needs the memory of these copies
     let sizes: Vec<(u32, u32)> = frames.iter().map(|f| f.dimensions()).collect();
     let (left, top, cw, ch) = canvas(&sizes, &to_first)?;
     let shift = [1.0, 0.0, -left as f64, 0.0, 1.0, -top as f64, 0.0, 0.0, 1.0];

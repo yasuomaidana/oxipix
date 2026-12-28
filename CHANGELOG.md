@@ -73,8 +73,8 @@ All notable changes to this project are documented here. The format follows
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
 - `mosaic::stitch_panorama` accepts photos whose noise is not the same all over: JPEG below about 8 megapixels, partly
   overexposed or whitened paper, a receipt on a dark table. Print is what neighbouring pixels have in common, more than
-  in blank paper near by, not what exceeds one measure of the noise. Fewer pairs with other faint print below the same header are joined, and photos of
-  8 and 9 megapixels are compared at 3 megapixels instead of 2 (OXI-220).
+  in blank paper near by, not what exceeds one measure of the noise. Fewer pairs with other faint print below the same
+  header are joined, and photos of 8 and 9 megapixels are compared at 3 megapixels instead of 2 (OXI-220).
 
 ## [0.2.1] - 2026-12-15
 
