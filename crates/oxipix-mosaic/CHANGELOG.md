@@ -29,8 +29,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 ### Performance
 
 - `map_rgb_channels` and `map_rgb_planes` on a picture whose alpha is the same in every pixel, and `map_rgba_channels`
-  on any picture, put the planes back without reading the picture. A picture whose alpha varies is handled as before.
-  Every output byte is unchanged (OXI-214).
+  on any picture, put the planes back without reading the picture. A picture whose alpha varies is handled as before,
+  and so is every picture on x86_64, where this saved nothing. Every output byte is unchanged (OXI-214).
 - On macOS, the channel mappers take the planes apart and put them back on the calling thread below 4 megapixels,
   where threads did not make that faster (OXI-214).
 - `map_rgb_channels` and `map_rgba_channels` take the planes apart in one pass over the picture and put them back in one,
