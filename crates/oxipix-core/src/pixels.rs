@@ -29,6 +29,13 @@ pub fn pixels_mut(img: &mut RgbaImage) -> &mut [Rgba] {
 /// The first `N` planes of `pixels`, taken apart in one pass over them.
 #[must_use]
 pub fn split<const N: usize>(pixels: &[Rgba]) -> [Vec<u8>; N] {
+    split_with_rest(pixels).0
+}
+
+/// [`split`], and a pixel that has the other channels of every pixel, where they are the same in all of them, as the
+/// alpha of an opaque picture is. [`merge_with_rest`] then does not have to read the picture.
+#[must_use]
+pub fn split_with_rest<const N: usize>(pixels: &[Rgba]) -> ([Vec<u8>; N], Option<Rgba>) {
     simd::split(pixels)
 }
 
@@ -38,10 +45,26 @@ pub fn split<const N: usize>(pixels: &[Rgba]) -> [Vec<u8>; N] {
 ///
 /// Panics when a plane has another length.
 pub fn merge<const N: usize>(pixels: &mut [Rgba], planes: [&[u8]; N]) {
+    merge_with_rest(pixels, planes, None);
+}
+
+/// [`merge`] for pixels whose other channels are those of `rest` in every pixel, as [`split_with_rest`] found: whole
+/// pixels are written and the picture is not read, which saves a third of the memory the merge moves.
+///
+/// # Panics
+///
+/// Panics when a plane has another length.
+pub fn merge_with_rest<const N: usize>(
+    pixels: &mut [Rgba],
+    planes: [&[u8]; N],
+    rest: Option<Rgba>,
+) {
     assert!(planes.iter().all(|plane| plane.len() == pixels.len()));
+    // Four planes leave no channel to keep.
+    let rest = if N == 4 { Some([0; 4]) } else { rest };
     for_each_shared_band(MERGE_FROM, pixels, MERGE_ROW, |first, band| {
         let from = first * MERGE_ROW;
-        simd::merge_part(band, planes.map(|plane| &plane[from..][..band.len()]));
+        simd::merge_part(band, planes.map(|plane| &plane[from..][..band.len()]), rest);
     });
 }
 
@@ -81,13 +104,28 @@ fn interleave(planes: &[[u8; BLOCK]; 4]) -> [Rgba; BLOCK] {
     pixels
 }
 
-/// Writes the first `N` planes of `pixels` to `planes`, which are as long as `pixels`.
+/// Writes the first `N` planes of `pixels` to `planes`, which are as long as `pixels`, and returns whether the other
+/// channels of every pixel are those of `like`.
 #[inline(always)]
-fn split_part<const N: usize>(pixels: &[Rgba], planes: &mut [&mut [MaybeUninit<u8>]; N]) {
+fn split_part<const N: usize>(
+    pixels: &[Rgba],
+    planes: &mut [&mut [MaybeUninit<u8>]; N],
+    like: Rgba,
+) -> bool {
     let (blocks, rest) = pixels.as_chunks::<BLOCK>();
     let done = blocks.len() * BLOCK;
+    // The bits in which a channel that stays behind differs from `like`, gathered without a branch per block. Plain
+    // index loops, before the planes are written: the compiler then keeps the block in registers, two instructions
+    // per vector; with iterators it wrote every block to the stack first.
+    let mut differs = [0u8; BLOCK];
     for (b, block) in blocks.iter().enumerate() {
-        for (to, from) in planes.iter_mut().zip(deinterleave(block)) {
+        let all = deinterleave(block);
+        for k in N..4 {
+            for i in 0..BLOCK {
+                differs[i] |= all[k][i] ^ like[k];
+            }
+        }
+        for (to, from) in planes.iter_mut().zip(all) {
             to[b * BLOCK..][..BLOCK].copy_from_slice(&from.map(MaybeUninit::new));
         }
     }
@@ -96,16 +134,32 @@ fn split_part<const N: usize>(pixels: &[Rgba], planes: &mut [&mut [MaybeUninit<u
             to.write(pixel[k]);
         }
     }
+    let tail = rest.iter().all(|pixel| pixel[N..] == like[N..]);
+    tail && differs == [0; BLOCK]
 }
 
-/// [`merge`] on the calling thread.
+/// [`merge_with_rest`] on the calling thread.
 #[inline(always)]
-fn merge_part<const N: usize>(pixels: &mut [Rgba], planes: [&[u8]; N]) {
+fn merge_part<const N: usize>(pixels: &mut [Rgba], planes: [&[u8]; N], rest: Option<Rgba>) {
+    match rest {
+        // The channels that no plane replaces keep their bytes, which are those of `rest`.
+        Some(rest) => merge_blocks(pixels, planes, |_| rest.map(|value| [value; BLOCK])),
+        None => merge_blocks(pixels, planes, deinterleave),
+    }
+}
+
+/// Puts `planes` in the place of the first `N` channels of `pixels`; `kept(block)` is what the four channels of a
+/// block hold when it is not read.
+#[inline(always)]
+fn merge_blocks<const N: usize>(
+    pixels: &mut [Rgba],
+    planes: [&[u8]; N],
+    kept: impl Fn(&[Rgba; BLOCK]) -> [[u8; BLOCK]; 4],
+) {
     let (blocks, rest) = pixels.as_chunks_mut::<BLOCK>();
     let done = blocks.len() * BLOCK;
     for (b, block) in blocks.iter_mut().enumerate() {
-        // The channels that no plane replaces keep their bytes.
-        let mut all = deinterleave(block);
+        let mut all = kept(block);
         for (to, from) in all.iter_mut().zip(planes) {
             to.copy_from_slice(&from[b * BLOCK..][..BLOCK]);
         }
@@ -129,34 +183,88 @@ mod tests {
         noise(4, count, seed).into_raw().as_chunks().0.to_vec()
     }
 
-    /// Splits and merges `count` pixels and compares every byte with its place in the definition.
-    fn check<const N: usize>(count: u32) {
-        let mut picture = colours(count, 3);
-        let planes: [Vec<u8>; N] = split(&picture);
+    /// Pictures of `count` pixels whose alpha differs everywhere, nowhere, and only in the last pixel, in the first, in
+    /// one in the middle and in the last row of 37.
+    fn alphas(count: u32) -> Vec<Vec<Rgba>> {
+        let varied = colours(count, 3);
+        let mut opaque = varied.clone();
+        opaque.iter_mut().for_each(|pixel| pixel[3] = 255);
+        let count = count as usize;
+        let places = [
+            count.saturating_sub(1)..count,
+            0..count.min(1),
+            count / 2..(count / 2 + 1).min(count),
+            count.saturating_sub(37)..count,
+        ];
+        let with = |place: std::ops::Range<usize>| {
+            let mut picture = opaque.clone();
+            picture[place].iter_mut().for_each(|pixel| pixel[3] = 7);
+            picture
+        };
+        let marked = places.map(with);
+        [vec![varied, opaque], marked.to_vec()].concat()
+    }
+
+    /// Splits and merges `picture` and compares every byte with its place in the definition.
+    fn check<const N: usize>(picture: &[Rgba]) {
+        let count = picture.len();
+        let (planes, rest) = split_with_rest::<N>(picture);
         for (k, plane) in planes.iter().enumerate() {
             let wanted: Vec<u8> = picture.iter().map(|pixel| pixel[k]).collect();
             assert_eq!(*plane, wanted, "plane {k} of {count}");
         }
-        let (before, other) = (picture.clone(), colours(count, 4));
+        assert_eq!(split::<N>(picture), planes);
+        let first = picture.first().copied().unwrap_or_default();
+        let same = picture.iter().all(|pixel| pixel[N..] == first[N..]);
+        assert_eq!(rest, same.then_some(first), "rest of {count}");
+        let other = colours(count as u32, 4);
         let planes: [Vec<u8>; N] = split(&other);
-        merge(&mut picture, planes.each_ref().map(Vec::as_slice));
-        for (i, pixel) in picture.iter().enumerate() {
-            let wanted: Rgba =
-                std::array::from_fn(|k| [before[i], other[i]][usize::from(k < N)][k]);
-            assert_eq!(*pixel, wanted, "pixel {i} of {count}");
+        // With what the split found, and without it.
+        for rest in [rest, None] {
+            let mut merged = picture.to_vec();
+            merge_with_rest(&mut merged, planes.each_ref().map(Vec::as_slice), rest);
+            for (i, pixel) in merged.iter().enumerate() {
+                let wanted: Rgba =
+                    std::array::from_fn(|k| [picture[i], other[i]][usize::from(k < N)][k]);
+                assert_eq!(*pixel, wanted, "pixel {i} of {count}");
+            }
         }
     }
 
-    /// Fewer pixels than a vector, odd numbers, whole blocks, blocks with a tail, and several jobs.
+    /// Fewer pixels than a vector, odd numbers, whole blocks, blocks with a tail, and several jobs; with every kind
+    /// of alpha, because an alpha that is the same everywhere is written without reading the picture.
     #[rstest]
     #[case(check::<3>)]
     #[case(check::<4>)]
-    fn planes_come_apart_and_together(#[case] check: fn(u32)) {
+    fn planes_come_apart_and_together(#[case] check: fn(&[Rgba])) {
         for count in (0..=130).chain([1023, 1025, 8191, 8193, 40_001]) {
-            for min in [0, usize::MAX] {
-                with_min_elements(min, || check(count));
+            for picture in alphas(count) {
+                for min in [0, usize::MAX] {
+                    with_min_elements(min, || check(&picture));
+                }
             }
         }
+    }
+
+    /// `merge` reads the picture, whatever its alpha.
+    #[test]
+    fn a_plain_merge_keeps_the_other_channels() {
+        let mut picture = colours(300, 3);
+        let before = picture.clone();
+        let planes: [Vec<u8>; 3] = split(&colours(300, 4));
+        merge(&mut picture, planes.each_ref().map(Vec::as_slice));
+        assert!(
+            picture
+                .iter()
+                .zip(&before)
+                .all(|(now, was)| now[3] == was[3])
+        );
+        assert!(
+            picture
+                .iter()
+                .zip(&before)
+                .any(|(now, was)| now[..3] != was[..3])
+        );
     }
 
     #[test]

@@ -28,6 +28,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `map_rgb_channels` and `map_rgb_planes` on a picture whose alpha is the same in every pixel, and `map_rgba_channels`
+  on any picture, put the planes back without reading the picture. A picture whose alpha varies is handled as before.
+  Every output byte is unchanged (OXI-214).
 - `map_rgb_channels` and `map_rgba_channels` take the planes apart in one pass over the picture and put them back in one,
   with AVX2 where the CPU has it and on threads with `parallel`, instead of two passes per channel. The memory peak is
   during the last call of the closure, when all planes and the result being made are held: four planes for
