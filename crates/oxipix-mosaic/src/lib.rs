@@ -18,6 +18,7 @@ pub mod panorama;
 pub mod perspective;
 /// Strip overlap detection and drift estimation.
 pub mod registration;
+mod simd;
 /// Pairwise and multi-frame stitching.
 pub mod stitch;
 

@@ -39,6 +39,8 @@ All notable changes to this project are documented here. The format follows
   with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
 - `imgproc::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
   any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
+- `MedianBlur3x3` and `MedianBlur5x5` chain operations (with `imgproc`): per-channel medians of resident grey or RGBA
+  pictures, byte-equal to `imgproc::median::median_blur` (OXI-158).
 
 ### Changed
 
@@ -53,6 +55,10 @@ All notable changes to this project are documented here. The format follows
   `fft`, which is on by default. Add `"fft"` to your features to keep `imgproc::template::match_template`,
   `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`. Without it `zaft`, `novtb`, `core_affinity` and
   `winapi` are no longer dependencies. Nothing changes with default features (OXI-216).
+- Faster `mosaic` page functions with unchanged results (OXI-211): `unwarp_quad_rgba` of an upright quadrilateral copies rows,
+  `detect_strip_overlap_zmad` ranks the overlaps with integers and computes the exact score only for the best ones,
+  and `stitch_pair_vertical`, `stitch_pair_horizontal` and `stitch_frames_feathered` blend only the pixels that two
+  sections or frames share. With `parallel` all of them use several threads on large pictures.
 - Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
 - Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
 - Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).
@@ -114,6 +120,9 @@ All notable changes to this project are documented here. The format follows
   more than one offset".
 - `mosaic::stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 

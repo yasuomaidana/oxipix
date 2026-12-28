@@ -16,8 +16,8 @@ image = "0.25"
 | Feature | Default | Effect |
 |---|---|---|
 | `gpu` | no | `unwarp_quad_rgba` warps through `oxipix-gpu` |
-| `parallel` | no | Threaded `imgproc` kernels and feathered blending |
 | `fft` | yes | `estimate_orthogonal_drift_ecc`, which needs the Fourier transform of `oxipix-imgproc`. Without it the function is absent; nothing else here uses a transform |
+| `parallel` | no | Threaded `imgproc` kernels, cropping, overlap search and stitching |
 
 ## Example
 
