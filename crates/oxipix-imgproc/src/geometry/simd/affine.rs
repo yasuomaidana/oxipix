@@ -201,12 +201,10 @@ pub(super) fn along<const C: usize>(
     let locator = Locator::new::<C>(picture, last, line);
     let ones = _mm256_set1_epi32(-1);
     let Scratch {
-        offsets,
-        fx,
-        fy,
-        near,
-        registers,
+        near, registers, ..
     } = scratch;
+    let (mut offsets, mut fx, mut fy) = ([0u32; CHUNK], [0u32; CHUNK], [0u32; CHUNK]);
+    let (offsets, fx, fy) = (&mut offsets, &mut fx, &mut fy);
     for (k, chunk) in out.chunks_mut(CHUNK * C).enumerate() {
         // The column as `fill` of the warps counts it: the first of the chunk, and the place in the chunk.
         let first = _mm256_set1_ps((start + k * CHUNK) as f32);
