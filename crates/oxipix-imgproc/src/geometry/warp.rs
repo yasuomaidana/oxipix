@@ -72,17 +72,22 @@ fn fill_row<const C: usize>(
         let span = source.span_along(row.len() / C, line, position);
         #[cfg(not(target_arch = "x86_64"))]
         let span = source.inside_span(row.len() / C, position);
+        // The AVX2 kernel has a build for such a row, which locates offsets and weights only; elsewhere, and
+        // for one or two channels, the chunks. It runs before the pixels after the row are cleared, and may
+        // write on them: the last pixels of the row are then one write of a whole register. One line for each
+        // path: coverage counts a generic function by its best instantiation, not by their union.
+        #[cfg(target_arch = "x86_64")]
+        let room = if black { span.end } else { row.len() / C };
+        #[cfg(target_arch = "x86_64")]
+        let reach = &mut row[span.start * C..room * C];
+        #[cfg(target_arch = "x86_64")]
+        let done = taps.along(source, (line, span.start, span.len()), reach);
         let (before, rest) = row.split_at_mut(span.start * C);
         let (inside, after) = rest.split_at_mut(span.len() * C);
         if !black {
             before.fill(dest(0));
             after.fill(dest(0));
         }
-        // The AVX2 kernel has a build for such a row, which locates offsets and weights only; elsewhere, and
-        // for one or two channels, the chunks. One line each: coverage counts a generic function by its best
-        // instantiation, not by their union.
-        #[cfg(target_arch = "x86_64")]
-        let done = taps.along(source, (line, span.start), inside);
         #[cfg(target_arch = "x86_64")]
         (!done).then(|| fill::<C, true>((source, taps), inside, span.start, position));
         #[cfg(not(target_arch = "x86_64"))]

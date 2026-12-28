@@ -459,15 +459,16 @@ impl<const C: usize> Taps<C> {
         }
     }
 
-    /// Fills `out`, the pixels of a destination row from column `start` on, from the positions of `line`, all of
-    /// them inside the picture, if the AVX2 kernel takes the picture, and says whether it did. The bytes are those
-    /// of [`Taps::locate`] and [`Taps::blend`] for the same positions.
+    /// Fills the first `n` pixels of `out`, those of a destination row from column `start` on, from the positions
+    /// of `line`, all of them inside the picture, if the AVX2 kernel takes the picture, and says whether it did.
+    /// The bytes are those of [`Taps::locate`] and [`Taps::blend`] for the same positions. Where `out` is longer,
+    /// up to seven pixels after them are written too, with any value: a whole register is one write.
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub(crate) fn along(
         &mut self,
         source: &Source<C>,
-        line: (simd::Line, usize),
+        line: (simd::Line, usize, usize),
         out: &mut [Dest],
     ) -> bool {
         (C == 3 || C == 4) && source.wide && {

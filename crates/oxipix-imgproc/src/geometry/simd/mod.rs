@@ -132,8 +132,9 @@ pub(crate) struct Scratch<'a> {
     pub(crate) registers: bool,
 }
 
-/// Fills `out`, the pixels of a destination row from column `start` on, from the positions of `line`, all inside
-/// the picture, with the AVX2 kernel; `C` is 3 or 4 and `last` the largest top-left neighbour.
+/// Fills the first `n` pixels of `out`, those of a destination row from column `start` on, from the positions of
+/// `line`, all inside the picture, with the AVX2 kernel; `C` is 3 or 4 and `last` the largest top-left neighbour.
+/// Up to seven pixels after them are written too, with any value, where `out` holds them.
 ///
 /// # Safety
 ///
@@ -143,7 +144,7 @@ pub(crate) struct Scratch<'a> {
 pub(crate) unsafe fn along<const C: usize>(
     picture: Picture,
     last: (u32, u32),
-    line: (Line, usize),
+    line: (Line, usize, usize),
     scratch: Scratch,
     out: &mut [std::mem::MaybeUninit<u8>],
 ) {

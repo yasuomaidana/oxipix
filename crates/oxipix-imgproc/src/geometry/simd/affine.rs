@@ -39,15 +39,15 @@ fn steps(position: __m256, scale: f32) -> __m256i {
 fn at_the_edge<const C: usize>(
     picture: Picture,
     (offsets, fx, fy): (&[u32; CHUNK], &[u32; CHUNK], &[u32; CHUNK]),
-    chunk: &mut [MaybeUninit<u8>],
+    (out, pixels): (&mut [MaybeUninit<u8>], usize),
 ) {
     let mut near = [[0u64; CHUNK]; 2];
-    let groups = (chunk.len() / C).div_ceil(LANES);
+    let groups = pixels.div_ceil(LANES);
     for (slot, pixel) in offsets[..groups * LANES].iter().enumerate() {
         let to = slot / LANES * LANES + PLACE[slot % LANES];
         (near[0][to], near[1][to]) = rows(picture, *pixel as usize * C);
     }
-    blend_collected::<C>(&near, (fx, fy), chunk);
+    blend_collected::<C>(&near, (fx, fy), (out, pixels));
 }
 
 /// What locates the pixels of an affine row.
@@ -181,7 +181,8 @@ fn mix2<const C: usize>(
 const ORDER: [[usize; 4]; 2] = [[0, 1, 4, 5], [2, 3, 6, 7]];
 
 /// Fills `out`, the pixels of a destination row from column `start` on, from an affine `line` of positions all
-/// of which are inside the picture; `last` is the largest top-left neighbour. Every byte is that of `locate` of
+/// of which are inside the picture, `n` of them; `last` is the largest top-left neighbour. `out` may be longer
+/// than the `n` pixels: the bytes after them are then written too, with any value, up to seven pixels of them. Every byte is that of `locate` of
 /// `bilinear` and `blend` of `avx2`.
 ///
 /// A chunk is located first, into `scratch`: offsets and weights only, with no row, column or test for the
@@ -194,7 +195,7 @@ const ORDER: [[usize; 4]; 2] = [[0, 1, 4, 5], [2, 3, 6, 7]];
 pub(super) fn along<const C: usize>(
     picture: Picture,
     last: (u32, u32),
-    (line, start): (Line, usize),
+    (line, start, n): (Line, usize, usize),
     scratch: Scratch,
     out: &mut [MaybeUninit<u8>],
 ) {
@@ -207,10 +208,12 @@ pub(super) fn along<const C: usize>(
         near,
         registers,
     } = scratch;
-    for (k, chunk) in out.chunks_mut(CHUNK * C).enumerate() {
+    for k in 0..n.div_ceil(CHUNK) {
+        // A chunk is given the rest of `out`, so that its last group is written as a whole wherever there is room.
+        let chunk = (&mut out[k * CHUNK * C..], (n - k * CHUNK).min(CHUNK));
         // The column as `fill` of the warps counts it: the first of the chunk, and the place in the chunk.
         let first = _mm256_set1_ps((start + k * CHUNK) as f32);
-        let groups = (chunk.len() / C).div_ceil(LANES);
+        let groups = chunk.1.div_ceil(LANES);
         let mut far = ones;
         for g in 0..groups {
             let (pixels, wx, wy) = locator.group(first, g);
@@ -251,12 +254,12 @@ type Chunk<'a> = (&'a [u32; CHUNK], &'a [u32; CHUNK], &'a [u32; CHUNK]);
 unsafe fn from_registers<const C: usize>(
     picture: Picture,
     (offsets, fx, fy): Chunk,
-    chunk: &mut [MaybeUninit<u8>],
+    (out, pixels): (&mut [MaybeUninit<u8>], usize),
 ) {
     let top = picture.bytes.as_ptr();
     // SAFETY: `down` bytes on is inside the picture, says the caller.
     let bottom = unsafe { top.add(picture.down) };
-    for i in (0..chunk.len() / C).step_by(LANES) {
+    for i in (0..pixels).step_by(LANES) {
         let at: &[u32; LANES] = offsets[i..].first_chunk().expect("whole groups");
         // SAFETY: eight bytes to read at every pixel of both rows, says the caller.
         // Each register is named: an array built by a closure went through memory, and the kernel took two and
@@ -273,8 +276,10 @@ unsafe fn from_registers<const C: usize>(
                 ],
             )
         };
-        let pixels = mix2::<C>(rows, eight(fx, i), eight(fy, i));
-        store::<C>(&mut chunk[i * C..], pixels);
+        store::<C>(
+            &mut out[i * C..],
+            mix2::<C>(rows, eight(fx, i), eight(fy, i)),
+        );
     }
 }
 
@@ -314,13 +319,13 @@ const PLACE: [usize; LANES] = [0, 1, 4, 5, 2, 3, 6, 7];
 fn blend_collected<const C: usize>(
     near: &Near,
     (fx, fy): (&[u32; CHUNK], &[u32; CHUNK]),
-    chunk: &mut [MaybeUninit<u8>],
+    (out, pixels): (&mut [MaybeUninit<u8>], usize),
 ) {
-    for i in (0..chunk.len() / C).step_by(LANES) {
+    for i in (0..pixels).step_by(LANES) {
         let top = [four(&near[0], i), four(&near[0], i + 4)];
         let bottom = [four(&near[1], i), four(&near[1], i + 4)];
         store::<C>(
-            &mut chunk[i * C..],
+            &mut out[i * C..],
             mix2::<C>((top, bottom), eight(fx, i), eight(fy, i)),
         );
     }
