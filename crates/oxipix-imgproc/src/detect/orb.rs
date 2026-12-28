@@ -12,7 +12,7 @@ mod angle;
 mod describe;
 mod harris;
 mod level;
-mod math;
+pub(super) mod math;
 mod pattern;
 mod random;
 mod retain;

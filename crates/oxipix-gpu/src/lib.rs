@@ -55,6 +55,8 @@ pub use ops::circles::hough_circles;
 #[cfg(feature = "imgproc")]
 pub use ops::circles::hough_circles_async;
 #[cfg(feature = "imgproc")]
+pub use ops::clahe::Clahe;
+#[cfg(feature = "imgproc")]
 pub use ops::convert_scale::ConvertScale;
 #[cfg(feature = "imgproc")]
 pub use ops::distance::{DistanceColumns, DistanceRows, distance_values};
