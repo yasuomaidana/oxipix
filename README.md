@@ -67,6 +67,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 |---|---|
 | `erode`, `dilate` | `cv::erode`, `cv::dilate` |
 | `open`, `close`, `top_hat`, `black_hat`, `gradient` | `cv::morphologyEx` |
+| `edge_band` (the band along the edge of a mask, from an outer and an inner width) | - |
 
 ### Detection (`imgproc`)
 
