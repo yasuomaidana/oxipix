@@ -23,12 +23,6 @@ mod carotene;
 mod exact;
 mod generic;
 mod kleidi;
-#[cfg(feature = "parallel")]
-#[cfg_attr(
-    not(all(not(feature = "apple-pool"), target_vendor = "apple")),
-    allow(dead_code)
-)]
-mod linger;
 mod plan;
 mod simd;
 
@@ -117,7 +111,7 @@ where
             if row_len > 0 && out.len() >= PARALLEL_MIN_ELEMENTS {
                 let rows = (out.len() / row_len).div_ceil(bands);
                 let done = out.claimed(row_len, rows, &work);
-                linger::stay_awake();
+                super::linger::stay_awake();
                 return done;
             }
             #[cfg(not(target_vendor = "apple"))]
