@@ -12,6 +12,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   output in each threading mode, and pixel kernels also at an odd width.
 - Totals of what passed, missed, failed or was not measured, out of what the request should have measured.
 
+### Changed
+
+- A cell above 1.05 whose re-run is at or below 1.05 is "unconfirmed": not a pass and not a miss, counted in its own
+  column and shown with `?`. It was a pass. A cell whose re-run is missing or failed stays a miss. The ratio is taken
+  from the two unrounded times, and a ratio is never printed on the other side of 1.0 or 1.05.
+
 ### Fixed
 
 - The `fft` feature of the harness also turns on `oxipix-mosaic/fft`. Since the FFT became optional, the cropping,

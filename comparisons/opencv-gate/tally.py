@@ -6,8 +6,8 @@ import cells
 import request
 
 BAR = 1.05
-PASS, MISS, ERROR, UNMEASURED = "pass", "miss", "error", "not measured"
-STATES = [PASS, MISS, ERROR, UNMEASURED]
+PASS, UNCONFIRMED, MISS, ERROR, UNMEASURED = "pass", "unconfirmed", "miss", "error", "not measured"
+STATES = [PASS, UNCONFIRMED, MISS, ERROR, UNMEASURED]
 # The names of one reason that are listed before "and n more".
 NAMES = 60
 LACKS = "the ref lacks the API"
@@ -22,20 +22,33 @@ def failure(message):
     return ERROR, "oxipix returned an error"
 
 
-def ratio(run):
-    return run.get("r") if run else None
+def ratio(row):
+    """oxipix time / OpenCV time of a row, from its unrounded times; None for a row without both."""
+    if not row or "error" in row:
+        return None
+    ours, theirs = row.get("ox_ms"), row.get("ocv_ms")
+    return ours / theirs if ours is not None and theirs else None
+
+
+def confirmed(first, second):
+    """Whether a ratio above the bar stands: the first reading is above, and no second reading is at or below it.
+
+    A missing second reading does not clear the first: a job that stops before its re-runs must not hide a cell.
+    """
+    return first is not None and first > BAR and not (second is not None and second <= BAR)
 
 
 def shown(r, digits=2):
-    """`r` with as few decimals as keep it on its side of the bar: 1.0504 is not printed as 1.05."""
+    """`r` with as few decimals as keep it on its side of 1.0 and of the bar (1.0504 is not printed as 1.05)."""
     text = f"{r:.{digits}f}"
-    return text if (float(text) > BAR) == (r > BAR) or digits >= 9 else shown(r, digits + 1)
+    same_side = (float(text) > BAR) == (r > BAR) and (float(text) < 1.0) == (r < 1.0)
+    return text if same_side or digits >= 9 else shown(r, digits + 1)
 
 
 def slow(runs):
-    """Whether the first run is above the bar and no second run takes it back. A failed or missing one does not."""
+    """Whether the cell of these two rows is above the bar and confirmed."""
     first, again = map(ratio, runs)
-    return first is not None and first > BAR and (again is None or again > BAR)
+    return confirmed(first, again)
 
 
 def time_state(runs):
@@ -52,6 +65,9 @@ def time_state(runs):
         return UNMEASURED, "the two sides did different work"
     if slow(runs):
         return MISS, "slower than the bar"
+    if ratio(first) > BAR:
+        # Neither a pass nor a miss: taking the better of two readings is biased towards passing.
+        return UNCONFIRMED, "above the bar once, at or below it when measured again"
     return PASS, ""
 
 
@@ -72,7 +88,7 @@ def output_state(row):
 
 
 def worst(states):
-    return min(states, key=lambda s: [ERROR, MISS, UNMEASURED, PASS].index(s[0]))
+    return min(states, key=lambda s: [ERROR, MISS, UNMEASURED, UNCONFIRMED, PASS].index(s[0]))
 
 
 def why_absent(platform, kernel, size):
@@ -149,7 +165,8 @@ def missing_shards(root, platforms, only):
 def render(states, shards, split=()):
     text = "## Totals\n\nCells are kernel, size, build and, for times, mode. A cell counts as time and output only if "
     text += "both pass; a kernel without an output rule counts by its time alone.\n\n"
-    text += (f"A time above {BAR} is measured a second time and passes if that one is at most {BAR}. A time of at most "
+    text += (f"A time above {BAR} is measured a second time. It is a miss unless that one is at most {BAR}; then it is "
+             "unconfirmed, which is neither a pass nor a miss. A time of at most "
              f"{BAR} passes at once and gets no second look, so the totals lean towards a pass.\n\n")
     text += counts(states) + split_line(states, split)
     if shards:

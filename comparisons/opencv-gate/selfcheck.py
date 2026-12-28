@@ -58,16 +58,24 @@ ERRORS = [
 ]
 
 
-FAST, SLOW = {"r": 0.9, "parity": True}, {"r": 1.3, "parity": True}
+def timed(r, **more):
+    """A row as the gate writes it: two times and their ratio."""
+    return dict(ox_ms=r, ocv_ms=1.0, r=r, parity=True, **more)
+
+
+FAST, SLOW = timed(0.9), timed(1.3)
 CRASH, OPENCV = {"error": "panic"}, {"error": "OpenCV: exit 1"}
 # (first run, re-run, state of the cell)
 RUNS = [
-    (FAST, None, tally.PASS), (SLOW, {"r": 1.0}, tally.PASS), (SLOW, SLOW, tally.MISS), (SLOW, None, tally.MISS),
+    (FAST, None, tally.PASS), (SLOW, timed(1.0), tally.UNCONFIRMED), (SLOW, timed(1.05), tally.UNCONFIRMED),
+    (SLOW, timed(1.0501), tally.MISS), (timed(1.05), None, tally.PASS), (timed(1.0501), None, tally.MISS),
+    (timed(1.0501), FAST, tally.UNCONFIRMED), (SLOW, SLOW, tally.MISS), (SLOW, None, tally.MISS),
     (SLOW, CRASH, tally.MISS), (SLOW, OPENCV, tally.MISS), (CRASH, None, tally.ERROR), (OPENCV, None, tally.UNMEASURED),
     ({"error": "unavailable at this ref: canny"}, None, tally.UNMEASURED),
     ({"error": "panicked: memory unavailable"}, None, tally.ERROR), (None, None, tally.UNMEASURED),
     (dict(FAST, parity=False), None, tally.UNMEASURED), (dict(SLOW, parity=False), SLOW, tally.UNMEASURED),
-    ({"r": None, "parity": True}, None, tally.UNMEASURED),
+    ({"r": None, "ox_ms": 0.0, "ocv_ms": 0.0, "parity": True}, None, tally.UNMEASURED),
+    (dict(SLOW, parity=False), timed(1.0), tally.UNMEASURED),
 ]
 # (ratio, how the table prints it): never on the other side of the bar.
 PRINTED = [(1.0504, "1.0504"), (1.0496, "1.05"), (1.3, "1.30"), (1.05, "1.05"), (1.051, "1.051")]

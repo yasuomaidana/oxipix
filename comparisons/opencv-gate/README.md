@@ -110,8 +110,10 @@ python3 -B selfcheck.py && python3 -B accuracy.py --only 'page_*'
 The report starts with how many cells passed, missed, failed or were not measured, out of those the request should have
 measured, with the cells against a nearest pipeline apart. "Time and output" counts a cell only if both pass. Missing
 jobs, errors of OpenCV, skipped cells and different work (the `parity` mark) are "not measured", and are named with the
-reason. A time above 1.05 is measured a second time and passes if that one is at most 1.05; a time of at most 1.05 gets
-no second look, so the totals lean towards a pass. To report downloaded artifacts:
+reason. A time above 1.05 is measured a second time. It is a miss unless the second time is at most 1.05; then the cell
+is "unconfirmed", which is neither a pass nor a miss and has its own column and a `?` in the table: taking the better of
+two readings would lean towards a pass. A missing or failed second time leaves the miss. A time of at most 1.05 gets no
+second look, so the totals still lean towards a pass. `tally.py` has `ratio`, `confirmed`, `shown` and `BAR` for this. To report downloaded artifacts:
 
 ```sh
 KERNELS='page_*' PLATFORMS=macos-arm64,linux-arm64,linux-x86_64 python3 -B report.py <directory of the gate-* folders>

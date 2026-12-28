@@ -61,13 +61,24 @@ def second(again):
     """The text of a re-run."""
     if again is None:
         return " (no second run)"
-    return f" ({tally.shown(again['r'])})" if again.get("r") is not None else " (second run failed)"
+    r = tally.ratio(again)
+    return f" ({tally.shown(r)})" if r is not None else " (second run failed)"
+
+
+def timed(runs, above):
+    """The ratio of a cell with its re-run; `?` marks an unconfirmed one."""
+    first, again = runs
+    r = tally.ratio(first)
+    text = f"**{tally.shown(r)}** ❗" if above else tally.shown(r)
+    if above or again:
+        text += second(again)
+    return text + (" ?" if r > BAR and not above else "")
 
 
 def cell(sides):
-    """The text of one table cell, and whether it is lost (above the bar without a second run below it, or oxipix
-    returns an error), and whether it is a repeated slowdown."""
-    first, again = runs = sides.get("head", [None, None])
+    """The text of one table cell, and whether it is lost (above the bar without a second run at or below it, or
+    oxipix returns an error), and whether it is a repeated slowdown."""
+    first, _ = runs = sides.get("head", [None, None])
     if first is None:
         return "", False, False
     if "error" in first:
@@ -77,15 +88,11 @@ def cell(sides):
         # OpenCV's time is 0: there is no ratio to print.
         return "no ratio", False, False
     above, slower = tally.slow(runs), repeats(against_base(sides))
-    text = f"**{tally.shown(first['r'])}** ❗" if above else tally.shown(first["r"])
-    if above or again:
-        text += second(again)
+    text = timed(runs, above)
     delta = against_base(sides)[0]
     if delta is not None:
         text += f" ×{delta:.2f}" + (" 🐢" if slower else "")
-    if not first["parity"]:
-        text += " ≠"
-    return text, above, slower
+    return text + ("" if first["parity"] else " ≠"), above, slower
 
 
 def splits(outputs):
@@ -101,7 +108,7 @@ def output_mark(states, pair, split):
 
 def table(found, states, split):
     columns = sorted({k[:2] for k in found})
-    rows, marked, slowed = {}, set(), set()
+    rows, marked, slowed, unsure = {}, set(), set(), set()
     for key, sides in found.items():
         column, row = key[:2], key[2:]
         text, above, slower = cell(sides)
@@ -111,11 +118,13 @@ def table(found, states, split):
             marked.add(row)
         if slower:
             slowed.add(row)
+        if states["time"].get(key, ("",))[0] == tally.UNCONFIRMED:
+            unsure.add(row)
     head = "| kernel | size | mode | " + " | ".join(" ".join(c) for c in columns) + " |\n"
     head += "|---|---|---|" + "---:|" * len(columns) + "\n"
     line = {row: "| " + " | ".join((named(row[0]), *row[1:])) + " | " + " | ".join(by.get(c, "") for c in columns) + " |\n"
             for row, by in rows.items()}
-    return head, line, marked | slowed, len(marked), len(slowed)
+    return head, line, marked | slowed, (len(marked), len(slowed), len(unsure))
 
 
 def environment(env):
@@ -169,14 +178,16 @@ def difference(x):
 
 
 def render(found, env, states, split):
-    head, line, flagged, above, slower = table(found, states, split)
+    head, line, flagged, (above, slower, unsure) = table(found, states, split)
     text = (f"## oxipix / OpenCV\n\n{environment(env)}\n"
             f"Ratio of lower quartiles; `(x)` is the in-job re-run; **❗** lost: above {BAR} without a "
-            "second run below it, or oxipix returns an error; **out** ❗ the output misses its limit, `out?` it was not "
+            f"second run at or below it, or oxipix returns an error; `?` unconfirmed: above {BAR} and at or below it in "
+            "the re-run; **out** ❗ the output misses its limit, `out?` it was not "
             "compared; ≈ against the nearest pipeline of OpenCV calls, not the same function; "
             f"`×y` is ref / merge base (🐢 above {BAR} in both runs); ≠ parity mismatch (different work); "
             f"n/a the ref lacks the API; ‡ {accuracy.SPLIT}.\n\n"
-            f"Rows with a lost cell or output: {above}. Rows with a repeated slowdown: {slower}.\n\n")
+            f"Rows with a lost cell or output: {above}. Rows with a repeated slowdown: {slower}. "
+            f"Rows with an unconfirmed cell (not marked as lost): {unsure}.\n\n")
     body = "".join(line[row] for row in sorted(line))
     if len((text + body).encode()) > LIMIT:
         text += "The full table is too large for a summary: only flagged rows are shown (all rows: the artifacts).\n\n"
