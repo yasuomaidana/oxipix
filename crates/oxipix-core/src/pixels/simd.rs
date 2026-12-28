@@ -118,7 +118,8 @@ mod tests {
                     varies.fetch_or(!same, Ordering::Relaxed);
                 };
                 // SAFETY: `split_part` writes a byte of every plane for each pixel it gets.
-                let plain: [Vec<u8>; 3] = unsafe { planes_from(pixels, super::super::SHARED_FROM, convert) };
+                let plain: [Vec<u8>; 3] =
+                    unsafe { planes_from(pixels, super::super::SHARED_FROM, convert) };
                 let (chosen, rest) = split(pixels);
                 assert_eq!(plain, chosen, "{count}");
                 assert_eq!(rest.is_none(), varies.into_inner(), "{count}");
