@@ -159,6 +159,10 @@ pub(crate) struct Source<'a, const C: usize> {
     /// Whether the AVX2 kernel blends this picture, see [`simd::takes`].
     #[cfg(target_arch = "x86_64")]
     wide: bool,
+    /// Whether the picture is small enough for the caches next to the core to hold what a row reads, see
+    /// [`SMALL`].
+    #[cfg(target_arch = "x86_64")]
+    small: bool,
     /// Whether every position inside the picture is below 2^31 fixed-point steps, with room to spare: at most
     /// 2^22 columns and 2^18 rows. [`fixed_near`] then locates its pixels.
     #[cfg(target_arch = "x86_64")]
@@ -171,6 +175,16 @@ pub(crate) struct Source<'a, const C: usize> {
 /// 17 percent less on all of them; the 8 MB of a 1920x1080 one take 1 to 10 percent more.
 #[cfg(target_arch = "x86_64")]
 const LARGE: usize = 1 << 24;
+
+/// Bytes of a source below which the kernel of affine rows loads the neighbours of a group straight into
+/// registers; from this size on it collects those of a whole chunk first, so that the loads of a chunk that miss
+/// the caches are all under way before any of it is blended. Measured on hosted x86_64 runners against the
+/// collecting kernel, `warp_affine` on one thread: 0.5 MB and 1.2 MB sources took 5 to 9 percent less time with
+/// registers (EPYC 9V74 and 9V45, Xeon 6975P-C), a 33 MB one 15 percent more on the EPYC 9V74 (and 20 percent
+/// less on the 9V45); an 8 MB one took 6 percent less on one thread of the EPYC, but 10 to 14 percent more on
+/// four threads of the EPYC 9V74 and the Xeon.
+#[cfg(target_arch = "x86_64")]
+const SMALL: usize = 1 << 22;
 
 impl<'a, const C: usize> Source<'a, C> {
     /// `data` holds `width x height` pixels of `C` bytes; both sides must be non-zero.
@@ -186,6 +200,8 @@ impl<'a, const C: usize> Source<'a, C> {
             large: data.len() >= LARGE,
             #[cfg(target_arch = "x86_64")]
             wide: simd::takes(data.len(), (width, height)),
+            #[cfg(target_arch = "x86_64")]
+            small: data.len() < SMALL,
             #[cfg(target_arch = "x86_64")]
             near: (width <= 1 << 22) & (height <= 1 << 18),
         }
@@ -217,6 +233,24 @@ impl<'a, const C: usize> Source<'a, C> {
             .and_then(pixel)
             .zip(pixel(&here))
             .map_or(0, |(there, here)| there - here)
+    }
+
+    /// [`Source::inside_span`] for the positions of `line`, which are those of `position`: on AVX2 the columns
+    /// around each guess are asked eight at a time. Finding the ends of the rows took 10 percent of a 451x300
+    /// `warp_affine` on one thread of a hosted EPYC 9V74 and 17 percent on a Xeon 6973P-C before.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn span_along(
+        &self,
+        n: usize,
+        line: simd::Line,
+        position: impl Fn(f32) -> (f32, f32),
+    ) -> Range<usize> {
+        // SAFETY: `wide` says that the processor has AVX2.
+        let span = self
+            .wide
+            .then(|| unsafe { simd::span(line, n, self.limit) });
+        span.unwrap_or_else(|| self.inside_span(n, position))
     }
 
     /// No step: only the AVX2 kernel asks for source lines ahead of time.
@@ -302,7 +336,7 @@ fn span_between(
 
 /// The indices of `0..n` for which `holds`, which changes value at most once over them. The change is looked
 /// for next to `guess` first; a wrong guess (any value, NaN included) only costs a longer search.
-fn true_span(n: usize, guess: f32, holds: impl Fn(usize) -> bool) -> Range<usize> {
+pub(crate) fn true_span(n: usize, guess: f32, holds: impl Fn(usize) -> bool) -> Range<usize> {
     let first = n > 0 && holds(0);
     let near = (guess as usize).min(n);
     if let Some(change) = change_near(n, near, |x| holds(x) == first) {
@@ -422,6 +456,32 @@ impl<const C: usize> Taps<C> {
             *row = if inside { y0 } else { OUTSIDE };
             *fx = xi.wrapping_sub(x0 << X_BITS);
             *fy = yi.wrapping_sub(y0 << Y_BITS);
+        }
+    }
+
+    /// Fills `out`, the pixels of a destination row from column `start` on, from the positions of `line`, all of
+    /// them inside the picture, if the AVX2 kernel takes the picture, and says whether it did. The bytes are those
+    /// of [`Taps::locate`] and [`Taps::blend`] for the same positions.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn along(
+        &mut self,
+        source: &Source<C>,
+        line: (simd::Line, usize),
+        out: &mut [Dest],
+    ) -> bool {
+        (C == 3 || C == 4) && source.wide && {
+            let (picture, _) = vector_inputs!(self, source);
+            let scratch = simd::Scratch {
+                offsets: &mut self.column,
+                fx: &mut self.fx,
+                fy: &mut self.fy,
+                near: &mut self.near,
+                registers: source.small,
+            };
+            // SAFETY: `wide` says that the processor has the kernel and that it takes the picture.
+            unsafe { simd::along::<C>(picture, source.last, line, scratch, out) };
+            true
         }
     }
 
@@ -572,6 +632,53 @@ mod tests {
         let span = source.inside_span(10, |x| (u + du * x, 1.0));
         assert_eq!(span.len(), want.len());
         assert!(want.is_empty() || span == want);
+    }
+
+    /// Rows that enter, leave, cross, miss and graze a picture, of lengths around the eight columns asked at a
+    /// time and with coordinates that are not numbers: the ends found on vectors are those of the search.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_ends_of_a_row_found_on_vectors_are_those_of_the_search() {
+        // The second picture has more columns than the vector kernels take: the search itself answers.
+        let pixels = vec![0u8; ((1 << 22) + 1) * 2];
+        let sources = [
+            Source::<1>::new(&pixels[..40 * 30], (40, 30)),
+            Source::<1>::new(&pixels, ((1 << 22) + 1, 2)),
+        ];
+        let odd = [f32::NAN, f32::INFINITY, -1e30, 0.0];
+        let mut lines = Vec::new();
+        for k in 0..400u32 {
+            let (s, c) = (k as f32 * 0.37).sin_cos();
+            let scale = 0.05 + (k % 13) as f32 * 0.21;
+            let (u, v) = ((k % 50) as f32 - 5.0, (k % 37) as f32 - 4.0);
+            let inverse = [1.0, 0.5, -2.0][(k % 3) as usize];
+            lines.push((u, v, c * scale, s * scale, inverse));
+        }
+        for (i, value) in odd.into_iter().enumerate() {
+            lines.push((value, 3.0, 1.0, 0.5, 1.0));
+            lines.push((3.0, 2.0, value, odd[(i + 1) % 4], 1.0));
+            lines.push((1.0, 1.0, 0.5, 0.25, value));
+        }
+        for source in &sources {
+            for &(u, v, du, dv, inverse) in &lines {
+                for n in [0, 1, 7, 8, 9, 16, 33, 200] {
+                    let line = simd::Line {
+                        u,
+                        v,
+                        du,
+                        dv,
+                        inverse,
+                    };
+                    let position = |x: f32| ((u + du * x) * inverse, (v + dv * x) * inverse);
+                    let (got, want) = (
+                        source.span_along(n, line, position),
+                        source.inside_span(n, position),
+                    );
+                    assert_eq!(got.len(), want.len(), "{u} {v} {du} {dv} {inverse}, {n}");
+                    assert!(want.is_empty() || got == want);
+                }
+            }
+        }
     }
 
     /// Every position of a `width` x `height` picture in eighths of a pixel, from one pixel outside on each
