@@ -1,0 +1,56 @@
+# Gap record: `median::median_blur` 3x3
+
+Status: open, not proposed for acceptance (OXI-173). What is left is the portable rayon path (`apple-pool` turned off).
+
+## Failing cells
+
+RGB, ratio to OpenCV 5.1.0 `medianBlur` (tolerance 1.05), Apple M3, shared machine with a load of 6 to 26, probes of
+this repository's public API against a C++ probe (not the guide harness). 5x5 passes every cell.
+
+Commit `f5e921d`, two sessions:
+
+| size | 1 thread | all threads, `apple-pool` (default) | all threads, rayon |
+|---|---|---|---|
+| 451x300 | 0.88, 0.92 | 0.45, 0.50 | 0.96, **1.10** |
+| 640x480 | 0.88, 0.90 | 0.56, 0.64 | 0.88, 1.03 |
+| 1920x1080 | 0.92, 0.99 | 0.83, 0.82 | 0.94, 1.05 |
+| 3840x2160 | 0.95, 1.01 | 0.81, 0.96 | 0.89, **1.09** |
+
+Commit `468df78` has the same kernel with another group writer. Lowest and highest of three to six sessions, bold where
+a session read above 1.05:
+
+| size | 1 thread | all threads, `apple-pool` | all threads, rayon |
+|---|---|---|---|
+| 451x300 | 0.87 to 0.93 | 0.38 to 0.56 | **1.00 to 1.16** |
+| 640x480 | 0.92 to 0.98 | 0.51 to 0.59 | **0.93 to 1.15** |
+| 1920x1080 | 0.96 to 1.03 | 0.79 to 0.88 | **1.08 to 1.18** |
+| 3840x2160 | **1.01 to 1.08** | 0.98 to 1.02 | **0.98 to 1.21** |
+
+So no rayon cell passes reliably, and one-thread 4K has read above 1.05 before.
+
+## Cause
+
+The one-thread gap of the earlier version was a copy of two source rows per row pair (14% of the profile); the kernel
+now loads from the source rows, see `../rea/median.md`. The same kernel passes on one thread and on `apple-pool`, so
+what is left is the dispatch: rayon's workers yield and then sleep between calls and have to be woken, while the TBB
+workers behind OpenCV stay awake. This path is shared by every kernel of the crate (`bands`), and the default
+`apple-pool` feature exists to replace it on Apple targets.
+
+## What each rung gave (ADR-0006 item 8)
+
+- Explicit SIMD (`wide`): 3x3 went from about 24x to about 1.0 on one thread.
+- Threads (`bands`): passes with `apple-pool` at every size; rayon does not at every size.
+- `unsafe`: unaligned loads behind `Lines` / `Group`, checked once per lane group.
+
+## Tried without gain
+
+- 16-byte lanes instead of 32.
+- Sorting the shared column pair, or whole columns, into scratch lines first (fewer `min`/`max`, slower in practice).
+- A shared step that leaves its four values partly unsorted (the per-row network then needs 14 or 18 operations
+  instead of 10, more in total than now).
+- Finer rayon bands (`threads * 1` and `threads * 4` instead of one band per thread).
+- The calling thread taking bands itself (`rayon::in_place_scope`).
+- Fewer rayon threads (4 and 6 instead of 8): no consistent effect.
+
+The cause of the higher one-thread 4K readings is not established: a profile shows every sample in the kernel loop, a
+fresh output buffer costs the same as a reused one, and 16-byte lanes read the same.

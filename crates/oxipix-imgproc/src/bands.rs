@@ -1,7 +1,9 @@
 //! Row bands for kernels that finish in tens of microseconds.
 
+mod lines;
 mod simd;
 
+pub(crate) use lines::Lines;
 pub(crate) use simd::{
     OutBuf, extend_filled, filled, filled_cells, fine_bands, for_each_band_in_place,
 };
