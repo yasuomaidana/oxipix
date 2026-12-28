@@ -454,6 +454,13 @@ and are not repeated here. Details:
   pixels from the middle of the overlap. It returns 0 for overlaps under 4 px, for a weak correlation peak, and for
   drifts of a quarter of the cross extent or more.
 - `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
+- `stitch_panorama` takes flat subjects and frames in order. Neighbours should share at least a quarter of their
+  extent; below a fifth it often returns an error. It also returns an error when it sees print that differs between
+  two frames in the part that they would share, when that part is small, and when rows repeat so that another offset
+  fits nearly as well. Below about 8 megapixels it also often refuses photos that are noisy JPEGs, partly overexposed
+  or taken on a dark table. It can miss a small difference: often a single digit when a whole page is in the photo, at
+  any size, and print that hardly stands out from the noise. So two documents that differ in one digit can be joined.
+  It cannot tell a true overlap from rows printed exactly alike at the end of one photo and the start of the next.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.
 - `vectorize_rgba_to_svg` leaves out dots and straight lines one cell wide: their polygons have fewer than three points.
