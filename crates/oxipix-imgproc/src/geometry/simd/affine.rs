@@ -199,7 +199,6 @@ pub(super) fn along<const C: usize>(
     out: &mut [MaybeUninit<u8>],
 ) {
     let locator = Locator::new::<C>(picture, last, line);
-    let base = picture.bytes.as_ptr();
     let ones = _mm256_set1_epi32(-1);
     let Scratch {
         offsets,
@@ -223,46 +222,77 @@ pub(super) fn along<const C: usize>(
                 _mm256_storeu_si256(fy[g * LANES..][..LANES].as_mut_ptr().cast(), wy);
             }
         }
-        let whole = _mm256_testc_si256(far, ones) == 1;
-        if !whole {
-            at_the_edge::<C>(picture, (offsets, fx, fy), chunk);
+        let located = (&*offsets, &*fx, &*fy);
+        if _mm256_testc_si256(far, ones) != 1 {
+            at_the_edge::<C>(picture, located, chunk);
         } else if registers {
-            for g in 0..groups {
-                let i = g * LANES;
-                let at: &[u32; LANES] = offsets[i..].first_chunk().expect("whole groups");
-                // SAFETY: every offset of the chunk is below `picture.whole`, so eight bytes are inside the
-                // picture from it and from `down` bytes further on, see `Picture::new`.
-                let rows = unsafe {
-                    (
-                        [
-                            four_of::<C>(base, at, ORDER[0]),
-                            four_of::<C>(base, at, ORDER[1]),
-                        ],
-                        [
-                            four_of::<C>(base.add(picture.down), at, ORDER[0]),
-                            four_of::<C>(base.add(picture.down), at, ORDER[1]),
-                        ],
-                    )
-                };
-                store::<C>(
-                    &mut chunk[i * C..],
-                    mix2::<C>(rows, eight(fx, i), eight(fy, i)),
-                );
-            }
+            // SAFETY: every offset of the chunk is below `picture.whole`.
+            unsafe { from_registers::<C>(picture, located, chunk) };
         } else {
-            for g in 0..groups {
-                let i = g * LANES;
-                for (pixel, place) in PLACE.into_iter().enumerate() {
-                    let at = offsets[i + pixel] as usize * C;
-                    // SAFETY: as above.
-                    unsafe {
-                        near[0][i + place] = base.add(at).cast::<u64>().read_unaligned();
-                        near[1][i + place] =
-                            base.add(at + picture.down).cast::<u64>().read_unaligned();
-                    }
-                }
-            }
+            // SAFETY: as above.
+            unsafe { collect::<C>(picture, offsets, near, groups) };
             blend_collected::<C>(near, (fx, fy), chunk);
+        }
+    }
+}
+
+/// The pixels of a located chunk, in whole groups.
+type Chunk<'a> = (&'a [u32; CHUNK], &'a [u32; CHUNK], &'a [u32; CHUNK]);
+
+/// Blends a located chunk group by group, the neighbours of a group going from the picture straight into
+/// registers.
+///
+/// # Safety
+///
+/// Every offset of the chunk must be below `picture.whole`: eight bytes are then inside the picture from it and
+/// from `down` bytes further on, see `Picture::new`.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn from_registers<const C: usize>(
+    picture: Picture,
+    (offsets, fx, fy): Chunk,
+    chunk: &mut [MaybeUninit<u8>],
+) {
+    let top = picture.bytes.as_ptr();
+    // SAFETY: `down` bytes on is inside the picture, says the caller.
+    let bottom = unsafe { top.add(picture.down) };
+    for i in (0..chunk.len() / C).step_by(LANES) {
+        let at: &[u32; LANES] = offsets[i..].first_chunk().expect("whole groups");
+        // SAFETY: eight bytes to read at every pixel of both rows, says the caller.
+        let rows = unsafe {
+            (
+                ORDER.map(|order| four_of::<C>(top, at, order)),
+                ORDER.map(|order| four_of::<C>(bottom, at, order)),
+            )
+        };
+        let pixels = mix2::<C>(rows, eight(fx, i), eight(fy, i));
+        store::<C>(&mut chunk[i * C..], pixels);
+    }
+}
+
+/// Collects the two rows of neighbours of the first `groups` groups of a located chunk into `near`, each pixel
+/// at its place in the registers of its group.
+///
+/// # Safety
+///
+/// As [`from_registers`].
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn collect<const C: usize>(
+    picture: Picture,
+    offsets: &[u32; CHUNK],
+    near: &mut Near,
+    groups: usize,
+) {
+    let base = picture.bytes.as_ptr();
+    for i in (0..groups * LANES).step_by(LANES) {
+        for (pixel, place) in PLACE.into_iter().enumerate() {
+            let at = offsets[i + pixel] as usize * C;
+            // SAFETY: eight bytes to read at the pixel in both rows, says the caller.
+            unsafe {
+                near[0][i + place] = base.add(at).cast::<u64>().read_unaligned();
+                near[1][i + place] = base.add(at + picture.down).cast::<u64>().read_unaligned();
+            }
         }
     }
 }
