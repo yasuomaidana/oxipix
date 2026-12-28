@@ -4,20 +4,22 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::Rgba;
-use crate::rows::{PARALLEL_MIN_ELEMENTS, for_each_shared_band};
+use crate::rows::for_each_shared_band;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Pixels in a job: a multiple of every vector length, so that only the last job has a tail.
 const JOB: usize = 1 << 13;
 
-/// `N` planes with one byte per pixel, filled by `convert(pixels, planes)` on parts of the picture.
+/// `N` planes with one byte per pixel, filled by `convert(pixels, planes)` on parts of the picture, which are shared
+/// among threads from `shared_from` pixels.
 ///
 /// # Safety
 ///
 /// `convert` must write every byte of the planes it gets, which are as long as its pixels.
 pub(crate) unsafe fn planes_from<const N: usize>(
     pixels: &[Rgba],
+    shared_from: usize,
     convert: impl Fn(&[Rgba], &mut [&mut [MaybeUninit<u8>]; N]) + Sync,
 ) -> [Vec<u8>; N] {
     let mut planes = [(); N].map(|()| Vec::with_capacity(pixels.len()));
@@ -31,7 +33,7 @@ pub(crate) unsafe fn planes_from<const N: usize>(
             (from, to)
         })
         .collect();
-    let least = PARALLEL_MIN_ELEMENTS / JOB;
+    let least = shared_from / JOB;
     for_each_shared_band(least, &mut jobs, 1, |_, jobs| {
         for (from, to) in jobs {
             convert(from, to);
@@ -55,7 +57,7 @@ pub(super) fn split<const N: usize>(pixels: &[Rgba]) -> ([Vec<u8>; N], Option<Rg
         }
     };
     // SAFETY: `split_part` writes a byte of every plane for each pixel it gets, with and without AVX2.
-    let planes = unsafe { planes_from(pixels, convert) };
+    let planes = unsafe { planes_from(pixels, super::SHARED_FROM, convert) };
     (planes, (!varies.into_inner()).then_some(like))
 }
 
@@ -116,7 +118,7 @@ mod tests {
                     varies.fetch_or(!same, Ordering::Relaxed);
                 };
                 // SAFETY: `split_part` writes a byte of every plane for each pixel it gets.
-                let plain: [Vec<u8>; 3] = unsafe { planes_from(pixels, convert) };
+                let plain: [Vec<u8>; 3] = unsafe { planes_from(pixels, super::super::SHARED_FROM, convert) };
                 let (chosen, rest) = split(pixels);
                 assert_eq!(plain, chosen, "{count}");
                 assert_eq!(rest.is_none(), varies.into_inner(), "{count}");

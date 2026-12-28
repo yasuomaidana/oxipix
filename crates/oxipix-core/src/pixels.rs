@@ -62,14 +62,21 @@ pub fn merge_with_rest<const N: usize>(
     assert!(planes.iter().all(|plane| plane.len() == pixels.len()));
     // Four planes leave no channel to keep.
     let rest = if N == 4 { Some([0; 4]) } else { rest };
-    for_each_shared_band(MERGE_FROM, pixels, MERGE_ROW, |first, band| {
+    for_each_shared_band(SHARED_FROM, pixels, MERGE_ROW, |first, band| {
         let from = first * MERGE_ROW;
         simd::merge_part(band, planes.map(|plane| &plane[from..][..band.len()]), rest);
     });
 }
 
-/// Pixels from which [`merge`] is shared among threads.
-const MERGE_FROM: usize = crate::rows::PARALLEL_MIN_ELEMENTS;
+/// Pixels from which [`split`] and [`merge`] are shared among threads.
+#[cfg(not(target_os = "macos"))]
+const SHARED_FROM: usize = crate::rows::PARALLEL_MIN_ELEMENTS;
+
+/// Pixels from which [`split`] and [`merge`] are shared among threads. One core of Apple silicon moves the planes of
+/// a picture of a few megapixels as fast as the memory allows: on the hosted M1 runner three threads were no faster
+/// than one at 2, 9 and 12 megapixels, and at 2 megapixels the time to wake them made the call slower.
+#[cfg(target_os = "macos")]
+const SHARED_FROM: usize = 1 << 22;
 
 /// The bands of [`merge`] are multiples of this many pixels, whole blocks, so that only the last band has a tail.
 const MERGE_ROW: usize = 16 * BLOCK;
