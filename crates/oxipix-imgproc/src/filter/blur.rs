@@ -1,17 +1,19 @@
 //! Box and Gaussian blur on 8-bit images with integer weights.
 //!
 //! Both are separable. Box windows add up the halves of the window along a row and keep running sums down the columns
-//! (see `boxed`). Gaussian windows of up to 9 taps sum all taps in one pass (see `fixed`); the others sum
-//! `weight * pixel` over shifted copies of a row into 16-bit lanes (the weights add up to at most 257, so a sum of 8-bit
-//! values cannot overflow) and divide once at the end. All ways give the same bytes.
+//! (see `boxed`). Gaussian windows of up to 33 taps sum all taps in one pass over a ring of rows (see `fixed`, and
+//! `wide` from 11 taps); the others sum `weight * pixel` over shifted copies of a row into 16-bit lanes (the weights add
+//! up to at most 257, so a sum of 8-bit values cannot overflow) and divide once at the end. All ways give the same bytes.
 //! Pixels outside the picture repeat the nearest edge pixel. Results differ from an exact floating-point
 //! blur by at most 1 level, because the intermediate image is rounded to 8 bits as well.
 
 mod boxed;
 mod fixed;
 mod simd;
+mod wide;
 
 pub(super) use fixed::Window;
+pub(super) use wide::Wide;
 
 use crate::rows::{accumulate, clamp_row, for_each_band, pad_row};
 use fixed::Threads;
@@ -212,7 +214,7 @@ where
 /// [`gaussian_blur_radius`] into an existing picture of the size of `image`. Every pixel of `out` is written;
 /// the bytes equal those of [`gaussian_blur_radius`].
 ///
-/// With up to 4 taps on each side (a window of at most 9) the call allocates no picture: its only scratch is
+/// With up to 16 taps on each side (a window of at most 33) the call allocates no picture: its only scratch is
 /// a ring of `2 * radius + 1` rows for each thread at work, freed before it returns. A wider window still
 /// builds the pictures of [`gaussian_blur_radius`] and copies the result.
 ///
@@ -264,7 +266,7 @@ fn gaussian_bytes_into(raw: &[u8], shape: (usize, usize), weights: &[u16], out: 
 /// no memory of its own between calls: what is held is `out`, 4 bytes for an RGBA pixel (8.3 MB at
 /// 1920x1080, 33.2 MB at 3840x2160), for as long as the caller keeps it.
 ///
-/// Up to `sigma = 2.0` the call allocates no picture, see [`gaussian_blur_radius_into`].
+/// Up to `sigma = 8.0` the call allocates no picture, see [`gaussian_blur_radius_into`].
 ///
 /// # Panics
 ///
@@ -392,14 +394,14 @@ mod tests {
         fixed::blur(image, weights, Threads::Shared, &|_, _| {})
     }
 
+    /// The ring kernels give the bytes of the general path, on one thread and with every band handed out: the
+    /// windows of up to 9 taps and those of 11 to 33, whose number of taps the kernel learns at run time.
     #[rstest]
-    fn small_windows_equal_the_general_path(
-        #[values(1, 2, 3, 4)] radius: u32,
-        #[values(0.1, 1.1, 9.0)] sigma: f32,
-        #[values((1, 1), (2, 7), (9, 3), (8, 1), (37, 41), (40, 9), (72, 9), (129, 70))] size: (
-            u32,
-            u32,
-        ),
+    fn windows_of_up_to_33_taps_equal_the_general_path(
+        #[values(1, 2, 3, 4, 5, 6, 11, 16)] radius: u32,
+        #[values(0.1, 1.1, 2.5, 9.0)] sigma: f32,
+        #[values((1, 1), (2, 7), (9, 3), (8, 1), (37, 41), (40, 9), (72, 9), (72, 90), (129, 70))]
+        size: (u32, u32),
     ) {
         let grey = noise(size.0, size.1, 11);
         let rgb = RgbImage::from_fn(size.0, size.1, |x, y| {
@@ -438,7 +440,7 @@ mod tests {
 
     #[rstest]
     fn the_into_form_writes_the_bytes_of_the_allocating_form(
-        #[values(1, 2, 3, 4, 5, 9)] radius: u32,
+        #[values(1, 2, 3, 4, 5, 9, 16, 17)] radius: u32,
         #[values(0.6, 1.4, 4.0)] sigma: f32,
         #[values((1, 1), (2, 7), (9, 3), (8, 1), (37, 41), (129, 70))] size: (u32, u32),
     ) {
@@ -455,6 +457,7 @@ mod tests {
     #[case(1.4)]
     #[case(2.0)]
     #[case(3.0)]
+    #[case(8.5)]
     fn gaussian_blur_into_equals_gaussian_blur(#[case] sigma: f32) {
         let image = busy::<image::Rgba<u8>>(131, 67, 0);
         let mut out = busy::<image::Rgba<u8>>(131, 67, 0xa5);
@@ -492,7 +495,7 @@ mod tests {
     fn other_windows_leave_the_destination_of_the_small_path_alone() {
         let image = noise(12, 5, 1);
         let mut out = vec![7u8; 60];
-        for weights in [gaussian_weights(1.0, 0), gaussian_weights(3.0, 5)] {
+        for weights in [gaussian_weights(1.0, 0), gaussian_weights(9.0, 17)] {
             assert!(!fixed::blur_bytes_into(
                 image.as_raw(),
                 (12, 1),
@@ -519,10 +522,16 @@ mod tests {
     }
 
     #[test]
-    fn wide_and_empty_windows_take_the_general_path() {
+    fn windows_over_33_taps_and_empty_ones_take_the_general_path() {
         let image = noise(12, 5, 1);
         assert_eq!(small(&image, &gaussian_weights(1.0, 0)), None);
-        assert_eq!(small(&image, &gaussian_weights(3.0, 5)), None);
+        assert_eq!(small(&image, &gaussian_weights(9.0, 17)), None);
+        assert_eq!(
+            small(&GrayImage::new(0, 3), &gaussian_weights(9.0, 17)),
+            None
+        );
+        let empty = GrayImage::new(0, 3);
+        assert_eq!(small(&empty, &gaussian_weights(3.0, 5)), Some(empty));
     }
 
     #[test]

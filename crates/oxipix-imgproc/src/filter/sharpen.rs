@@ -240,7 +240,7 @@ mod tests {
     /// Sharpening row by row gives the bytes of blurring the whole picture first, for small windows and for others.
     #[rstest]
     fn rows_equal_a_pass_over_the_blurred_picture(
-        #[values(0.4, 1.0, 2.0, 2.1, 5.0)] sigma: f32,
+        #[values(0.4, 1.0, 2.0, 2.1, 5.0, 9.0)] sigma: f32,
         #[values((1, 1), (3, 40), (61, 45))] (w, h): (u32, u32),
         #[values(0, usize::MAX)] min: usize,
     ) {
