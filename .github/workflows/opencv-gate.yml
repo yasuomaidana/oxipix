@@ -148,6 +148,7 @@ jobs:
           path: ${{ runner.temp }}/results
       - env:
           PLATFORMS: macos-arm64,linux-arm64,linux-x86_64
+          KERNELS: ${{ needs.plan.outputs.kernels }}
           RESULTS: ${{ runner.temp }}/results
         run: |
           status=0

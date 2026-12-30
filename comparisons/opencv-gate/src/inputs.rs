@@ -1,6 +1,7 @@
 //! Input pictures, written once as raw bytes so that OpenCV and oxipix read identical data.
 
-use image::{GrayImage, ImageBuffer, Luma, Pixel, RgbImage, imageops};
+use crate::page;
+use image::{GrayImage, ImageBuffer, Luma, Pixel, RgbImage, RgbaImage, imageops};
 use oxipix_imgproc::{canny, threshold};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,9 @@ impl Inputs {
     pub fn rgb(&self, name: &str) -> RgbImage {
         RgbImage::from_raw(self.w, self.h, self.raw(name)).expect("size")
     }
+    pub fn rgba(&self, name: &str) -> RgbaImage {
+        RgbaImage::from_raw(self.w, self.h, self.raw(name)).expect("size")
+    }
 }
 
 /// Mirrored tiling, so that the radii of the coins stay as they are at every size.
@@ -47,7 +51,7 @@ fn tile(src: &GrayImage, w: u32, h: u32) -> GrayImage {
     })
 }
 
-fn noise(n: usize, seed: u32) -> Vec<u8> {
+pub fn noise(n: usize, seed: u32) -> Vec<u8> {
     let mut s = seed;
     (0..n)
         .map(|_| {
@@ -129,6 +133,9 @@ fn write_size(data: &Path, src: &Sources, size: &str) {
     let (blobs, dense) = synthetic(w, h);
     put("blobs", &blobs);
     put("dense", &dense);
+    for (name, bytes) in page::inputs(w, h) {
+        put(name, &bytes);
+    }
 }
 
 pub fn prep(data: &Path, assets: &Path, sizes: &[String]) {
