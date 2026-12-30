@@ -23,6 +23,8 @@ fft = ["oxipix-imgproc/fft", "oxipix-mosaic/fft"]
 arith = []
 contours = []
 blur = []
+# `gaussian_blur_into`: apart from `blur`, so that a ref without it keeps its Gaussian cells.
+blurinto = []
 canny = []
 hough = []
 warp = []

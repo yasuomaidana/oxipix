@@ -27,6 +27,21 @@ fn time<I, O>(name: &str, input: &I, call: fn(&I) -> O) {
     println!("{name} {shortest}");
 }
 
+/// [`time`] for a call that writes into a picture the caller keeps: a copy of `input`.
+fn time_into<I: Clone>(name: &str, input: &I, call: fn(&I, &mut I)) {
+    let mut out = input.clone();
+    let shortest = (0..REPEATS)
+        .map(|_| {
+            let start = Instant::now();
+            call(std::hint::black_box(input), &mut out);
+            std::hint::black_box(&out);
+            start.elapsed().as_nanos()
+        })
+        .min()
+        .expect("at least one repeat");
+    println!("{name} {shortest}");
+}
+
 fn main() {
     let grey = GrayImage::from_fn(SIDE, SIDE, |x, y| image::Luma([noise(x, y, 0)]));
     let rgb = RgbImage::from_fn(SIDE, SIDE, |x, y| {
@@ -38,6 +53,26 @@ fn main() {
         "gaussian_radius_rgb",
         &rgb,
         kernel_instances::gaussian_radius_rgb,
+    );
+    time_into(
+        "gaussian_grey_into",
+        &grey,
+        kernel_instances::gaussian_grey_into,
+    );
+    time_into(
+        "gaussian_rgb_into",
+        &rgb,
+        kernel_instances::gaussian_rgb_into,
+    );
+    time_into(
+        "gaussian_radius_rgb_into",
+        &rgb,
+        kernel_instances::gaussian_radius_rgb_into,
+    );
+    time_into(
+        "gaussian_wide_rgb_into",
+        &rgb,
+        kernel_instances::gaussian_wide_rgb_into,
     );
     time("median3_grey", &grey, kernel_instances::median3_grey);
     time("median5_rgb", &rgb, kernel_instances::median5_rgb);

@@ -5,6 +5,10 @@ static Op gauss(cv::Mat s, int side, double sigma) {
     return image([s, side, sigma](cv::Mat& o) { cv::GaussianBlur(s, o, cv::Size(side, side), sigma); });
 }
 
+static Op gauss_into(cv::Mat s, int side, double sigma) {
+    return kept([s, side, sigma](cv::Mat& o) { cv::GaussianBlur(s, o, cv::Size(side, side), sigma); });
+}
+
 static Op canny() {
     cv::Mat s = gray();
     return image([s](cv::Mat& o) {
@@ -89,6 +93,11 @@ void add_filters(Registry& r) {
     r["gaussian14_gray"] = [] { return gauss(gray(), 7, 1.4f); };
     r["gaussian10_rgb"] = [] { return gauss(rgb(), 5, 1.0); };
     r["gaussian11r2_rgb"] = [] { return gauss(rgb(), 5, 1.1f); };
+    r["gaussian25_rgb"] = [] { return gauss(rgb(), 11, 2.5); };
+    r["gaussian14_gray_into"] = [] { return gauss_into(gray(), 7, 1.4f); };
+    r["gaussian10_rgb_into"] = [] { return gauss_into(rgb(), 5, 1.0); };
+    r["gaussian11r2_rgb_into"] = [] { return gauss_into(rgb(), 5, 1.1f); };
+    r["gaussian25_rgb_into"] = [] { return gauss_into(rgb(), 11, 2.5); };
     r["canny"] = canny;
     r["sobel_x"] = sobel;
     r["filter2d_box_rgb"] = [] { return filtered(rgb(), box5()); };

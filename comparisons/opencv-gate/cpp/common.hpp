@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -57,4 +58,9 @@ inline Digest of_values(const std::vector<double>& v) {
 
 template <class Fn> Op image(Fn fn) {
     return [fn](Digest* d) { cv::Mat out; fn(out); if (d) *d = of_image(out); };
+}
+// A kernel whose output is one `cv::Mat` kept from call to call: OpenCV allocates it in the first call only.
+template <class Fn> Op kept(Fn fn) {
+    auto out = std::make_shared<cv::Mat>();
+    return [fn, out](Digest* d) { fn(*out); if (d) *d = of_image(*out); };
 }
