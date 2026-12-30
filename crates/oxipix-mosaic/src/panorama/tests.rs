@@ -231,19 +231,38 @@ fn photos_of_faint_print_register() {
     assert_registered(&frames, &truth(&shots), 2.0);
 }
 
-/// Every usual size of photo is compared with at least the detail of one of 1200x1600 pixels.
+/// Overexposed paper has no noise, and the paper beside it has: neither is print.
+#[test]
+fn photos_that_are_overexposed_in_part_register() {
+    let shots = handheld((660, 880), 2, 0.3, 4.0);
+    let mut frames = photos(&shots, &invoice(200, 1));
+    for level in frames
+        .iter_mut()
+        .flat_map(|f| f.pixels_mut())
+        .flat_map(|p| &mut p.0[..3])
+    {
+        *level = (f32::from(*level) * 1.3).min(255.0) as u8;
+    }
+    assert_registered(&frames, &truth(&shots), 2.0);
+}
+
+/// Every usual size of photo is compared at three megapixels or more, or as it is when it has less.
 #[rstest]
 #[case::two_megapixels((1200, 1600), 1.0)]
 #[case::three((1500, 2000), 1.0)]
 #[case::five((1944, 2592), 1.0)]
-#[case::eight((3264, 2448), 2.0)]
-#[case::twelve((3024, 4032), 2.0)]
+#[case::eight((3264, 2448), 1.632)]
+#[case::nine((2268, 4032), 1.746)]
+#[case::twelve((3000, 4000), 2.0)]
 #[case::thirteen((4160, 3120), 2.0)]
 #[case::sixteen((3472, 4624), 2.0)]
 #[case::twenty_four((4284, 5712), 2.0)]
 #[case::forty_eight((6048, 8064), 4.0)]
 fn frames_keep_enough_detail(#[case] (w, h): (u32, u32), #[case] shrink: f64) {
-    assert_eq!(Frame::new(&RgbaImage::new(w, h)).shrink, shrink);
+    let frame = Frame::new(&RgbaImage::new(w, h));
+    assert!((frame.shrink - shrink).abs() < 0.001, "{}", frame.shrink);
+    let pixels = frame.picture.width() * frame.picture.height();
+    assert!(pixels > 2_990_000 || pixels == w * h, "{pixels}");
 }
 
 /// A wrong panorama is worse than none.
