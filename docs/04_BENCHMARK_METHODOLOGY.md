@@ -54,20 +54,23 @@ arm64, Linux arm64, Linux x86_64) and measures every cell of `cells.py`.
 
 | Step | Where | What a person does |
 |---|---|---|
-| Measure | `gh workflow run opencv-gate.yml -f ref=main` | starts the run |
+| Measure | `gh workflow run opencv-gate.yml --ref main -f ref=<commit of main>` | starts the run: every kernel, no `before_after` |
 | Store | `table.py --collect <artifacts> --run <id>` writes `docs/research/opencv-parity/results/gate/main.jsonl` | downloads the artifacts and commits the file |
-| Publish | `table.py` rewrites the marked blocks of `README.md`, `crates/oxipix-imgproc/README.md` and `results/gate/main.md` | commits the result |
+| Check | `table.py --compare <artifacts>/ratio-table/table.md` | nothing: it fails when the stored file and the report of the run disagree on a cell |
+| Publish | `table.py` rewrites the marked blocks of `README.md`, `crates/oxipix-imgproc/README.md`, `crates/oxipix-mosaic/README.md` and `results/gate/main.md` | commits the result |
 | Guard | `table.py --check` in CI (job `opencv-tables`) | nothing: a hand edit or a stale block fails the job |
 
 No number is copied or computed by hand between the measurement and the README: the stored file holds the unrounded
-times of both sides, and the ratio, the printed number, the verdict and every count come from
-`comparisons/opencv-gate/verdict.py`. The rules (statistic, clocks, threads, verdicts, the re-run of cells above 1.05)
-are in [`comparisons/opencv-gate/README.md`](../comparisons/opencv-gate/README.md).
+times of both sides and the output comparison, and the ratio, the printed number, the state of a cell (pass,
+unconfirmed, miss, error, not measured) and every count come from `comparisons/opencv-gate/tally.py`, the code that
+also judges the report of a run. The rules (statistic, clocks, threads, states, the re-run of cells above 1.05) are
+in [`comparisons/opencv-gate/README.md`](../comparisons/opencv-gate/README.md).
 
 What this does not give:
 
-- The fingerprint that guards "same work" is coarse (size and mean, or a count). Section 2, rule 1 asks for more; the
-  pixel-level parity of a kernel is checked by its own tests, not by this run.
+- Only the `page_*` kernels have their whole outputs compared with OpenCV's (column `Output`). For every other kernel
+  the fingerprint that guards "same work" is coarse (size and mean, or a count). Section 2, rule 1 asks for more; the
+  pixel-level parity of those kernels is checked by their own tests, not by this run.
 - Hosted runners are shared machines, and the jobs of one platform can land on different processors. A ratio within a
   few percent of 1.05 can fall on either side from one run to the next.
 - The table describes the commit named in its caption. It is not regenerated on every merge; refresh it after a

@@ -314,7 +314,7 @@ Runnable programs are in [`examples/`](https://github.com/yasuomaidana/oxipix/tr
 The numbers of this section are generated, not typed. `comparisons/opencv-gate/table.py` computes them from the stored
 results of one run of the [`opencv-gate` workflow](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/README.md) on GitHub-hosted runners, and CI fails
 when the text between the two markers below differs from those results. The caption names the run, the commit, the
-processors, the OpenCV version and the day.
+processors, the OpenCV version, the day and the load.
 
 How to read the table:
 
@@ -324,21 +324,33 @@ How to read the table:
   with `parallel` against OpenCV's default threads, in wall-clock time. It covers every way the harness calls a
   kernel with all threads: inside a rayon pool, from outside any pool and, for the median filter and `remap`, with
   calls 2 ms apart.
-- Each kernel is measured at several picture sizes between 256x256 and 3840x2160 (column `Sizes`). The table prints
-  the **worst** ratio over those sizes. Every cell, with both times, is in
+- Each kernel is measured at several picture sizes between 256x256 and 3840x2160 (column `Sizes`); the `page_*`
+  kernels on A4 pages at 150 and 300 dpi and on a 12 MP photo, with the parameters of a document pipeline. Every
+  cell, with both times, is in
   [`main.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/results/gate/main.md).
 - A time is the lower quartile of at least 9 interleaved rounds, and a round is the median of up to 30 samples. Both
-  sides read the same input bytes and allocate a fresh output on every call. Image decoding is not timed.
-- **Speed (5 %)** takes every cell of the kernel on every platform: `faster` if all are below 1.0, `parity` if all
-  are at most 1.05, otherwise the worst verdict with the number of cells that have it. A cell above 1.05 is measured a
-  second time. **Bold** means that the second measurement did not bring it to 1.05 or below (`slower`). `?` means that
-  it did (`unconfirmed`): such a cell counts neither as within 1.05 nor as above it, because the better of two
-  measurements is biased towards a pass.
-- `≠` (`mismatch`) means that the output fingerprints of the two sides differ, so they did different work. The
-  fingerprint is coarse: the same size and a mean within 2 grey levels or 5 %, or a count within 25 %. It is not
-  pixel-for-pixel parity. `n/a` means that the measured commit lacks the operation, and `missing` that a cell has no
-  result.
-- macOS is measured twice, with the `apple-pool` feature and without it.
+  sides read the same input bytes and allocate a fresh output on every call; the `*_into` kernels write into a
+  picture that both sides keep from call to call. Image decoding is not timed.
+- A cell **passes** at a ratio of at most 1.05. A cell above 1.05 is measured a second time. It is a **miss**, in
+  bold, unless the second time is at most 1.05; then it is **unconfirmed**, marked `?`, which is neither a pass nor a
+  miss, because the better of two measurements is biased towards a pass. A cell at or below 1.05 gets no second
+  look, so the counts still lean towards a pass.
+- A number of the kernel table is the largest ratio among the cells in the worst state of that build and thread
+  setting: a miss if there is one, else an unconfirmed cell, else a pass. In brackets are the cells without a
+  verdict: `n/a` (the measured commit lacks the operation), `missing` (no result), `skipped` (left out on that
+  platform), `≠` (the two sides did different work), `OpenCV error`. They count as not measured, and the lines under
+  "Not measured" name them with the reason. `**error**` is an error of oxipix.
+- **Speed (5 %)** takes every timed cell of the kernel on every platform: `faster` if all pass below 1.0, `parity`
+  if all pass, otherwise the number of cells in each other state.
+- **Output** compares the whole outputs of the `page_*` kernels with OpenCV's against one rule per kernel (identical,
+  or every sample within 12 grey levels; the rules are in
+  [`accuracy.py`](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/accuracy.py)). `—` is a kernel without such a rule. Its two
+  sides are only checked by a coarse fingerprint (the same size and a mean within 2 grey levels or 5 %, or a count
+  within 25 %), which is not pixel-for-pixel parity. `‡` marks a kernel for which OpenCV itself gives two answers,
+  one with one thread and one with all.
+- `≈` after a name: OpenCV has no single function for it, so its side is the nearest pipeline of several calls, and
+  the ratio compares two ways to one result.
+- macOS is measured twice: the default build, which has the `apple-pool` feature, and a build without that feature.
 - Hosted runners are shared virtual machines. A ratio moves by a few percent from one run to the next, and the jobs
   of one platform can run on different processors (the caption lists them).
 
@@ -439,11 +451,12 @@ Of 74 kernels, **27** are within 1.05 of OpenCV's time or faster in every cell o
 The kernel names are those of the harness: [`cells.py`](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/cells.py) lists them with their
 sizes, [`cpp/`](https://github.com/yasuomaidana/oxipix/tree/main/comparisons/opencv-gate/cpp) has the OpenCV call of
 each and [`src/cases/`](https://github.com/yasuomaidana/oxipix/tree/main/comparisons/opencv-gate/src/cases) the oxipix
-call. A number at the end of a `morph_` name is the radius of the window.
+call. A number at the end of a `morph_` name is the radius of the window. The `page_*` kernels are the functions of
+`imgproc`, `mosaic` and `vectorize` on whole pages; the
+[harness README](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/README.md#pages) has the OpenCV pipeline of each.
 
-**Not measured** by this workflow: `quality::psnr`, `blur::box_blur`, `gradient::laplacian`, BRIEF and matching,
-connected components, perceptual hashes, and everything in `mosaic` and `vectorize`. ORB, phase correlation and the
-warps have earlier measurements of their own in
+**Not measured** by this workflow: `quality::psnr`, `gradient::laplacian`, and ORB, BRIEF and matching on their own.
+ORB, phase correlation and the warps have earlier measurements of their own in
 [`results/gate/`](https://github.com/yasuomaidana/oxipix/tree/main/docs/research/opencv-parity/results/gate). Earlier
 versions of this section had a table timed by hand on one Apple M3 (last at commit `3834b7c`); it had no stored
 source and was removed.

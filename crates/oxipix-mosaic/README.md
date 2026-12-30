@@ -46,10 +46,27 @@ Behaviours to know about are listed under [known limitations](https://github.com
 
 ## Measured against OpenCV
 
-No `mosaic` function has been measured on its own. The CPU kernel under `unwarp_quad_rgba` is
-`imgproc::warp::warp_perspective`; its measured ratios against `cv::warpPerspective` on three platforms are the
-`warp_perspective` row of the table in the
-[root README](https://github.com/yasuomaidana/oxipix#performance-against-opencv). `unwarp_quad_rgba` adds its own
-set-up, so do not read that row as its time.
+The numbers of this section are generated, not typed. `comparisons/opencv-gate/table.py` computes them from the stored
+results of one run of the [`opencv-gate` workflow](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/README.md) on GitHub-hosted runners, and CI fails
+when the text between the two markers below differs from those results. The caption names the run, the commit, the
+processors, the OpenCV version, the day and the load.
+
+The table has the kernels that measure a function of this crate, on A4 pages at 150 and 300 dpi and on a 12 MP photo:
+`page_crop` and `page_unwarp` (`unwarp_quad_rgba`), `page_dewarp` (`auto_dewarp_dominant_quad`), `page_planes`
+(`map_rgb_channels`), `page_overlap` and `page_drift` (strip registration), `page_stitch_*` (stitching at known
+offsets) and `page_panorama*` (`stitch_panorama`). The
+[harness README](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/README.md#pages) has the OpenCV pipeline of each.
+
+A ratio is oxipix time divided by OpenCV time (below 1 oxipix is faster), **1T** with one thread and **all** with all
+threads; the number printed is the worst over the picture sizes. A cell passes at 1.05 or below. **Bold** is a miss:
+above 1.05, and not at or below it when measured again. `?` is unconfirmed: above 1.05 once and at or below it the
+second time, which is neither a pass nor a miss. `≈` means that OpenCV's side is the nearest pipeline of several calls,
+not one function. **Output** compares whole outputs against a rule per kernel; `—` is a kernel without one. The full
+legend, the method and its limits are in the
+[root README](https://github.com/yasuomaidana/oxipix#performance-against-opencv), and every cell with both times in
+[`main.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/results/gate/main.md).
+
+<!-- opencv-gate:mosaic:begin -->
+<!-- opencv-gate:mosaic:end -->
 
 Licensed under MIT OR Apache-2.0, at your option.
