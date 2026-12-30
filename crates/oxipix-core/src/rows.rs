@@ -87,6 +87,27 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Sync,
 {
+    banded(min_elements, out, row_len, work, true);
+}
+
+/// [`for_each_shared_band`] in which a thread of the pool takes bands itself as well, like any other caller,
+/// instead of splitting them as a parallel iterator does.
+#[inline(always)]
+pub fn for_each_taken_band<T: Send>(
+    min_elements: usize,
+    out: &mut [T],
+    row_len: usize,
+    work: &(dyn Fn(usize, &mut [T]) + Sync),
+) {
+    banded(min_elements, out, row_len, work, false);
+}
+
+#[inline(always)]
+fn banded<T, F>(min_elements: usize, out: &mut [T], row_len: usize, work: F, split_on_pool: bool)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
     #[cfg(any(test, feature = "test-hooks"))]
     let min = FORCED_MIN.get().unwrap_or(min_elements);
     #[cfg(not(any(test, feature = "test-hooks")))]
@@ -97,13 +118,18 @@ where
             let per_band = (out.len() / row_len)
                 .div_ceil(rayon::current_num_threads() * SHARED_BANDS_PER_THREAD)
                 .max(1);
-            share_bands(out, per_band * row_len, &|band, rows| {
+            let share = if split_on_pool {
+                share_bands
+            } else {
+                take_bands
+            };
+            share(out, per_band * row_len, &|band, rows| {
                 work(band * per_band, rows)
             });
             return;
         }
     }
-    let _ = (min, row_len);
+    let _ = (min, row_len, split_on_pool);
     work(0, out);
 }
 
@@ -115,6 +141,20 @@ pub fn on_pool_thread() -> bool {
     return rayon::current_thread_index().is_some();
     #[cfg(not(feature = "parallel"))]
     false
+}
+
+/// Whether the calling thread belongs to a rayon pool of one thread: its caller asked for one thread, so a
+/// scheduler of its own has to stay off other threads. Always false without the `parallel` feature.
+#[must_use]
+pub fn on_single_thread_pool() -> bool {
+    #[cfg(feature = "parallel")]
+    {
+        on_pool_thread() && rayon::current_num_threads() == 1
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        false
+    }
 }
 
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
@@ -129,6 +169,12 @@ fn share_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &m
             .for_each(|(band, rows)| work(band, rows));
         return;
     }
+    take_bands(out, band_len, work);
+}
+
+/// The calling thread takes bands, starting at once, alongside one task per other thread.
+#[cfg(feature = "parallel")]
+fn take_bands<T: Send>(out: &mut [T], band_len: usize, work: &(dyn Fn(usize, &mut [T]) + Sync)) {
     let bands = std::sync::Mutex::new(out.chunks_mut(band_len).enumerate());
     let drain = || {
         // The lock is held only to take a band, never while `work` runs.
@@ -220,8 +266,8 @@ where
 /// Calls `work` on bands of consecutive rows that together cover `rows`, and returns the results in row order.
 ///
 /// For kernels whose output length is not known in advance (point lists). With the `parallel` feature and at
-/// least [`PARALLEL_MIN_ELEMENTS`] elements (`rows.len() * row_len`) the bands run on the rayon pool; otherwise
-/// `work` gets every row at once.
+/// least [`PARALLEL_MIN_ELEMENTS`] elements (`rows.len() * row_len`) the bands run on the rayon pool; otherwise, and on
+/// a pool of one thread, `work` gets every row at once.
 pub fn map_row_bands<R, F>(rows: Range<usize>, row_len: usize, work: F) -> Vec<R>
 where
     R: Send,
@@ -234,7 +280,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        if !rows.is_empty() && rows.len() * row_len >= min {
+        let large = !rows.is_empty() && rows.len() * row_len >= min;
+        if large && rayon::current_num_threads() > 1 {
             let per_band = rows.len().div_ceil(rayon::current_num_threads() * 4);
             return (0..rows.len().div_ceil(per_band))
                 .into_par_iter()
@@ -347,7 +394,33 @@ mod tests {
         pool.install(|| {
             assert!(on_pool_thread());
             fine_bands_visit_every_row_once(0, 37);
+            shared_bands_visit_every_row_once(0, 37);
         });
+    }
+
+    /// A pool thread takes bands itself here; a pool of one thread leaves it all of them.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1)]
+    #[case(3)]
+    fn taken_bands_visit_every_row_once_from_a_pool_thread(#[case] threads: usize) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a pool builds");
+        let mut out = vec![usize::MAX; 111];
+        pool.install(|| {
+            for_each_taken_band(0, &mut out, 3, &|first, band| {
+                for (k, row) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    row.fill(first + k);
+                }
+            });
+        });
+        assert!(
+            out.chunks(3)
+                .enumerate()
+                .all(|(y, row)| row.iter().all(|v| *v == y))
+        );
     }
 
     /// The first row of every band [`for_each_shared_band`] hands out for `rows` rows of 3, after checking that the
@@ -401,9 +474,23 @@ mod tests {
         assert_eq!(starts, (0..bands).map(|b| b * per_band).collect::<Vec<_>>());
     }
 
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, true)]
+    #[case(2, false)]
+    fn only_a_pool_of_one_thread_is_single(#[case] threads: usize, #[case] single: bool) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a rayon pool");
+        assert_eq!(pool.install(on_single_thread_pool), single);
+        assert!(!on_single_thread_pool());
+    }
+
     #[test]
     fn a_test_thread_is_on_no_pool() {
         assert!(!on_pool_thread());
+        assert!(!on_single_thread_pool());
     }
 
     #[test]
@@ -429,6 +516,23 @@ mod tests {
             map_row_bands(rows.clone(), 5, Iterator::collect::<Vec<_>>)
         });
         assert_eq!(bands.concat(), rows.collect::<Vec<_>>());
+    }
+
+    /// Several bands on one thread only add the work of joining their results.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, 1)]
+    #[case(2, 8)]
+    fn mapped_bands_are_four_per_thread_and_one_on_a_single_thread(
+        #[case] threads: usize,
+        #[case] bands: usize,
+    ) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a small pool");
+        let got = pool.install(|| with_min_elements(0, || map_row_bands(0..64, 5, |rows| rows)));
+        assert_eq!(got.len(), bands);
     }
 
     #[rstest]

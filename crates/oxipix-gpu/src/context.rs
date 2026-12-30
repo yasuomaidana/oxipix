@@ -9,9 +9,9 @@ use super::pool::{Gpu, PoolStats, PooledBuffer};
 use super::run::WORKGROUP;
 use super::shaders::{
     ADD_WEIGHTED_WGSL, BILATERAL_WGSL, CONVERT_SCALE_WGSL, CONVOLUTION_2D_WGSL,
-    DISTANCE_COLUMNS_WGSL, DISTANCE_ROWS_WGSL, IN_RANGE_HSV_WGSL, PERSPECTIVE_WARP_WGSL,
-    RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL, UNDISTORT_WGSL,
-    WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
+    DISTANCE_COLUMNS_WGSL, DISTANCE_ROWS_WGSL, IN_RANGE_HSV_WGSL, MEDIAN_3X3_WGSL, MEDIAN_5X5_WGSL,
+    PERSPECTIVE_WARP_WGSL, RECT_MORPH_WGSL, REMAP_WGSL, RESIZE_EXACT_WGSL, SUBTRACT_WGSL,
+    UNDISTORT_WGSL, WARP_AFFINE_WGSL, WARP_HOMOGRAPHY_WGSL,
 };
 
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
@@ -60,6 +60,8 @@ pub struct GpuContext {
     undistort: wgpu::ComputePipeline,
     resize_exact: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
+    resize_linear: wgpu::ComputePipeline,
+    #[cfg(feature = "imgproc")]
     gaussian: wgpu::ComputePipeline,
     #[cfg(feature = "imgproc")]
     filter2d: wgpu::ComputePipeline,
@@ -75,6 +77,7 @@ pub struct GpuContext {
     /// The column and row passes of the distance transform.
     distance: [wgpu::ComputePipeline; 2],
     bilateral: wgpu::ComputePipeline,
+    median: [wgpu::ComputePipeline; 2],
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) orb: std::sync::OnceLock<crate::orb::Pipelines>,
@@ -83,7 +86,13 @@ pub struct GpuContext {
     pub(crate) canny: std::sync::OnceLock<crate::ops::canny::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
+    pub(crate) sobel: std::sync::OnceLock<crate::ops::laplacian::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
     pub(crate) equalize: std::sync::OnceLock<crate::ops::equalize::Pipelines>,
+    /// Compiled on first use.
+    #[cfg(feature = "imgproc")]
+    pub(crate) clahe: std::sync::OnceLock<crate::ops::clahe::Pipelines>,
     /// Compiled on first use.
     #[cfg(feature = "imgproc")]
     pub(crate) threshold: std::sync::OnceLock<crate::ops::threshold::Pipelines>,
@@ -173,6 +182,12 @@ impl GpuContext {
         let filter2d = pipeline("oxipix filter2d", crate::ops::filter2d::WGSL);
         #[cfg(feature = "imgproc")]
         let pyr_down = pipeline("oxipix pyr down", crate::ops::pyr_down::WGSL);
+        #[cfg(feature = "imgproc")]
+        let resize_linear = pipeline("oxipix linear resize", crate::ops::resize::WGSL);
+        let median = [
+            pipeline("oxipix median 3x3", MEDIAN_3X3_WGSL),
+            pipeline("oxipix median 5x5", MEDIAN_5X5_WGSL),
+        ];
 
         Ok(Self {
             #[cfg(feature = "imgproc")]
@@ -181,6 +196,8 @@ impl GpuContext {
             filter2d,
             #[cfg(feature = "imgproc")]
             pyr_down,
+            #[cfg(feature = "imgproc")]
+            resize_linear,
             #[cfg(feature = "imgproc")]
             laplacian: crate::ops::laplacian::Pipelines::new(&device),
             gpu: Arc::new(Gpu::new(device, queue)),
@@ -199,12 +216,17 @@ impl GpuContext {
             in_range_hsv,
             distance,
             bilateral,
+            median,
             #[cfg(feature = "imgproc")]
             orb: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             canny: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
+            sobel: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
             equalize: std::sync::OnceLock::new(),
+            #[cfg(feature = "imgproc")]
+            clahe: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
             hough: std::sync::OnceLock::new(),
             #[cfg(feature = "imgproc")]
@@ -316,8 +338,14 @@ impl GpuContext {
             KernelId::Equalize => {
                 return crate::ops::equalize::record(self, encoder, step, (read[0], dst));
             }
+            KernelId::Clahe => {
+                return crate::ops::clahe::record(self, encoder, step, (read[0], dst));
+            }
             KernelId::Threshold => {
                 return crate::ops::threshold::record(self, encoder, step, (read[0], dst));
+            }
+            KernelId::Sobel { .. } => {
+                return crate::ops::sobel::record(self, encoder, step, (read[0], dst));
             }
             _ => {}
         }
@@ -350,11 +378,17 @@ impl GpuContext {
     fn pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
         match kernel {
             #[cfg(feature = "imgproc")]
-            KernelId::Canny | KernelId::Equalize | KernelId::Threshold => {
+            KernelId::Canny
+            | KernelId::Clahe
+            | KernelId::Equalize
+            | KernelId::Threshold
+            | KernelId::Sobel { .. } => {
                 unreachable!("these kernels record their own passes")
             }
-            KernelId::Convolve3x3 => &self.convolve,
-            KernelId::Bilateral => &self.bilateral,
+            KernelId::Convolve3x3
+            | KernelId::Bilateral
+            | KernelId::Median3x3
+            | KernelId::Median5x5 => self.neighbourhood_pipeline_of(kernel),
             KernelId::WarpPerspective
             | KernelId::WarpAffine
             | KernelId::WarpHomography
@@ -364,7 +398,9 @@ impl GpuContext {
             | KernelId::DistanceColumns
             | KernelId::DistanceRows => self.geometry_pipeline_of(kernel),
             #[cfg(feature = "imgproc")]
-            KernelId::GaussianBlur | KernelId::PyrDown => self.filter_pipeline(kernel),
+            KernelId::GaussianBlur | KernelId::PyrDown | KernelId::ResizeLinear => {
+                self.filter_pipeline(kernel)
+            }
             #[cfg(feature = "imgproc")]
             KernelId::Filter2d => &self.filter2d,
             #[cfg(feature = "imgproc")]
@@ -374,6 +410,16 @@ impl GpuContext {
             | KernelId::Morph
             | KernelId::InRangeHsv
             | KernelId::Subtract => self.pointwise_pipeline_of(kernel),
+        }
+    }
+
+    /// The pipeline of a kernel that reads the neighbourhood of a pixel.
+    fn neighbourhood_pipeline_of(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
+        match kernel {
+            KernelId::Convolve3x3 => &self.convolve,
+            KernelId::Bilateral => &self.bilateral,
+            KernelId::Median3x3 => &self.median[0],
+            _ => &self.median[1],
         }
     }
 
@@ -405,10 +451,10 @@ impl GpuContext {
     /// The pipeline of a filter of the `imgproc` feature that is not the Laplacian.
     #[cfg(feature = "imgproc")]
     fn filter_pipeline(&self, kernel: KernelId) -> &wgpu::ComputePipeline {
-        if matches!(kernel, KernelId::PyrDown) {
-            &self.pyr_down
-        } else {
-            &self.gaussian
+        match kernel {
+            KernelId::PyrDown => &self.pyr_down,
+            KernelId::ResizeLinear => &self.resize_linear,
+            _ => &self.gaussian,
         }
     }
 

@@ -1,11 +1,12 @@
 //! Sharpening: unsharp mask and the 4-neighbour Laplacian sharpen.
 //!
 //! Both are one fused pass over whole rows in 8.8 fixed point, so the compiler vectorises them and no
-//! intermediate `f32` or `i16` plane is built. The unsharp mask blurs with [`gaussian_blur`] first; the
-//! Laplacian sharpen reads three neighbouring rows directly (picture edges repeat the nearest pixel). Rows
-//! run on the rayon pool with the `parallel` feature.
+//! intermediate `f32` or `i16` plane is built. The unsharp mask sharpens every row right after
+//! [`gaussian_blur`](super::blur::gaussian_blur) has blurred it, in the same buffer; the Laplacian sharpen reads three
+//! neighbouring rows directly (picture edges repeat the nearest pixel). Rows run on the rayon pool with the `parallel`
+//! feature.
 
-use super::blur::gaussian_blur;
+use super::blur::gaussian_blur_then;
 use crate::rows::for_each_band;
 use image::{GrayImage, ImageBuffer, Pixel};
 
@@ -22,10 +23,10 @@ fn add_scaled(value: u8, delta: i32, q: i32) -> u8 {
 
 /// Unsharp mask: `src + amount * (src - blur)` where `|src - blur| >= threshold`, otherwise `src`.
 ///
-/// `blur` is [`gaussian_blur`] with spread `sigma`, which uses `ceil(2 * sigma)` taps on each side (OpenCV's
-/// `GaussianBlur` with `Size(0, 0)` uses about `3 * sigma`, so the blur is slightly narrower). `amount` is in
-/// 1/256 steps; zero returns the picture unchanged. `threshold` keeps flat, noisy areas from being sharpened.
-/// Works on every channel of any 8-bit pixel type.
+/// `blur` is [`gaussian_blur`](super::blur::gaussian_blur) with spread `sigma`, which uses `ceil(2 * sigma)` taps on
+/// each side (OpenCV's `GaussianBlur` with `Size(0, 0)` uses about `3 * sigma`, so the blur is slightly narrower).
+/// `amount` is in 1/256 steps; zero returns the picture unchanged. `threshold` keeps flat, noisy areas from being
+/// sharpened. Works on every channel of any 8-bit pixel type.
 ///
 /// # Panics
 ///
@@ -51,30 +52,27 @@ pub fn unsharp_mask<P>(
 where
     P: Pixel<Subpixel = u8>,
 {
-    let blurred = gaussian_blur(image, sigma);
-    let row_len = image.width() as usize * usize::from(P::CHANNEL_COUNT);
-    if row_len == 0 || image.height() == 0 {
-        return image.clone();
-    }
     let q = fixed(amount);
     let threshold = u32::from(threshold);
-    let (src_raw, blur_raw) = (image.as_raw().as_slice(), blurred.as_raw().as_slice());
-    let mut out = vec![0u8; src_raw.len()];
-    for_each_band(&mut out, row_len, |first, band| {
-        for (k, row) in band.chunks_exact_mut(row_len).enumerate() {
-            let at = (first + k) * row_len;
-            let (src, blur) = (&src_raw[at..][..row_len], &blur_raw[at..][..row_len]);
-            for ((o, &s), &b) in row.iter_mut().zip(src).zip(blur) {
-                let d = i32::from(s) - i32::from(b);
-                *o = if d.unsigned_abs() < threshold {
-                    s
-                } else {
-                    add_scaled(s, d, q)
-                };
-            }
-        }
-    });
-    ImageBuffer::from_raw(image.width(), image.height(), out).expect("same length as the input")
+    gaussian_blur_then(image, sigma, move |source, row| {
+        unsharp_row(source, row, q, threshold);
+    })
+}
+
+/// One row of the unsharp mask, from the row `source` and its blur in `row`.
+///
+/// `q` and `threshold` are passed by value: read through a reference they could be bytes of `row` as far as the compiler
+/// knows, and the loop would not be vectorised.
+#[inline(always)]
+fn unsharp_row(source: &[u8], row: &mut [u8], q: i32, threshold: u32) {
+    for (o, &s) in row.iter_mut().zip(source) {
+        let d = i32::from(s) - i32::from(*o);
+        *o = if d.unsigned_abs() < threshold {
+            s
+        } else {
+            add_scaled(s, d, q)
+        };
+    }
 }
 
 /// One row of `src - strength * laplacian`, from the row above, the row itself and the row below.
@@ -131,6 +129,7 @@ pub fn laplacian_sharpen(image: &GrayImage, strength: f32) -> GrayImage {
 
 #[cfg(test)]
 mod tests {
+    use super::super::blur::gaussian_blur;
     use super::*;
     use crate::testing::noise;
     use image::{Luma, Rgb, RgbImage};
@@ -238,6 +237,20 @@ mod tests {
         );
     }
 
+    /// Sharpening row by row gives the bytes of blurring the whole picture first, for small windows and for others.
+    #[rstest]
+    fn rows_equal_a_pass_over_the_blurred_picture(
+        #[values(0.4, 1.0, 2.0, 2.1, 5.0, 9.0)] sigma: f32,
+        #[values((1, 1), (3, 40), (61, 45))] (w, h): (u32, u32),
+        #[values(0, usize::MAX)] min: usize,
+    ) {
+        let image = noise(w, h, 12);
+        let mut want = gaussian_blur(&image, sigma).into_raw();
+        unsharp_row(image.as_raw(), &mut want, fixed(1.2), 2);
+        let got = crate::rows::with_min_elements(min, || unsharp_mask(&image, sigma, 1.2, 2));
+        assert_eq!(got.into_raw(), want);
+    }
+
     #[test]
     fn nothing_changes_for_zero_amount_flat_pictures_or_a_high_threshold() {
         let image = noise(30, 20, 2);
@@ -250,7 +263,13 @@ mod tests {
     #[test]
     fn empty_pictures_are_returned_as_they_are() {
         let empty = GrayImage::new(0, 0);
-        assert_eq!(unsharp_mask(&empty, 1.0, 1.0, 0).dimensions(), (0, 0));
+        // 5, 13 and 37 taps: the kernel of the small windows, that of the wide ones, and the general path.
+        for sigma in [1.0, 3.0, 9.0] {
+            for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+                let sharp = unsharp_mask(&GrayImage::new(w, h), sigma, 1.0, 0);
+                assert_eq!(sharp.dimensions(), (w, h));
+            }
+        }
         assert_eq!(laplacian_sharpen(&empty, 1.0).dimensions(), (0, 0));
         assert_eq!(
             laplacian_sharpen(&GrayImage::new(5, 0), 1.0).dimensions(),

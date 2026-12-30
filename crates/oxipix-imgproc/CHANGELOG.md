@@ -6,14 +6,94 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
+  `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
+  than 256 MiB of votes are refused (OXI-219).
+- `hough::hough_sharpness`: the sum of the squared votes of every angle, from the same kernel. OpenCV has no counterpart
+  (OXI-219).
+- `median::median_blur` with radius 1 and 2 uses AVX2 lanes on x86_64 CPUs that have them, detected at run time; the
+  output is unchanged (OXI-173).
+- `thin::thin_regions`: the parts of a binary mask that are thinner than a given width and the gaps in its background
+  that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
+- `morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
+  width, with everything outside the picture counted as not set in both steps (issue 42).
+- `blur::gaussian_blur_into` and `gaussian_blur_radius_into`: the Gaussian blur into a picture the caller keeps, with
+  the bytes of `gaussian_blur`. With `warp::warp_affine_into`, a warp followed by a blur then allocates no picture for
+  a call. It matters on Linux with glibc, which gives the two pictures of such a call back to the system when they
+  are freed, so that the next call takes a page fault for every 4 KB again: 4032 a call at 1920x1080 RGBA and none
+  with both pictures kept, which on hosted x86_64 machines was 7.3-9.5 ms against 2.3-3.5 ms for a call from a
+  rayon pool. The library keeps no memory between calls: what is held is the caller's two pictures (8.3 MB each at
+  1920x1080 RGBA, 33.2 MB each at 3840x2160), freed when the caller drops them. Windows of up to 33 taps
+  (`sigma <= 8`) allocate no picture; wider ones still build the pictures of `gaussian_blur` and copy (OXI-223).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
+- `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
+  OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
+- `geometry::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
+  any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
 
 ### Performance
 
+- `blur::gaussian_blur`, `gaussian_blur_radius`, their `_into` forms and `sharpen::unsharp_mask` with windows of 11 to
+  33 taps (`sigma` above 2 and up to 8): one pass over a ring of rows, as for the windows of up to 9 taps and as
+  `cv::GaussianBlur` does it, with the two taps that share a weight added before the multiply. The sums are written
+  with the vector instructions of each CPU (NEON on arm64, SSE2 on x86_64 and AVX2 where the CPU reports it), so
+  their speed does not depend on how the compiler splits the crate. A picture goes to more than one thread from
+  `2^18 * 5 / taps` bytes (macOS: from 2^18), in two bands for each thread. Before, these windows took two passes
+  over the whole picture with one sweep of a row for every tap, an intermediate picture and a float rounding. Every
+  output byte is unchanged. Windows of more than 33 taps keep that path (OXI-223).
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius`: the row filters are compiled once, inside this crate
+  (`gaussian_bytes`), and the generic functions are a small front. Their speed no longer depends on the calling crate's
+  other code or on `codegen-units` in its profile. Output unchanged (OXI-224).
+- `geometry::warp_affine` of RGB and RGBA pictures on x86_64 with AVX2: a row is located in registers, offsets and
+  weights only, its neighbours go straight from the picture into registers (collected chunk by chunk first from 4 MB
+  of source), and the ends of a row are found eight columns at a time. On one thread it takes 8 to 20 percent less time
+  on the hosted runners. Every output byte is unchanged, and no other target changes (OXI-225).
+- `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
+  picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
+- `threshold::adaptive_threshold`: the row loops run on AVX2 where an x86_64 CPU has it. Every output byte is unchanged
+  (OXI-191).
+- `geometry::resize`: a resize too small to be split no longer starts rayon's global pool, so a program can still set
+  it up afterwards (OXI-192).
+- `blur::box_blur`: running sums instead of one pass per tap, so the time hardly depends on the radius, with AVX2 where
+  the CPU has it and without a whole intermediate picture. It keeps to the threads of the caller's rayon pool, also with
+  `apple-pool`. Every output byte is unchanged (OXI-210).
+- `hough::hough_lines`: the cells of four points at a time without a call per point, which the baseline of x86_64 needs
+  for `f32::round`, and votes for neighbouring points no longer wait for each other. It keeps to the threads of the
+  caller's rayon pool, also with `apple-pool` (OXI-212).
+- `components::connected_components_with_stats`: with `parallel`, bands of rows are labelled on their own and joined, and
+  the labels are written in bands. One thread makes a single pass. Labels and statistics are unchanged (OXI-212).
+- `sharpen::unsharp_mask`: each row is sharpened right after it is blurred, in one buffer and in vectors on every thread
+  (with `parallel` the loop was not vectorised), with AVX2 where the CPU has it. It keeps to the threads of the caller's
+  rayon pool, also with `apple-pool`. Every output byte is unchanged (OXI-212).
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius` with a radius of 1 to 4 use AVX2 where the CPU has it, compute
+  the end of a row in a whole vector too, and the output is cleared by the threads that fill it. Every output byte is
+  unchanged (OXI-212).
 - `morph`: windows up to radius 15 are folded without a doubling table, two output rows at a time up to radius 7, and
   opening, closing and the hats keep no whole intermediate picture at any thread count. In a rayon pool of one thread
   the filters stay on that thread, also with `apple-pool`. Every output byte is unchanged (OXI-186).
+- On x86_64 processors with AVX2, `geometry::warp::remap`, `warp_affine` and `warp_perspective` locate the source
+  positions on vectors and blend 3- and 4-channel pixels eight at a time. Every output byte is unchanged (OXI-189).
+- On x86_64, the AVX2 blend of the warps and `remap` loads the neighbours of a whole chunk before it blends them, a new
+  picture is written once into memory that was not cleared, and `remap` of a source of 16 MB or more asks the processor
+  for the source lines of the rows ahead. A warp or `remap` into 16 MB or more that is called from outside a rayon
+  pool runs inside it, where each thread fills long runs of rows. Every output byte is unchanged (OXI-189).
+- The warps and `remap` keep one scratch space for a band of rows, not one for every row, and an affine row finds
+  the columns that read the source without a search when the row does not cross a border of it. On x86_64 the AVX2
+  kernel is chosen once for a picture, a chunk is located in whole groups of eight pixels, its offsets are worked
+  out before its neighbours are loaded, the two neighbours of a row are subtracted in one step, and a picture of at
+  most 2^22 columns and 2^18 rows converts its positions to fixed point in a third of the instructions. Every
+  output byte is unchanged (OXI-189).
+- On x86_64 off Apple targets, with `parallel`, up to three threads of the rayon pool keep looking for work for
+  300 µs after a warp or `remap` into 256 KB to 4 MB, then sleep as before; no thread is created and nothing is
+  kept awake longer. A processor that has been idle for about 2 ms takes more than 100 µs to wake, and OpenCV's
+  threads look for work for about 1 ms after a call. Measured on hosted 4-thread runners, `remap` into 451x300
+  called every 2 ms on a Xeon 6975P-C: 155 µs without and 122 µs with it (OpenCV 132 µs); on EPYC 7763, 9V74 and
+  9V45 and on Xeon 8370C the time is the same with and without it, and so it is everywhere at a call every 3 ms or
+  slower and in a tight loop. The price is processor time, summed over all threads, for each call into 451x300:
+  0.89 ms without and 1.51 ms with it on an EPYC 9V74 (OpenCV 3.04 ms), 1.09 and 1.73 ms on an EPYC 7763 (OpenCV
+  3.68 ms), 1.24 and 1.97 ms on a Xeon 8370C (OpenCV 2.60 ms) for a single call or one every 100 ms; 0.53 and
+  1.04 ms at one call every 1 ms on the EPYC 9V74 (OpenCV 2.51 ms) (OXI-189).
 - `geometry::warp::warp_perspective`: the NEON blend takes four pixels at a time (shared with the other warps and
   `remap`), and a new picture is cleared by the threads that fill it (OXI-170).
 - With `apple-pool`, a warp or `remap` called from outside a rayon pool runs on the spinning worker pool, whose
@@ -23,9 +103,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
+  instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
+  `x * cos + y * sin` once instead of twice (OXI-219).
+- `hough::hough_lines` orders lines with equal votes by `theta` and then by `rho`, as OpenCV does, instead of by `rho`
+  first. The set of lines is unchanged (OXI-212).
+- **Breaking with `default-features = false`:** `template::match_template` and the module `phase` are behind the new
+  feature `fft`, which is on by default; add `"fft"` to your features to keep them. `zaft` and `num-complex` are now
+  optional. `template::{Method, Scores}` need no feature. Nothing changes with default features (OXI-216).
 - `filter2d::filter2d` with such a kernel of 3, 5 or 7 taps a side sums the taps in 16-bit integers (a horizontal then
   a vertical pass for a separable one) and runs on row bands with `parallel`. Every output byte is unchanged
   (OXI-182).
+- `resize` is faster. On AArch64 `ResizeCompat::Exact` computes the rows first and picks the sources of eight output
+  bytes with two table lookups (about four times faster on grey, three on colour); `ResizeCompat::Portable` resamples sixteen
+  bytes per step on NEON and blends rows in vector code; the setups of the latest resizes (taps and gather windows)
+  are kept; the halving by two works on a whole band; the work runs in 32 KB stripes that the calling thread helps
+  with; a grey picture shrunk by two loads even and odd bytes with one de-interleaving load. With `parallel` and
+  without `apple-pool` on Apple targets, every thread of the rayon pool takes the next stripe that is left (a counter,
+  no parallel iterator), and the threads keep looking for work for 300 µs after a resize. On Apple targets an output
+  past 1.5 MB is cut in 48 stripes, not 128. Off Apple, the halving on AArch64 asks for its source rows 1 KB ahead.
+  Every output byte is unchanged (OXI-187).
 - `equalize::equalize_hist` is faster: the lookup of every pixel uses NEON `tbl` on AArch64, and with `parallel` the
   histogram and the lookup run on row bands from a quarter of a megapixel. Every output byte is unchanged (OXI-180).
 - `threshold::histogram`, `threshold::otsu_level` and `equalize::equalize_hist` are faster (up to 30 % on photos with
@@ -61,6 +158,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   pixels; both use the threads with `parallel`. The values do not change.
 - Without `apple-pool`, the short kernels share eight bands per thread with the calling thread; outputs unchanged
   (OXI-177).
+- `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 

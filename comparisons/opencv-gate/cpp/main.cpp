@@ -1,4 +1,5 @@
 // OpenCV side. `gate_cpp <data> <kernel> <WxH> <one|all|spaced>` prints one round of one cell as JSON.
+// `gate_cpp <data> <kernel> <WxH> dump <file> [one|all]` writes the raw output to the file instead.
 // The sampling rule is the one of `src/sample.rs`.
 #include <algorithm>
 #include <chrono>
@@ -29,6 +30,8 @@ static Op build(const std::string& kernel) {
     add_analysis(r);
     add_filters(r);
     add_geometry(r);
+    add_mosaic(r);
+    add_page(r);
     add_pixels(r);
     auto found = r.find(kernel);
     if (found == r.end()) { std::cerr << "unknown kernel " << kernel << "\n"; std::exit(2); }
@@ -70,18 +73,33 @@ static double sample(double (*now)(), const Op& op) {
     return middle(s);
 }
 
+static int dump(const cv::Mat& out, const char* path) {
+    cv::Mat whole = out.isContinuous() ? out : out.clone();
+    std::ofstream f(path, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(whole.data), static_cast<std::streamsize>(whole.total() * whole.elemSize()));
+    return f ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 5) { std::cerr << "usage: gate_cpp <data> <kernel> <WxH> <one|all|spaced>\n"; return 2; }
+    if (argc < 5 || (argc > 5) != (std::string(argv[4]) == "dump")) {
+        std::cerr << "usage: gate_cpp <data> <kernel> <WxH> <one|all|spaced|dump <file> [one|all]>\n";
+        return 2;
+    }
     g_data = argv[1];
     g_size = argv[3];
     std::sscanf(argv[3], "%dx%d", &W, &H);
     const std::string mode = argv[4];
-    if (mode == "one") cv::setNumThreads(1);
+    // The last word of both forms.
+    if (std::string(argv[argc - 1]) == "one") cv::setNumThreads(1);
     Op op = build(argv[2]);
     Digest d{};
     op(&d);
+    if (mode == "dump") return dump(d.out, argv[5]);
+    d.out.release();
     double ms = mode == "spaced" ? spaced(op) : sample(mode == "one" ? cpu_ms : wall_ms, op);
     std::cout.precision(12);
-    std::cout << "{\"ms\": " << ms << ", \"w\": " << d.w << ", \"h\": " << d.h << ", \"mean\": " << d.mean << "}\n";
+    std::cout << "{\"ms\": " << ms << ", \"w\": " << d.w << ", \"h\": " << d.h << ", \"mean\": " << d.mean << ", \"values\": [";
+    for (size_t k = 0; k < d.numbers.size(); ++k) std::cout << (k ? ", " : "") << d.numbers[k];
+    std::cout << "]}\n";
     return 0;
 }

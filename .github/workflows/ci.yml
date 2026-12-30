@@ -7,6 +7,12 @@ on:
     branches: [develop, main, "feature/**", "OXI-*"]
   pull_request:
 
+# A new push to a pull request or to its OXI-* branch cancels the outdated run of the same event. Every other
+# run (main, develop, feature/**) has a group of its own: never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || startsWith(github.ref, 'refs/heads/OXI-') && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   LOOM_GATE_REV: b3dd79d0190b29fe9815b21b30ca22c402c6f2be
@@ -133,6 +139,28 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - run: cargo test --workspace --all-features
         if: steps.scope.outputs.code == 'true'
+      # `zaft` and its dependencies come with the feature `fft` only; on Windows they bring prebuilt libraries.
+      - name: No FFT packages without the feature fft
+        run: |
+          for features in imgproc imgproc,mosaic vectorize; do
+            tree=$(cargo tree --locked -p oxipix --no-default-features --features "$features" --target all -e normal,build --prefix none)
+            if grep -E '^(zaft|novtb|core_affinity|winapi) ' <<< "$tree"; then
+              echo "::error::these packages came back with --features $features"
+              exit 1
+            fi
+          done
+        if: steps.scope.outputs.code == 'true'
+      - run: cargo test -p oxipix-imgproc -p oxipix-mosaic --no-default-features
+        if: steps.scope.outputs.code == 'true'
+      # The harness of the OpenCV comparison is no workspace member: nothing else here builds it, and a kernel family that
+      # does not compile only shows as "n/a" in the comparison.
+      - name: The OpenCV comparison builds with every kernel family
+        run: cargo check --locked --all-features --manifest-path comparisons/opencv-gate/Cargo.toml
+        if: steps.scope.outputs.code == 'true'
+      - name: The OpenCV comparison finds planted faults
+        run: python3 -B selfcheck.py --no-outputs
+        working-directory: comparisons/opencv-gate
+        if: steps.scope.outputs.code == 'true'
 
   platforms:
     name: Tests on ${{ matrix.name }}
@@ -175,6 +203,32 @@ jobs:
       - run: cargo test --workspace --all-features --locked --lib --bins --tests --examples
         if: steps.scope.outputs.code == 'true'
       - run: cargo test --workspace --all-features --locked --doc -- ${{ matrix.doctest_args }}
+        if: steps.scope.outputs.code == 'true'
+
+  kernel-instances:
+    name: Kernels do not depend on the calling crate's build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-latest }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scope (documentation-only changes skip the heavy steps)
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: sh scripts/ci-scope.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.scope.outputs.code == 'true'
+      # A calling crate built with the default profile and with `codegen-units = 1`: no kernel compiled in it, and
+      # no call more than 1.5 times slower with one unit, in two measurements.
+      - run: sh scripts/check-kernel-instances.sh
         if: steps.scope.outputs.code == 'true'
 
   msrv:

@@ -17,6 +17,7 @@ image = "0.25"
 |---|---|---|
 | `parallel` | no | Large pictures are processed on the rayon pool |
 | `apple-pool` | yes | On Apple targets with `parallel`, short kernels run on a spinning-then-parking pool. Turn it off with `default-features = false` to compile none of the pool's `unsafe` code (ADR-0006) and use the portable rayon path |
+| `fft` | yes | `template::match_template` and `phase::phase_correlate`, the functions that need a Fourier transform. Without it they are absent and `zaft` and its dependencies (on Windows, prebuilt import libraries) are not in the tree; `template::{Method, Scores}` stay |
 
 ## Example
 
@@ -64,6 +65,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 |---|---|
 | `erode`, `dilate` | `cv::erode`, `cv::dilate` |
 | `open`, `close`, `top_hat`, `black_hat`, `gradient` | `cv::morphologyEx` |
+| `edge_band` (the band along the edge of a mask, from an outer and an inner width) | - |
 
 ### Detection (`imgproc`)
 
@@ -75,6 +77,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `contours::approx_poly_dp` | `cv::approxPolyDP` |
 | `contours::contour_area`, `contours::bounding_rect` | `cv::contourArea`, `cv::boundingRect` |
 | `components::connected_components_with_stats` | `cv::connectedComponentsWithStats` |
+| `thin::thin_regions` (parts of a mask, and gaps in it, thinner than a width) | - |
 | `template::match_template` (SSE, cross-correlation, both also normalised) | `cv::matchTemplate` |
 
 ### Colour, arithmetic and thresholds (`imgproc`)
@@ -85,6 +88,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `arith::convert_scale` | `cv::Mat::convertTo` |
 | `threshold::histogram` | `cv::calcHist` |
 | `threshold::{otsu_level, threshold_binary}` | `cv::threshold` (`THRESH_OTSU`, `THRESH_BINARY`) |
+| `threshold::adaptive_threshold` (byte-exact up to `blockSize` 163) | `cv::adaptiveThreshold` (`ADAPTIVE_THRESH_MEAN_C`, `THRESH_BINARY`) |
 | `threshold::rgb_to_hsv_full` | `cv::cvtColor` (`HSV_FULL`, one pixel) |
 | `threshold::in_range_hsv` | `cv::cvtColor` + `cv::inRange` |
 | `equalize::equalize_hist` | `cv::equalizeHist` |
@@ -100,6 +104,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `warp::{warp_perspective, warp_perspective_into}` | `cv::warpPerspective` with `WARP_INVERSE_MAP` |
 | `warp::{remap, remap_into}` (bilinear, black border) | `cv::remap` |
 | `resize::{resize, resize_into}` (u8, 1 to 4 channels; `INTER_LINEAR` with `ResizeCompat::Portable` or `KleidiCv`, `INTER_LINEAR_EXACT` with `Exact`; byte-exact) | `cv::resize` |
+| `resize::{resize_area, resize_area_into}` (u8, 1 to 4 channels, any ratio; byte-exact with the x86_64 build, within 1 level of the arm64 ones) | `cv::resize` (`INTER_AREA`) |
 | `warp::invert_affine` | `cv::invertAffineTransform` |
 | `warp::homography` (four point pairs) | `cv::getPerspectiveTransform` |
 | `warp::solve8` (8x8 linear system) | - |
@@ -133,7 +138,12 @@ Linux x86_64 and arm64, at 256x256, 1080p and 4K
 | oxipix | OpenCV |
 |---|---|
 | `hough_lines` (1 px and 1 degree resolution) | `cv::HoughLines` |
+| `hough_lines_with` (`LineParams`: steps, range of angles, threshold; returns the votes too) | `cv::HoughLines` with `rho`, `theta`, `min_theta` and `max_theta` |
+| `hough_sharpness` (sum of the squared votes per angle, for the tilt of a page) | none |
 | `hough_circles` | `cv::HoughCircles` (`HOUGH_GRADIENT`) |
+
+The lines, their votes and their order equal the official builds of OpenCV 5.1.0 on arm64 and x86_64. Between
+the two single votes can differ, because OpenCV's do.
 
 ### Quality metrics (`imgproc::quality`, greyscale)
 

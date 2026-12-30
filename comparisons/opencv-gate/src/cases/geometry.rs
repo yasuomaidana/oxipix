@@ -2,7 +2,7 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{count, floats, img, op, rotation};
+use super::{count, floats, img, kept, op, rotation};
 use crate::inputs::Inputs;
 
 pub const FAMILIES: &[Family] = &[
@@ -10,10 +10,16 @@ pub const FAMILIES: &[Family] = &[
     warps,
     #[cfg(all(feature = "warp", feature = "blur"))]
     warp_blur,
+    // Not `warp` as well: `run.sh` tries each family alone, and this one must fail there against a ref without
+    // the function.
+    #[cfg(feature = "blurinto")]
+    warp_blur_into,
     #[cfg(feature = "undistort")]
     undistort,
     #[cfg(feature = "resize")]
     resized,
+    #[cfg(feature = "area")]
+    area,
     #[cfg(feature = "pyrdown")]
     pyrdown,
     #[cfg(feature = "pyrup")]
@@ -70,6 +76,27 @@ fn warp_blur(i: &Inputs, kernel: &str) -> Option<Op> {
     })
 }
 
+/// `warp_blur` with both pictures kept between calls, as on the OpenCV side of this cell.
+#[cfg(feature = "blurinto")]
+fn warp_blur_into(i: &Inputs, kernel: &str) -> Option<Op> {
+    use image::RgbaImage;
+    use oxipix_imgproc::{blur, warp};
+    (kernel == "warp_blur_into").then(|| {
+        let (w, h) = (i.w, i.h);
+        let rgba = || RgbaImage::from_raw(w, h, i.raw("rgba")).expect("size");
+        let (s, same, m) = (rgba(), rgba(), rotation(w, h));
+        let mut warped = RgbaImage::new(w, h);
+        kept(
+            (w, h),
+            move |out| {
+                warp::warp_affine_into(&s, &m, &mut warped);
+                blur::gaussian_blur_into(&warped, 1.4, out);
+            },
+            move || blur::gaussian_blur(&warp::warp_affine(&same, &m, (w, h)), 1.4),
+        )
+    })
+}
+
 #[cfg(feature = "undistort")]
 fn undistort(i: &Inputs, kernel: &str) -> Option<Op> {
     use image::RgbaImage;
@@ -106,6 +133,23 @@ fn resized(i: &Inputs, kernel: &str) -> Option<Op> {
     } else {
         let s = i.rgb("rgb");
         img(move || resize(&s, w, h, compat))
+    })
+}
+
+#[cfg(feature = "area")]
+fn area(i: &Inputs, kernel: &str) -> Option<Op> {
+    use image::RgbaImage;
+    use oxipix_imgproc::geometry::resize::resize_area;
+    // `area_<num>_<den>_c<1|4>`.
+    let parts: Vec<&str> = kernel.strip_prefix("area_")?.split('_').collect();
+    let (n, d): (u32, u32) = (parts[0].parse().ok()?, parts[1].parse().ok()?);
+    let (w, h) = (i.w * n / d, i.h * n / d);
+    Some(if parts[2] == "c1" {
+        let s = i.gray("gray");
+        img(move || resize_area(&s, w, h))
+    } else {
+        let s = RgbaImage::from_raw(i.w, i.h, i.raw("rgba")).expect("size");
+        img(move || resize_area(&s, w, h))
     })
 }
 

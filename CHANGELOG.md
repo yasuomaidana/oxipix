@@ -6,8 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Performance
+
+- `blur::gaussian_blur` and `gaussian_blur_radius` are compiled once, inside oxipix-imgproc, behind a small generic
+  front. Before, the row filters were compiled in the calling crate, so their speed changed with that crate's other code
+  and with `codegen-units` in its profile (5 to 25 % between two callers was measured). Every output byte is unchanged.
+  A CI job builds a calling crate with the default profile and with `codegen-units = 1` and checks both the Gaussian and
+  the median filters (OXI-224).
+- `blur::gaussian_blur` with windows of 11 to 33 taps (`sigma` above 2 and up to 8) filters in one pass over a ring of
+  rows, as the smaller windows do, and no longer in two passes over the whole picture. Every output byte is unchanged
+  (OXI-223).
+- `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
+  picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
+
 ### Added
 
+- `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
+  votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
+- `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
+  print (OXI-219).
+- `imgproc::thin::thin_regions`: the parts of a binary mask that are thinner than a given width and the gaps in its
+  background that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
+- `imgproc::morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
+  width, with everything outside the picture counted as not set in both steps (issue 42).
+- `mosaic::map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane
+  (OXI-210).
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
   `imgproc::arith::convert_scale` byte for byte (OXI-159).
 - `oxipix_gpu::AddWeighted` (with `imgproc`, native targets): `alpha * x + beta * y + gamma` of a chain's picture and a
@@ -22,13 +45,51 @@ All notable changes to this project are documented here. The format follows
 - `oxipix_gpu::ssim`: structural similarity of two resident grey pictures (OXI-171).
 - `GpuChain::then_distance_transform`, `DistanceColumns` and `DistanceRows`: the exact Euclidean distance transform
   of a resident grey mask, bit for bit equal to the CPU (OXI-160).
+- `vectorize::approx_closed_polygon`: `cv::approxPolyDP` for closed contours, point for point (OXI-212).
 - `oxipix_gpu::Bilateral`: the bilateral filter as a chain operation on grey and RGBA pictures (OXI-161).
+- `imgproc::threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact
+  with OpenCV 5.1.0 up to a `blockSize` of 163 (OXI-191).
+- `imgproc::resize::resize_area` and `resize_area_into`: `cv::resize(..., INTER_AREA)` for 8-bit pictures of 1 to 4 channels at
+  any ratio, byte-exact with OpenCV 5.1.0 on x86_64 and within one level of its arm64 builds (OXI-192).
+- `MedianBlur3x3` and `MedianBlur5x5` chain operations (with `imgproc`): per-channel medians of resident grey or RGBA
+  pictures, byte-equal to `imgproc::median::median_blur` (OXI-158).
 
 ### Changed
 
 - The performance tables of the READMEs are generated from the stored results of an `opencv-gate` run on macOS arm64,
   Linux arm64 and Linux x86_64 (`comparisons/opencv-gate/table.py`), and CI fails when they differ. The table timed by
   hand on one Apple M3 is removed.
+- `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
+  pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
+- `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with
+  `parallel`, splits large pictures among threads. On x86-64 CPUs with AVX2, it and `scale_abs` use 256-bit
+  vectors. The results are unchanged (OXI-195).
+- `imgproc::hough::hough_lines` and `oxipix_gpu::hough_lines` count single votes for the neighbouring distance where
+  OpenCV 5.1.0 does, so lines near the threshold and the order of nearly equal lines can change (OXI-219).
+- **Breaking with `default-features = false`:** the functions that need a Fourier transform are behind the new feature
+  `fft`, which is on by default. Add `"fft"` to your features to keep `imgproc::template::match_template`,
+  `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`. Without it `zaft`, `novtb`, `core_affinity` and
+  `winapi` are no longer dependencies. Nothing changes with default features (OXI-216).
+- Faster `mosaic` page functions with unchanged results (OXI-211): `unwarp_quad_rgba` of an upright quadrilateral copies rows,
+  `detect_strip_overlap_zmad` ranks the overlaps with integers and computes the exact score only for the best ones,
+  and `stitch_pair_vertical`, `stitch_pair_horizontal` and `stitch_frames_feathered` blend only the pixels that two
+  sections or frames share. With `parallel` all of them use several threads on large pictures.
+- Faster `imgproc::blur::box_blur`, at a cost that hardly grows with the radius; outputs unchanged (OXI-210).
+- Faster `mosaic::map_rgb_channels` and `map_rgba_channels`, threaded with `parallel`; outputs unchanged (OXI-210).
+- Faster `mosaic::rgba_to_luma_vec`, threaded with `parallel`; outputs unchanged (OXI-210).
+- **`vectorize` returns different outlines, now those of OpenCV** (OXI-212, issue #4): `trace_moore_neighbor_contours`
+  gives the contours of `cv::findContours`, holes included, and `vectorize_rgba_to_svg` their `cv::approxPolyDP` polygons.
+  Before, holes gave small loops inside the ink, borders were followed several times and a contour ended after 1000
+  steps. A page of text has about a third of the points. The [crate's README](crates/oxipix-vectorize/README.md) lists
+  what equals OpenCV and what does not. The `vectorize` feature now builds `oxipix-imgproc` too.
+- Faster `vectorize::otsu_threshold`; results are unchanged (OXI-212).
+- `imgproc::hough::hough_lines` and `oxipix_gpu::hough_lines` order lines with equal votes by `theta` and then by `rho`,
+  as OpenCV does, instead of by `rho` first. The set of lines is unchanged; code that keeps only the first lines can get
+  another one of several equally strong lines (OXI-212).
+- Faster `imgproc::hough::hough_lines` on x86_64 (OXI-212).
+- `imgproc::components::connected_components_with_stats` is threaded with `parallel`; outputs unchanged (OXI-212).
+- Faster `imgproc::sharpen::unsharp_mask`, above all with `parallel`; outputs unchanged (OXI-212).
+- `hough_lines` and `unsharp_mask` keep to the threads of the caller's rayon pool, also with `apple-pool` (OXI-212).
 - `imgproc::arith::convert_scale` scales in 16-bit integers and, with `parallel`, splits large pictures among
   threads. The results are unchanged (OXI-159).
 - `imgproc::arith::add_weighted` blends in 16-bit integers when the weights are multiples of a power of two (0.5,
@@ -64,6 +125,23 @@ All notable changes to this project are documented here. The format follows
   the two pixels of a pair). Outputs are unchanged (OXI-161).
 - Without `apple-pool` (with `parallel`), `resize`, `pyr_down` and the other kernels on the short-kernel bands take
   eight bands per thread and the calling thread takes part, so fewer of their calls wait for the pool (OXI-177).
+- `mosaic::stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps,
+  and block correlation refines them. Frames turned against each other, unevenly lit or full of repeated letters now
+  stitch. A map is taken only when a survey of the shared part finds no print that contradicts it, seen from either
+  frame, and when that part is large enough; a single changed digit or very faint print is often missed; an offset
+  that is not the only good one is an error instead of a wrong panorama
+  ([#96](https://github.com/yasuomaidana/oxipix/issues/96), OXI-193). The API is unchanged; results differ by parts of
+  a pixel, some pairs with less than a fifth in common are now refused, and the error texts gain "look the same at
+  more than one offset".
+- `mosaic::stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
+  shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- `mosaic::stitch_panorama` accepts photos whose noise is not the same all over: JPEG below about 8 megapixels, partly
+  overexposed or whitened paper, a receipt on a dark table. Print is what neighbouring pixels have in common, more than
+  in blank paper near by, not what exceeds one measure of the noise. Fewer pairs with other faint print below the same
+  header are joined, and photos of 8 and 9 megapixels are compared at 3 megapixels instead of 2 (OXI-220).
+- `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
+  neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
+  faster (OXI-158, OXI-173).
 
 ## [0.2.1] - 2026-12-15
 

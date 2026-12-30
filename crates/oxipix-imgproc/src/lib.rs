@@ -10,8 +10,8 @@
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-// Compiles the examples of the README as doctests.
-#[cfg(doctest)]
+// Compiles the examples of the README as doctests; one of them matches a template.
+#[cfg(all(doctest, feature = "fft"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
@@ -20,6 +20,7 @@ struct ReadmeDoctests;
 mod median_networks;
 
 mod bands;
+#[cfg(feature = "fft")]
 pub(crate) mod fft;
 pub(crate) use oxipix_core::rows;
 #[cfg(test)]
@@ -34,6 +35,8 @@ pub mod filter;
 pub mod geometry;
 
 pub use color::{arith, clahe, equalize, hash, quality, threshold};
-pub use detect::{canny, components, contours, features, hough, orb, template};
+pub use detect::{canny, components, contours, features, hough, orb, template, thin};
 pub use filter::{bilateral, blur, filter2d, gradient, median, morph, pyramid, sharpen};
-pub use geometry::{distance, phase, resize, undistort, warp};
+#[cfg(feature = "fft")]
+pub use geometry::phase;
+pub use geometry::{distance, resize, undistort, warp};

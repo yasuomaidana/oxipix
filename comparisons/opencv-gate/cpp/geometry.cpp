@@ -37,6 +37,17 @@ static Op warp_blur() {
     });
 }
 
+// `warp_blur` with both pictures kept between calls, as on the oxipix side of this cell.
+static Op warp_blur_into() {
+    cv::Mat s = rgba();
+    cv::Matx23f m = rotation();
+    auto warped = std::make_shared<cv::Mat>();
+    return kept([s, m, warped](cv::Mat& o) {
+        affine(s, m, *warped);
+        cv::GaussianBlur(*warped, o, cv::Size(7, 7), 1.4);
+    });
+}
+
 static Op warp_perspective() {
     cv::Mat s = rgba(), m = perspective();
     return image([s, m](cv::Mat& o) { cv::warpPerspective(s, o, m, s.size(), cv::INTER_LINEAR | cv::WARP_INVERSE_MAP); });
@@ -77,6 +88,13 @@ static void add_resize(Registry& r, int num, int den) {
     }
 }
 
+// `area_<num>_<den>_c<1|4>`.
+static void add_area(Registry& r, int num, int den) {
+    const std::string name = "area_" + std::to_string(num) + "_" + std::to_string(den);
+    r[name + "_c1"] = [=] { return resized(gray(), num, den, cv::INTER_AREA); };
+    r[name + "_c4"] = [=] { return resized(rgba(), num, den, cv::INTER_AREA); };
+}
+
 static Op pyramid_down(cv::Mat s) {
     return image([s](cv::Mat& o) { cv::pyrDown(s, o); });
 }
@@ -89,10 +107,12 @@ static Op pyramid_up() {
 void add_geometry(Registry& r) {
     r["warp_affine"] = warp_affine;
     r["warp_blur"] = warp_blur;
+    r["warp_blur_into"] = warp_blur_into;
     r["warp_perspective"] = warp_perspective;
     r["remap"] = remap;
     r["undistort"] = undistort;
     for (const auto& [num, den] : {std::pair{1, 2}, {2, 1}, {3, 4}, {3, 2}, {5, 6}}) add_resize(r, num, den);
+    for (const auto& [num, den] : {std::pair{1, 2}, {1, 4}, {3, 4}, {9, 20}}) add_area(r, num, den);
     r["pyrdown_c1"] = [] { return pyramid_down(gray()); };
     r["pyrdown_c3"] = [] { return pyramid_down(rgb()); };
     r["pyrup_c3"] = pyramid_up;

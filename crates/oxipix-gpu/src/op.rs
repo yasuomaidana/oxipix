@@ -22,6 +22,8 @@ pub(crate) mod sealed {
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ResizeExact,
         #[cfg(feature = "imgproc")]
+        ResizeLinear,
+        #[cfg(feature = "imgproc")]
         GaussianBlur,
         #[cfg(feature = "imgproc")]
         Filter2d,
@@ -35,9 +37,16 @@ pub(crate) mod sealed {
         LaplacianAbsolute,
         #[cfg(feature = "imgproc")]
         Equalize,
+        #[cfg(feature = "imgproc")]
+        Clahe,
         /// Runs a measuring pass before the writing one.
         #[cfg(feature = "imgproc")]
         LaplacianNormalized,
+        /// Records its own passes: a normalized picture is measured first.
+        #[cfg(feature = "imgproc")]
+        Sobel {
+            normalized: bool,
+        },
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         ConvertScale,
         #[cfg_attr(
@@ -58,6 +67,10 @@ pub(crate) mod sealed {
         DistanceRows,
         #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
         Bilateral,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Median3x3,
+        #[cfg_attr(not(feature = "imgproc"), allow(dead_code))]
+        Median5x5,
     }
 
     /// One compute pass: the source at binding 0, then the uniforms, then the read-only tables, then the second

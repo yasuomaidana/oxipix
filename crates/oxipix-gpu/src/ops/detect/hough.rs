@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 
 use crate::context::{GpuContext, compile};
 use crate::{GpuChannels, GpuError, GpuImage};
+use oxipix_imgproc::hough::{column_term, whole_angles};
 
 const ANGLES: u32 = 180;
 /// Peaks read back with the count. A picture with more costs a second readback.
@@ -63,11 +64,21 @@ impl Shape {
     }
 }
 
-/// The products `position * f(n degrees)` for every position below `len` and every angle, as `f32`.
-fn products(len: u32, f: fn(f32) -> f32) -> Vec<f32> {
-    let table: Vec<f32> = (0..ANGLES).map(|n| f((n as f32).to_radians())).collect();
+/// Bits after the point of a term: 43 hold every digit of the products of whole numbers and the 180 cosines.
+/// That leaves 19 bits and the sign before the point, enough for the sides of any picture that the default limit on
+/// workgroups admits.
+const FRACTION: i32 = 44;
+
+/// One term of `x * cos + y * sin`: a function of the position and of the sine and cosine of the angle.
+type Term = fn(f32, (f32, f32)) -> f64;
+
+/// The term for every position below `len` and every angle, as low and high word of a fixed-point number.
+fn terms(len: u32, term: Term) -> Vec<[u32; 2]> {
+    let angles = whole_angles();
+    let fixed = |v: f64| (v * 2f64.powi(FRACTION)) as i64;
+    let words = |v: i64| [v as u32, (v >> 32) as u32];
     (0..len)
-        .flat_map(|p| table.iter().map(move |t| p as f32 * t))
+        .flat_map(|p| angles.iter().map(move |&a| words(fixed(term(p as f32, a)))))
         .collect()
 }
 
@@ -141,7 +152,7 @@ async fn run(
     let full = Shape::list_len(shape.capacity);
     let words = edges.words_per_row();
     gpu.check_size(shape.accumulator_len().max(full))?;
-    gpu.check_size(u64::from(shape.width.max(shape.height)) * u64::from(ANGLES) * 4)?;
+    gpu.check_size(u64::from(shape.width.max(shape.height)) * u64::from(ANGLES) * 8)?;
     gpu.check_grid((shape.rho_count, ANGLES), full)?;
     let pipelines = ctx.hough.get_or_init(|| Pipelines::new(&gpu.device));
     let params: [u32; 8] = [
@@ -155,11 +166,12 @@ async fn run(
         0,
     ];
     let params = ctx.contents(bytemuck::cast_slice(&params), wgpu::BufferUsages::UNIFORM);
-    let table = |len, f: fn(f32) -> f32| {
-        let products = products(len, f);
-        ctx.contents(bytemuck::cast_slice(&products), wgpu::BufferUsages::STORAGE)
+    let table = |len, term| {
+        let terms = terms(len, term);
+        ctx.contents(bytemuck::cast_slice(&terms), wgpu::BufferUsages::STORAGE)
     };
-    let (columns, rows) = (table(shape.width, f32::cos), table(shape.height, f32::sin));
+    let columns = table(shape.width, |x, (_, cos)| column_term(x, cos));
+    let rows = table(shape.height, |y, (sin, _)| f64::from(y * sin));
     let accumulator = gpu.storage(shape.accumulator_len());
     let list = gpu.storage(full);
     let mut encoder = gpu.encoder();
@@ -190,9 +202,9 @@ fn word(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     words.iter().map(|w| u32::from_le_bytes(*w))
 }
 
-/// Orders the peaks as the CPU does (most votes, then smallest rho, then smallest angle) and names their lines.
+/// Orders the peaks as the CPU does (most votes, then smallest angle, then smallest rho) and names their lines.
 fn lines(mut peaks: Vec<(u32, u32)>, rho_count: u32) -> Vec<(f32, f32)> {
-    peaks.sort_unstable_by_key(|&(votes, at)| (Reverse(votes), at));
+    peaks.sort_unstable_by_key(|&(votes, at)| (Reverse(votes), at % ANGLES, at));
     let half = (rho_count - 1) / 2;
     peaks
         .into_iter()

@@ -2,12 +2,14 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{count, floats, img, op, rotation};
+use super::{count, floats, img, kept, op, rotation, values};
 use crate::inputs::Inputs;
 
 pub const FAMILIES: &[Family] = &[
     #[cfg(feature = "blur")]
     gaussian,
+    #[cfg(feature = "blurinto")]
+    gaussian_into,
     #[cfg(feature = "canny")]
     canny,
     #[cfg(feature = "sobel")]
@@ -39,6 +41,50 @@ fn gaussian(i: &Inputs, kernel: &str) -> Option<Op> {
         "gaussian11r2_rgb" => {
             let s = i.rgb("rgb");
             Some(img(move || blur::gaussian_blur_radius(&s, 1.1, 2)))
+        }
+        "gaussian25_rgb" => {
+            let s = i.rgb("rgb");
+            Some(img(move || blur::gaussian_blur(&s, 2.5)))
+        }
+        _ => None,
+    }
+}
+
+/// The Gaussian cells with the output kept between calls, and one window of 11 taps, which is wider than the
+/// 9 that are blurred straight into the caller's picture.
+#[cfg(feature = "blurinto")]
+fn gaussian_into(i: &Inputs, kernel: &str) -> Option<Op> {
+    use oxipix_imgproc::blur;
+    let size = (i.w, i.h);
+    match kernel {
+        "gaussian14_gray_into" => {
+            let (s, same) = (i.gray("gray"), i.gray("gray"));
+            Some(kept(
+                size,
+                move |out| blur::gaussian_blur_into(&s, 1.4, out),
+                move || blur::gaussian_blur(&same, 1.4),
+            ))
+        }
+        "gaussian11r2_rgb_into" => {
+            let (s, same) = (i.rgb("rgb"), i.rgb("rgb"));
+            Some(kept(
+                size,
+                move |out| blur::gaussian_blur_radius_into(&s, 1.1, 2, out),
+                move || blur::gaussian_blur_radius(&same, 1.1, 2),
+            ))
+        }
+        "gaussian10_rgb_into" | "gaussian25_rgb_into" => {
+            let sigma = if kernel == "gaussian10_rgb_into" {
+                1.0
+            } else {
+                2.5
+            };
+            let (s, same) = (i.rgb("rgb"), i.rgb("rgb"));
+            Some(kept(
+                size,
+                move |out| blur::gaussian_blur_into(&s, sigma, out),
+                move || blur::gaussian_blur(&same, sigma),
+            ))
         }
         _ => None,
     }
@@ -143,7 +189,7 @@ fn ssim(i: &Inputs, kernel: &str) -> Option<Op> {
         let (a, b) = (i.gray("gray"), i.gray("gray2"));
         op(
             move || quality::ssim(&a, &b).expect("equal sizes"),
-            |&v| (0.0, 0.0, v),
+            |&v| values(&[v]),
         )
     })
 }
