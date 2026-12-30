@@ -71,6 +71,34 @@ where
     op(call, picture)
 }
 
+/// A kernel that writes into `out`, which is kept from call to call as the OpenCV side keeps its `cv::Mat`. `out`
+/// starts full of other bytes; when the output is wanted, which is never a timed call, it must equal `fresh`, the
+/// picture the allocating form returns.
+#[allow(dead_code)]
+fn kept<P: Pixel<Subpixel = u8> + 'static>(
+    (w, h): (u32, u32),
+    mut call: impl FnMut(&mut ImageBuffer<P, Vec<u8>>) + Send + 'static,
+    fresh: impl Fn() -> ImageBuffer<P, Vec<u8>> + Send + 'static,
+) -> Op
+where
+    ImageBuffer<P, Vec<u8>>: Send,
+{
+    let len = w as usize * h as usize * usize::from(P::CHANNEL_COUNT);
+    let mut out = ImageBuffer::from_raw(w, h, vec![0xA5; len]).expect("size");
+    Box::new(move |want| {
+        call(&mut out);
+        black_box(out.as_raw());
+        want.then(|| {
+            let fresh = fresh();
+            assert!(
+                out.dimensions() == fresh.dimensions() && out.as_raw() == fresh.as_raw(),
+                "the kept picture differs from the one the allocating form returns"
+            );
+            picture(&out)
+        })
+    })
+}
+
 /// A picture with its mean.
 #[allow(dead_code)]
 fn picture<P: Pixel<Subpixel = u8>>(o: &ImageBuffer<P, Vec<u8>>) -> Output {

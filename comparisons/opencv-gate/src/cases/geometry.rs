@@ -2,7 +2,7 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{count, floats, img, op, rotation};
+use super::{count, floats, img, kept, op, rotation};
 use crate::inputs::Inputs;
 
 pub const FAMILIES: &[Family] = &[
@@ -10,6 +10,10 @@ pub const FAMILIES: &[Family] = &[
     warps,
     #[cfg(all(feature = "warp", feature = "blur"))]
     warp_blur,
+    // Not `warp` as well: `run.sh` tries each family alone, and this one must fail there against a ref without
+    // the function.
+    #[cfg(feature = "blurinto")]
+    warp_blur_into,
     #[cfg(feature = "undistort")]
     undistort,
     #[cfg(feature = "resize")]
@@ -69,6 +73,27 @@ fn warp_blur(i: &Inputs, kernel: &str) -> Option<Op> {
             rotation(w, h),
         );
         img(move || blur::gaussian_blur(&warp::warp_affine(&s, &m, (w, h)), 1.4))
+    })
+}
+
+/// `warp_blur` with both pictures kept between calls, as on the OpenCV side of this cell.
+#[cfg(feature = "blurinto")]
+fn warp_blur_into(i: &Inputs, kernel: &str) -> Option<Op> {
+    use image::RgbaImage;
+    use oxipix_imgproc::{blur, warp};
+    (kernel == "warp_blur_into").then(|| {
+        let (w, h) = (i.w, i.h);
+        let rgba = || RgbaImage::from_raw(w, h, i.raw("rgba")).expect("size");
+        let (s, same, m) = (rgba(), rgba(), rotation(w, h));
+        let mut warped = RgbaImage::new(w, h);
+        kept(
+            (w, h),
+            move |out| {
+                warp::warp_affine_into(&s, &m, &mut warped);
+                blur::gaussian_blur_into(&warped, 1.4, out);
+            },
+            move || blur::gaussian_blur(&warp::warp_affine(&same, &m, (w, h)), 1.4),
+        )
     })
 }
 
