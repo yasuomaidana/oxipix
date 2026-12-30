@@ -42,6 +42,10 @@ fn gaussian(i: &Inputs, kernel: &str) -> Option<Op> {
             let s = i.rgb("rgb");
             Some(img(move || blur::gaussian_blur_radius(&s, 1.1, 2)))
         }
+        "gaussian25_rgb" => {
+            let s = i.rgb("rgb");
+            Some(img(move || blur::gaussian_blur(&s, 2.5)))
+        }
         _ => None,
     }
 }

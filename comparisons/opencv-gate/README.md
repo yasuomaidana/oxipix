@@ -14,8 +14,8 @@ The harness of the `opencv-gate` workflow. How to start it: [../README.md](../RE
 The `*_into` cells (`gaussian14_gray_into`, `gaussian10_rgb_into`, `gaussian11r2_rgb_into`, `gaussian25_rgb_into`,
 `warp_blur_into`) write into pictures that both sides keep from call to call: oxipix into a picture of the caller,
 OpenCV into a `cv::Mat` it allocates in the first call only. They have the sizes, parameters and modes of the cells
-without `_into`, which allocate their output in every call on both sides. `gaussian25_rgb_into` is a window of 11 taps
-(sigma 2.5), which oxipix does not blur straight into the caller's picture as it does up to 9 taps.
+without `_into`, which allocate their output in every call on both sides. `gaussian25_rgb` and `gaussian25_rgb_into`
+are a window of 11 taps (sigma 2.5): the windows above 9 taps are another kernel in oxipix.
 When the output is wanted, before the timed calls, the oxipix side also runs the allocating form and stops if the kept
 picture is not the same, byte for byte; it starts full of other bytes. Against OpenCV these cells have the `parity`
 mark of the other Gaussian cells: size and mean.

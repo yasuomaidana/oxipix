@@ -37,8 +37,9 @@ TABLE = [
     ([T, HD], ["contours_dense", "approx_poly_dense"]),
     (STD + [TUT], ["gaussian14_gray", "gaussian10_rgb", "gaussian11r2_rgb", "canny", "hough_lines", "canny_hough",
                    "equalize_hist", "ssim"]),
-    # The output is a picture both sides keep from call to call. 2.5 gives 11 taps.
-    (STD + [TUT], ["gaussian14_gray_into", "gaussian10_rgb_into", "gaussian11r2_rgb_into", "gaussian25_rgb_into"]),
+    # 2.5 gives 11 taps. `_into`: the output is a picture both sides keep from call to call.
+    (STD + [TUT], ["gaussian25_rgb", "gaussian14_gray_into", "gaussian10_rgb_into", "gaussian11r2_rgb_into",
+                   "gaussian25_rgb_into"]),
     ([T, HD, UHD], ["warp_affine", "warp_perspective", "warp_blur", "warp_blur_into"]),
     ([T, V, HD, UHD], ["remap", "median3_rgb", "median5_rgb", "pyrdown_c1", "pyrdown_c3"] + _resize() + _area()),
     (WIDE, ["hough_circles", "otsu"] + _morph()),
