@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Performance
 
+- `blur::gaussian_blur` and `gaussian_blur_radius` are compiled once, inside oxipix-imgproc, behind a small generic
+  front. Before, the row filters were compiled in the calling crate, so their speed changed with that crate's other code
+  and with `codegen-units` in its profile (5 to 25 % between two callers was measured). Every output byte is unchanged.
+  A CI job builds a calling crate with the default profile and with `codegen-units = 1` and checks both the Gaussian and
+  the median filters (OXI-224).
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
 
@@ -17,6 +22,10 @@ All notable changes to this project are documented here. The format follows
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
   print (OXI-219).
+- `imgproc::thin::thin_regions`: the parts of a binary mask that are thinner than a given width and the gaps in its
+  background that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
+- `imgproc::morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
+  width, with everything outside the picture counted as not set in both steps (issue 42).
 - `mosaic::map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane
   (OXI-210).
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
@@ -120,6 +129,10 @@ All notable changes to this project are documented here. The format follows
   more than one offset".
 - `mosaic::stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- `mosaic::stitch_panorama` accepts photos whose noise is not the same all over: JPEG below about 8 megapixels, partly
+  overexposed or whitened paper, a receipt on a dark table. Print is what neighbouring pixels have in common, more than
+  in blank paper near by, not what exceeds one measure of the noise. Fewer pairs with other faint print below the same
+  header are joined, and photos of 8 and 9 megapixels are compared at 3 megapixels instead of 2 (OXI-220).
 - `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
   neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
   faster (OXI-158, OXI-173).

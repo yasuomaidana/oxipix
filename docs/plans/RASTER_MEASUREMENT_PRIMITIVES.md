@@ -26,8 +26,11 @@ Request: `thin_regions(mask, width, options) -> ThinReport`. The input is a bina
 
 1. **Foreground.** The thin foreground is the mask minus its morphological opening by a disc of diameter `t`: the pixels that no disc of that size, lying wholly inside the mask, covers.
 2. **Background gaps.** The same on the complement of the mask, restricted to a band of pixels within `2t` of the mask. The band leaves the open background around the shapes out, and includes gaps open on one side.
-3. **Corners.** Opening also rounds off convex corners. A residue pixel counts only if its distance to the opened set is more than `t / 4` plus one pixel. The rounded-off tip of a corner of 90 degrees or more is at most (√2 − 1) × `t` / 2 deep, so such corners are not reported; a sharper tip is.
-4. **Regions.** A thin region is a connected part of the residue that contains at least one counting pixel. For each region the report gives its area in pixels, a bounding box, and its width `2d − 1`, where `d` is the largest value of the exact distance transform of the mask (or of the complement) inside the region, measured between pixel centres.
+3. **Corners.** Opening also rounds off convex corners. A residue pixel counts only if its distance to the nearest pixel at which a disc of diameter `t` fits, minus `t / 2`, is more than `t / 4` plus one pixel; when no disc fits anywhere, every residue pixel counts. The rounded-off tip of a corner of 90 degrees or more is at most (√2 − 1) × `t` / 2 deep, so such corners are not reported; a tip of 45 degrees or less is, and between 45 and 90 degrees it depends on `t`.
+4. **Regions.** A thin region is a connected part of the residue, diagonal neighbours joined, that contains at least one counting pixel. For each region the report gives its area in pixels, a bounding box, its width and the place where the width was measured. Distance values are those of the exact distance transform of the mask (or of the complement), measured between pixel centres. The opening uses the whole picture; the margin then removes pixels, and regions, neighbours and the values below are taken from what is left.
+   - `M` is the largest distance value over the counting pixels of the region, `N` the largest one over the whole region.
+   - The measure is cut short when every counting pixel at the value `M` has one of its eight neighbours in the region that is not a counting pixel, or when the largest distance value over the pixels that do not count and are neighbours of a counting pixel is above `M + 0.75`.
+   - When it is not cut short, the width is `2M − 1` and the place is the first counting pixel, in reading order, at the value `M`. When it is, the width is `2N − 1` and the place is the first pixel of the region at the value `N`.
 5. **Smallest width.** The report gives the smallest region width for the foreground and for the background, with the pixel location of each.
 
 Options: ignore regions smaller than an area; ignore pixels closer than a margin to the frame; report the first K regions by width. The discrete form of the disc is fixed with the first implementation so that the criteria below hold. Widths are in pixels; converting to a physical length is the caller's business.
@@ -39,11 +42,32 @@ Acceptance criteria:
 - Two bars separated by a gap of G pixels report a background region exactly when G is below `t`, within one pixel, with a width within one pixel of G. The same holds when the gap is open at one end.
 - A filled square larger than `t` reports no thin region, at its corners or elsewhere.
 - A triangle with a 30-degree corner reports one thin region at that corner.
-- A disc of diameter D larger than `t` reports nothing; a disc of diameter D smaller than `t` reports one region of width D within one pixel.
+- A disc of diameter D smaller than `t` reports one region; one of diameter at least `t` + 2 reports nothing. The reported width is at most D and less than 2.5 pixels below it, wherever the centre lies (a disc of diameter 1 has to hold a pixel).
+- A bar 3 pixels wide and 12 long that joins two squares of 20 pixels, at `t` = 6, reports one region of width 3.
+- A bar 3 pixels wide with a straight part of at least 7 pixels that widens at 1 in 2 into a block, at `t` = 9, reports the width 3.
+- An upright stub 5 pixels wide on a block, at `t` = 6, is reported from a length of 6 on, with the width 5; one 9 wide, at `t` = 12, from a length of 7 on, with the width 7 at 7 and 9 from 8 on. The same as notches, in the background.
+- A stub 9 pixels wide and 8 long, tilted by 11 degrees, at `t` = 10, reports a width above 6.
+- A picture of 5 by 40 foreground pixels, at `t` = 9, reports one region of width 5.
 - A region below the area option does not appear in the report.
 - Background far from the mask (outside the `2t` band) is never reported.
 - Equal inputs produce identical outputs across runs and platforms.
 - A 4,000 by 4,000 image completes within the benchmark budget recorded with the first implementation.
+
+Fixed with the first implementation, `imgproc::thin::thin_regions`:
+
+- **Disc.** The radius is `t / 2` between pixel centres. An upright bar is reported exactly when its reported width is
+  below `t`, so for an even `t` a bar of `t` pixels, which measures `t - 1`, is reported too. A disc whose diameter is
+  `t` or `t + 1` may be reported.
+- **Frame.** Everything outside the frame is background, for the foreground and for the background.
+- **Band.** A pixel of a gap is at most `t / 2` from the mask, so the band of `2t` holds without being computed.
+- **Order.** The regions are sorted by width, then in the reading order of their first pixels.
+- **Limits.** The width is a measure for display, not a guarantee. A part that widens gradually can read too large, the
+  more so the larger `t` is against the part: at `t` = 16 a bar of 3 pixels that widens at 1 in 2 reads 7.2, however long
+  it is. A short straight part beside a widening can read as large as the widening. A stub or notch up to about half of
+  `t` wide is reported from a length of about `t / 4` + 3 on; one nearly as wide as `t`, a bridge, and a gap open at both
+  ends have to be longer. A short tilted stub can read low, by up to about half its width.
+- **Benchmark budget.** 1 second on one thread of an Apple M3, for the case `thin_regions_4000x4000` of
+  `cargo bench --bench imgproc_vs_imageproc`.
 
 **MEAS-2: channel coverage.**
 Request: `coverage(image, mask?, threshold) -> CoverageReport`. For each channel: the mean value weighted by alpha, as a

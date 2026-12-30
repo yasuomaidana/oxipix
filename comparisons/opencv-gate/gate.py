@@ -10,10 +10,10 @@ import time
 from pathlib import Path
 
 import cells
+from tally import BAR
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
-BAR = 1.05
 
 
 def run(cmd):
@@ -28,12 +28,17 @@ def lower_quartile(v):
     return v[int((len(v) - 1) * 0.25 + 0.5)]
 
 
-def parity(a, b):
-    """Counts (h == 1) within 25 %, otherwise size equal and mean within 2 or 5 %."""
+def parity(kernel, a, b):
+    """Counts (h == 1) within 25 %, each measured number (h == 0) within the tolerance of its kernel, pictures of one
+    size with the mean within 2 levels or 5 %."""
     if a["h"] == 1 and b["h"] == 1:
         return abs(a["w"] - b["w"]) <= 0.25 * max(a["w"], b["w"], 1)
-    tol = 1e-3 if a["w"] == 0 else max(2.0, 0.05 * abs(a["mean"]))
-    return a["w"] == b["w"] and a["h"] == b["h"] and abs(a["mean"] - b["mean"]) <= tol
+    if a["w"] != b["w"] or a["h"] != b["h"]:
+        return False
+    if a["h"] == 0:
+        pairs = zip(a["values"], b["values"], strict=True)
+        return all(abs(x - y) <= cells.value_tolerance(kernel, x) for x, y in pairs)
+    return abs(a["mean"] - b["mean"]) <= max(2.0, 0.05 * abs(a["mean"]))
 
 
 class Group:
@@ -81,7 +86,7 @@ class Group:
         om = cells.opencv_mode(mode)
         a, b = lower_quartile(self.ox[key]), lower_quartile(self.ocv[om])
         return dict(base, ox_ms=a, ocv_ms=b, r=a / b if b else None, load_max=max(self.loads), rounds=rounds,
-                    parity=parity(self.digests[om], self.digests[key]))
+                    parity=parity(self.kernel, self.digests[om], self.digests[key]))
 
 
 def key_of(x):
@@ -129,7 +134,7 @@ def arguments():
 def main():
     a = arguments()
     part, parts = map(int, a.shard.split("/"))
-    groups = cells.pairs(a.only, a.skip)[part::parts]
+    groups = cells.timed_pairs(a.only, a.skip)[part::parts]
     a.out.mkdir(parents=True, exist_ok=True)
     rows, started = [], time.time()
     with open(a.out / "raw.jsonl", "w") as raw:

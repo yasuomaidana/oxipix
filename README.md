@@ -67,6 +67,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 |---|---|
 | `erode`, `dilate` | `cv::erode`, `cv::dilate` |
 | `open`, `close`, `top_hat`, `black_hat`, `gradient` | `cv::morphologyEx` |
+| `edge_band` (the band along the edge of a mask, from an outer and an inner width) | - |
 
 ### Detection (`imgproc`)
 
@@ -78,6 +79,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `contours::approx_poly_dp` | `cv::approxPolyDP` |
 | `contours::contour_area`, `contours::bounding_rect` | `cv::contourArea`, `cv::boundingRect` |
 | `components::connected_components_with_stats` | `cv::connectedComponentsWithStats` |
+| `thin::thin_regions` (parts of a mask, and gaps in it, thinner than a width) | - |
 | `template::match_template` (SSE, cross-correlation, both also normalised) | `cv::matchTemplate` |
 
 ### Colour, arithmetic and thresholds (`imgproc`)
@@ -459,10 +461,12 @@ and are not repeated here. Details:
 - `stitch_panorama` takes flat subjects and frames in order. Neighbours should share at least a quarter of their
   extent; below a fifth it often returns an error. It also returns an error when it sees print that differs between
   two frames in the part that they would share, when that part is small, and when rows repeat so that another offset
-  fits nearly as well. Below about 8 megapixels it also often refuses photos that are noisy JPEGs, partly overexposed
-  or taken on a dark table. It can miss a small difference: often a single digit when a whole page is in the photo, at
-  any size, and print that hardly stands out from the noise. So two documents that differ in one digit can be joined.
-  It cannot tell a true overlap from rows printed exactly alike at the end of one photo and the start of the next.
+  fits nearly as well. It also often refuses photos with strong noise that JPEG has compressed much or the phone has
+  smoothed. It can miss a small difference: often a single digit when a whole page is in the photo, at any size, now
+  and then a whole amount, and print that hardly stands out from the noise. So two documents that differ in a digit or
+  an amount can be joined, and in noisy photos of faded print two receipts of one shop with the same header although
+  all goods differ. It cannot tell a true overlap from rows printed exactly alike at the end of one photo and
+  the start of the next.
 - `auto_dewarp_dominant_quad` crops to the bounding box of the largest outer contour; it does not estimate a
   perspective quad.
 - `vectorize_rgba_to_svg` leaves out dots and straight lines one cell wide: their polygons have fewer than three points.

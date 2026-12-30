@@ -15,6 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   now refused, and the error texts gain "look the same at more than one offset".
 - `stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- `stitch_panorama` accepts photos whose noise is not the same all over: JPEG below about 8 megapixels, partly
+  overexposed or whitened paper, a receipt on a dark table. Print is what neighbouring pixels have in common, more than
+  in blank paper near by, not what exceeds one measure of the noise. Fewer pairs with other faint print below the same
+  header are joined, and photos of 8 and 9 megapixels are compared at 3 megapixels instead of 2 (OXI-220).
 - **Breaking with `default-features = false`:** `estimate_orthogonal_drift_ecc` is behind the new feature `fft`, which
   is on by default; add `"fft"` to your features to keep it. Nothing changes with default features (OXI-216).
 - Faster page functions with unchanged results (OXI-211): `unwarp_quad_rgba` of an upright quadrilateral copies rows,

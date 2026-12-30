@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   (OXI-219).
 - `median::median_blur` with radius 1 and 2 uses AVX2 lanes on x86_64 CPUs that have them, detected at run time; the
   output is unchanged (OXI-173).
+- `thin::thin_regions`: the parts of a binary mask that are thinner than a given width and the gaps in its background
+  that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
+- `morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
+  width, with everything outside the picture counted as not set in both steps (issue 42).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
 - `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
@@ -22,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius`: the row filters are compiled once, inside this crate
+  (`gaussian_bytes`), and the generic functions are a small front. Their speed no longer depends on the calling crate's
+  other code or on `codegen-units` in its profile. Output unchanged (OXI-224).
 - `geometry::warp_affine` of RGB and RGBA pictures on x86_64 with AVX2: a row is located in registers, offsets and
   weights only, its neighbours go straight from the picture into registers (collected chunk by chunk first from 4 MB
   of source), and the ends of a row are found eight columns at a time. On one thread it takes 8 to 20 percent less time
