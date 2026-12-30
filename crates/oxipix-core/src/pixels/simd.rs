@@ -6,6 +6,7 @@
 use super::Rgba;
 use crate::rows::{PARALLEL_MIN_ELEMENTS, for_each_shared_band};
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Pixels in a job: a multiple of every vector length, so that only the last job has a tail.
 const JOB: usize = 1 << 13;
@@ -44,10 +45,17 @@ pub(crate) unsafe fn planes_from<const N: usize>(
     planes
 }
 
-/// [`super::split`].
-pub(super) fn split<const N: usize>(pixels: &[Rgba]) -> [Vec<u8>; N] {
+/// [`super::split_with_rest`], which looks at the channels that stay behind where `look` says so.
+pub(super) fn split<const N: usize>(pixels: &[Rgba], look: bool) -> ([Vec<u8>; N], Option<Rgba>) {
+    let like = pixels.first().copied().unwrap_or_default();
+    let unknown = AtomicBool::new(false);
+    let convert = |from: &[Rgba], to: &mut [&mut [MaybeUninit<u8>]; N]| {
+        let same = split_part(from, to, like, look);
+        unknown.fetch_or(!same, Ordering::Relaxed);
+    };
     // SAFETY: `split_part` writes a byte of every plane for each pixel it gets, with and without AVX2.
-    unsafe { planes_from(pixels, split_part) }
+    let planes = unsafe { planes_from(pixels, convert) };
+    (planes, (!unknown.into_inner()).then_some(like))
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -66,23 +74,29 @@ mod x86 {
 
     /// The function `$name` of [`super::super`], compiled for AVX2 where the CPU has it.
     macro_rules! with_avx2 {
-        ($name:ident, $($arg:ident: $type:ty),*) => {
-            pub(in super::super) fn $name<const N: usize>($($arg: $type),*) {
+        ($name:ident -> $out:ty, $($arg:ident: $type:ty),*) => {
+            pub(in super::super) fn $name<const N: usize>($($arg: $type),*) -> $out {
                 #[target_feature(enable = "avx2")]
-                fn vector<const N: usize>($($arg: $type),*) {
-                    super::super::$name($($arg),*);
+                fn vector<const N: usize>($($arg: $type),*) -> $out {
+                    super::super::$name($($arg),*)
                 }
                 // SAFETY: the AVX2 version is only chosen when the CPU reports AVX2.
-                let vector: fn($($type),*) = |$($arg),*| unsafe { vector($($arg),*) };
+                let vector: fn($($type),*) -> $out = |$($arg),*| unsafe { vector($($arg),*) };
                 let avx2 = is_x86_feature_detected!("avx2");
                 let run = if avx2 { vector } else { super::super::$name };
-                run($($arg),*);
+                run($($arg),*)
             }
         };
     }
 
-    with_avx2!(split_part, pixels: &[Rgba], planes: &mut [&mut [MaybeUninit<u8>]; N]);
-    with_avx2!(merge_part, pixels: &mut [Rgba], planes: [&[u8]; N]);
+    with_avx2!(
+        split_part -> bool,
+        pixels: &[Rgba],
+        planes: &mut [&mut [MaybeUninit<u8>]; N],
+        like: Rgba,
+        look: bool
+    );
+    with_avx2!(merge_part -> (), pixels: &mut [Rgba], planes: [&[u8]; N], rest: Option<Rgba>);
 }
 
 #[cfg(test)]
@@ -90,21 +104,36 @@ mod tests {
     use super::*;
     use crate::testing::noise;
 
-    /// The loops for the baseline CPU, which a CPU with AVX2 does not run by itself.
+    /// The loops for the baseline CPU, which a CPU with AVX2 does not run by itself; with an alpha that differs from
+    /// pixel to pixel and with one that does not, looked at and not.
     #[test]
     fn the_plain_loops_equal_the_chosen_ones() {
         for count in (0..=130).chain([1023, 8193]) {
-            let bytes = noise(4, count, 5).into_raw();
-            let pixels = bytes.as_chunks::<4>().0;
-            // SAFETY: `split_part` writes a byte of every plane for each pixel it gets.
-            let plain: [Vec<u8>; 3] = unsafe { planes_from(pixels, super::super::split_part) };
-            assert_eq!(plain, split(pixels), "{count}");
-            let [mut one, mut other] = [pixels.to_vec(), pixels.to_vec()];
-            // Red goes to green and so on, so that a merge that does nothing is seen.
-            let planes = [&plain[1][..], &plain[2], &plain[0]];
-            super::super::merge_part(&mut one, planes);
-            merge_part(&mut other, planes);
-            assert_eq!(one, other, "{count}");
+            for (opaque, look) in [(false, true), (true, true), (true, false)] {
+                let mut bytes = noise(4, count, 5).into_raw();
+                let alpha = bytes.iter_mut().skip(3).step_by(4);
+                alpha.for_each(|value| *value |= if opaque { 255 } else { 0 });
+                let pixels = bytes.as_chunks::<4>().0;
+                let like = pixels.first().copied().unwrap_or_default();
+                let unknown = AtomicBool::new(false);
+                let convert = |from: &[Rgba], to: &mut [&mut [MaybeUninit<u8>]; 3]| {
+                    let same = super::super::split_part(from, to, like, look);
+                    unknown.fetch_or(!same, Ordering::Relaxed);
+                };
+                // SAFETY: `split_part` writes a byte of every plane for each pixel it gets.
+                let plain: [Vec<u8>; 3] = unsafe { planes_from(pixels, convert) };
+                let (chosen, rest) = split(pixels, look);
+                assert_eq!(plain, chosen, "{count}");
+                assert_eq!(rest.is_none(), unknown.into_inner(), "{count}");
+                // Red goes to green and so on, so that a merge that does nothing is seen.
+                let planes = [&plain[1][..], &plain[2], &plain[0]];
+                for rest in [rest, None] {
+                    let [mut one, mut other] = [pixels.to_vec(), pixels.to_vec()];
+                    super::super::merge_part(&mut one, planes, rest);
+                    merge_part(&mut other, planes, rest);
+                    assert_eq!(one, other, "{count}");
+                }
+            }
         }
     }
 }

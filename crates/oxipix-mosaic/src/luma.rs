@@ -1,7 +1,7 @@
 //! Luminance calculation and channel mapping helpers.
 
 use image::{GrayImage, RgbaImage};
-use oxipix_core::pixels::{merge, pixels_mut, split};
+use oxipix_core::pixels::{merge_with_rest, pixels_mut, split_with_rest};
 
 pub use oxipix_core::luma::{rgb_to_luma_u8, rgba_to_luma_vec};
 
@@ -9,13 +9,15 @@ pub use oxipix_core::luma::{rgb_to_luma_u8, rgba_to_luma_vec};
 type ChannelMapper<'a> = dyn FnMut(usize, Vec<u8>) -> Vec<u8> + 'a;
 
 /// Runs `f` over the first `N` channels of `img`, one planar buffer at a time: all planes are taken out in one pass and
-/// put back in one, after the last call of `f`.
+/// put back in one, after the last call of `f`. Where the other channels are the same in every pixel, as the alpha of
+/// an opaque picture is, the pass that puts them back writes whole pixels and does not read the picture.
 ///
 /// A result whose length is not `width * height` is ignored and leaves that channel untouched.
 fn map_channels<const N: usize>(img: &mut RgbaImage, f: &mut ChannelMapper) {
     let pixels = pixels_mut(img);
     let mut next = 0;
-    let planes = split::<N>(pixels).map(|plane| {
+    let (planes, rest) = split_with_rest::<N>(pixels);
+    let planes = planes.map(|plane| {
         let c = next;
         next += 1;
         let mapped = f(c, plane);
@@ -24,7 +26,7 @@ fn map_channels<const N: usize>(img: &mut RgbaImage, f: &mut ChannelMapper) {
         }
         pixels.iter().map(|pixel| pixel[c]).collect()
     });
-    merge(pixels, planes.each_ref().map(Vec::as_slice));
+    merge_with_rest(pixels, planes.each_ref().map(Vec::as_slice), rest);
 }
 
 /// Defines a public channel mapper over the first `$n` channels.
@@ -170,6 +172,41 @@ mod tests {
         let inverted = |p: &Rgba<u8>| Rgba([255 - p[0], 255 - p[1], 255 - p[2], p[3]]);
         let by_pixel = RgbaImage::from_fn(width, height, |x, y| inverted(img.get_pixel(x, y)));
         assert_eq!((&mapped, &pictures), (&by_pixel, &by_pixel));
+    }
+
+    /// An alpha that is the same in every pixel is written back without reading the picture; one pixel with another
+    /// alpha, wherever it is, makes the picture one that is read.
+    #[rstest]
+    #[case::opaque(&[])]
+    #[case::first_pixel(&[(0, 0)])]
+    #[case::last_pixel(&[(96, 60)])]
+    #[case::last_row(&[(0, 60), (50, 60), (96, 60)])]
+    #[case::middle(&[(48, 30)])]
+    fn alpha_stays_whether_it_varies_or_not(#[case] marked: &[(u32, u32)]) {
+        let mut img = picture(97, 61);
+        img.pixels_mut().for_each(|pixel| pixel[3] = 255);
+        for &(x, y) in marked {
+            img.get_pixel_mut(x, y)[3] = 7;
+        }
+        let inverted = |p: &Rgba<u8>| Rgba([255 - p[0], 255 - p[1], 255 - p[2], p[3]]);
+        let by_pixel = RgbaImage::from_fn(97, 61, |x, y| inverted(img.get_pixel(x, y)));
+        let (mut mapped, mut pictures, mut all) = (img.clone(), img.clone(), img.clone());
+        map_rgb_channels(&mut mapped, invert);
+        map_rgb_planes(&mut pictures, |_, mut plane| {
+            plane.iter_mut().for_each(|v| *v = 255 - *v);
+            plane
+        });
+        assert_eq!((&mapped, &pictures), (&by_pixel, &by_pixel));
+        // A plane that is refused keeps its bytes, also when the picture is not read.
+        map_rgb_channels(&mut all, |c, plane, w, h| match c {
+            1 => Vec::new(),
+            _ => invert(c, plane, w, h),
+        });
+        let partly = |p: &Rgba<u8>| Rgba([255 - p[0], p[1], 255 - p[2], p[3]]);
+        assert_eq!(
+            all,
+            RgbaImage::from_fn(97, 61, |x, y| partly(img.get_pixel(x, y)))
+        );
     }
 
     #[test]

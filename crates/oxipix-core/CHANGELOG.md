@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `pixels::merge_with_rest`: writes whole pixels without reading the picture where `pixels::split_with_rest` found
+  the channels that stay to be the same in every pixel (the alpha of an opaque picture), and always for four planes.
+  On x86_64 the split does not look and three planes are merged as before, because the look cost more than it
+  saved there. Every output byte is unchanged (OXI-214).
 - `luma::rgba_to_luma_vec`: AVX2 (chosen at run time) and NEON kernels that need no division, on row bands with
   `parallel`, into a buffer that is not zeroed first. Every output byte is unchanged (OXI-210).
 - `rows::map_row_bands`: a pool of one thread gets all rows in one band (OXI-212).
