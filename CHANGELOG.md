@@ -124,6 +124,10 @@ All notable changes to this project are documented here. The format follows
   more than one offset".
 - `mosaic::stitch_panorama` keeps every pixel that a frame covers: the outermost rows and columns came out white when a frame's
   shorter side was 2048 pixels or more, or when its map was off by a fraction of a pixel (OXI-193).
+- `mosaic::stitch_panorama` accepts photos whose noise is not the same all over: JPEG below about 8 megapixels, partly
+  overexposed or whitened paper, a receipt on a dark table. Print is what neighbouring pixels have in common, more than
+  in blank paper near by, not what exceeds one measure of the noise. Fewer pairs with other faint print below the same
+  header are joined, and photos of 8 and 9 megapixels are compared at 3 megapixels instead of 2 (OXI-220).
 - `imgproc::median::median_blur` with radius 1 and 2 works on the interleaved bytes, shares the sorted columns between
   neighbouring windows and two output rows, and runs rows on the worker threads (`parallel`); same output, several times
   faster (OXI-158, OXI-173).
