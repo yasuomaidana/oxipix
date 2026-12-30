@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Performance
 
+- `blur::gaussian_blur` and `gaussian_blur_radius` are compiled once, inside oxipix-imgproc, behind a small generic
+  front. Before, the row filters were compiled in the calling crate, so their speed changed with that crate's other code
+  and with `codegen-units` in its profile (5 to 25 % between two callers was measured). Every output byte is unchanged.
+  A CI job builds a calling crate with the default profile and with `codegen-units = 1` and checks both the Gaussian and
+  the median filters (OXI-224).
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
 
