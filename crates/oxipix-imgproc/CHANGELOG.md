@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
   width, with everything outside the picture counted as not set in both steps (issue 42).
+- `morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
+  `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0 (issue 41).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
 - `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with

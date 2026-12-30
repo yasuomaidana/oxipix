@@ -6,7 +6,8 @@
 //! combination of two entries covers any window length, `O(log window)` passes. Each fold works on one vector of
 //! 16 pixels at a time. Up to radius 7 two output rows are folded down the columns together, reading the rows their
 //! windows share once. Pixels outside the picture do not take part (OpenCV's default border for `erode` and
-//! `dilate`). With the `parallel` feature large pictures are filtered in bands of rows.
+//! `dilate`); [`erode_with_border`] can count them as 0 instead. With the `parallel` feature large pictures are
+//! filtered in bands of rows.
 //!
 //! For radii up to 15, opening, closing, the hats and the gradient keep no whole intermediate picture: stripe by
 //! stripe, one filter writes its rows into a small buffer, in every band of a large picture. A larger radius would
@@ -18,9 +19,10 @@ use image::GrayImage;
 use super::simd::morph::{fold, fold_into, fold_pair, fold_strided, fold_strided_tail_into};
 use crate::bands::{OutBuf, extend_filled, filled, for_each_band_unless_single, pool_threads};
 
+mod border;
 mod edge_band;
-mod empty_outside;
 
+pub use border::{Border, erode_with_border};
 pub use edge_band::edge_band;
 
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
