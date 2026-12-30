@@ -66,7 +66,7 @@ where
         if row_len > 0 && out.len() >= min {
             let fine = |band: usize, rows: &mut [T]| work(band * FINE_ROWS, rows);
             if size_of_val(out) < FINE_SPLIT_BYTES {
-                take_bands(out, FINE_ROWS * row_len, &fine);
+                take_fine_bands(out, FINE_ROWS * row_len, &fine);
             } else {
                 share_bands(out, FINE_ROWS * row_len, &fine);
             }
@@ -170,6 +170,39 @@ pub fn on_single_thread_pool() -> bool {
 /// RGBA (8 MB) the two ways were within 3 percent.
 #[cfg(feature = "parallel")]
 const FINE_SPLIT_BYTES: usize = 1 << 20;
+
+/// [`take_bands`] for [`for_each_fine_band`]. A thread of the pool that ends a band once every band has been taken
+/// then ends the helper tasks that no other thread has claimed, which after a small picture is often all of them,
+/// as the pool has not woken yet: [`take_bands`] would spin for them first. The other callers of [`take_bands`]
+/// do not come through here.
+#[cfg(feature = "parallel")]
+fn take_fine_bands<T: Send>(
+    out: &mut [T],
+    band_len: usize,
+    work: &(dyn Fn(usize, &mut [T]) + Sync),
+) {
+    use std::sync::atomic::Ordering::{AcqRel, Acquire};
+    let Some(caller) = rayon::current_thread_index() else {
+        return take_bands(out, band_len, work);
+    };
+    let bands = out.len().div_ceil(band_len);
+    let begun = std::sync::atomic::AtomicUsize::new(0);
+    take_bands(out, band_len, &|band, rows| {
+        begun.fetch_add(1, AcqRel);
+        work(band, rows);
+        if begun.load(Acquire) == bands && rayon::current_thread_index() == Some(caller) {
+            end_local_tasks(rayon::current_num_threads() - 1);
+        }
+    });
+}
+
+/// Runs at most `most` of the tasks the calling thread of a rayon pool has started and no other thread has claimed.
+#[cfg(feature = "parallel")]
+fn end_local_tasks(most: usize) -> usize {
+    (0..most)
+        .take_while(|_| matches!(rayon::yield_local(), Some(rayon::Yield::Executed)))
+        .count()
+}
 
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
 /// part. A thread of the pool splits the bands as any parallel iterator does. Any other thread would sleep until
@@ -506,6 +539,60 @@ mod tests {
             });
         });
         assert_eq!(out, numbered_rows(9));
+    }
+
+    /// A pool of one thread has nobody to claim the tasks its thread starts: it ends them itself, up to the number
+    /// asked for, and a thread outside a pool has none.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(3, 0, 0)]
+    #[case(3, 2, 2)]
+    #[case(3, 3, 3)]
+    #[case(3, 5, 3)]
+    fn a_pool_thread_ends_the_tasks_nobody_claimed(
+        #[case] tasks: usize,
+        #[case] most: usize,
+        #[case] ended: usize,
+    ) {
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let count = pool_of(1).install(|| {
+            rayon::in_place_scope(|scope| {
+                for _ in 0..tasks {
+                    scope.spawn(|_| {
+                        done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+                let count = end_local_tasks(most);
+                assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), ended);
+                count
+            })
+        });
+        assert_eq!(count, ended);
+        assert_eq!(done.into_inner(), tasks);
+        assert_eq!(end_local_tasks(most), 0);
+    }
+
+    /// The fine bands of a small picture from a pool of one thread and of several: every row once, whoever ends the
+    /// helper tasks.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1)]
+    #[case(2)]
+    #[case(4)]
+    fn taken_fine_bands_fill_every_band_once(#[case] threads: usize) {
+        let fill = |rows: usize| {
+            let mut out = vec![usize::MAX; rows * 4];
+            take_fine_bands(&mut out, 8, &|band, part| {
+                for (k, row) in part.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    row.fill(band * 2 + k);
+                }
+            });
+            out
+        };
+        let pool = pool_of(threads);
+        assert_eq!(pool.install(|| fill(37)), numbered_rows(37));
+        assert_eq!(pool.install(|| fill(0)), numbered_rows(0));
+        assert_eq!(fill(37), numbered_rows(37));
     }
 
     /// The limit of the fine bands, through the public functions: the last row count below [`FINE_SPLIT_BYTES`], then
