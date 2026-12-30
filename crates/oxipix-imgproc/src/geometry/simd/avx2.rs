@@ -19,7 +19,7 @@ use std::arch::x86_64::{
 use std::mem::MaybeUninit;
 
 /// Pixels blended in one step.
-const LANES: usize = 8;
+pub(super) const LANES: usize = 8;
 
 /// Byte selection that takes the neighbours of four pixels, two in each half of a register as `[left, right]`
 /// in eight bytes, to four 16-bit lanes a pixel: the left neighbour in the low byte of a lane and the right one
@@ -38,7 +38,7 @@ const fn pairs(channels: u8) -> [u8; 16] {
 /// The same 16 bytes in both halves of a register.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn twice(bytes: [u8; 16]) -> __m256i {
+pub(super) fn twice(bytes: [u8; 16]) -> __m256i {
     // SAFETY: sixteen bytes to read.
     _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) })
 }
@@ -46,7 +46,7 @@ fn twice(bytes: [u8; 16]) -> __m256i {
 /// Eight `u32` lanes of a chunk from `i` on.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn eight(lanes: &[u32], i: usize) -> __m256i {
+pub(super) fn eight(lanes: &[u32], i: usize) -> __m256i {
     let lanes: &[u32; LANES] = lanes[i..].first_chunk().expect("chunks hold whole groups");
     // SAFETY: eight `u32` to read.
     unsafe { _mm256_loadu_si256(lanes.as_ptr().cast()) }
@@ -55,7 +55,7 @@ fn eight(lanes: &[u32], i: usize) -> __m256i {
 /// `256 * left + (right - left) * fx` of one row of four pixels, four channels each.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn across<const C: usize>(both: __m256i, fx: __m256i) -> __m256i {
+pub(super) fn across<const C: usize>(both: __m256i, fx: __m256i) -> __m256i {
     let pair = _mm256_shuffle_epi8(both, twice(pairs(C as u8)));
     // `right - left`: the bytes of a lane times 1 and -1, added up.
     let step = _mm256_maddubs_epi16(pair, _mm256_set1_epi16(0x01ff));
@@ -67,7 +67,7 @@ fn across<const C: usize>(both: __m256i, fx: __m256i) -> __m256i {
 /// each pixel in all four of its 32-bit lanes' halves, the lower pixels of the halves in `first`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn between(top: __m256i, bottom: __m256i, weights: __m256i) -> __m256i {
+pub(super) fn between(top: __m256i, bottom: __m256i, weights: __m256i) -> __m256i {
     // `madd` takes signed lanes: the values are moved down by 32768, and since the two weights add up to 4096 the
     // sum is put right by adding `32768 * 4096`, along with the half of the last rounding.
     let bias = _mm256_set1_epi16(i16::MIN);
@@ -216,7 +216,7 @@ fn mix<const C: usize>(
 /// holds: in whole registers where there is room (the next pixels overwrite the excess).
 #[inline]
 #[target_feature(enable = "avx2")]
-fn store<const C: usize>(out: &mut [MaybeUninit<u8>], group: __m256i) {
+pub(super) fn store<const C: usize>(out: &mut [MaybeUninit<u8>], group: __m256i) {
     // The first `C` bytes of each of the four pixels of a half, side by side.
     let kept: [u8; 16] = std::array::from_fn(|k| (k + k / C * (4 - C)) as u8);
     // The identity with four channels.
