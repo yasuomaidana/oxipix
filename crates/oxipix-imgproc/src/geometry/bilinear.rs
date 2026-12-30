@@ -8,6 +8,9 @@
 //! 2. `blend` gathers the four neighbours of every pixel (scalar loads), then blends them channel by channel
 //!    across the chunk with integer weights (vector code again).
 //!
+//! The destination is a slice of [`Dest`]: on x86_64 the kernels write a new picture straight into memory that
+//! was not cleared, so a destination byte is a `MaybeUninit<u8>` there. Elsewhere it is a plain byte.
+//!
 //! A position is inside the source when `0 <= u <= width - 1` and `0 <= v <= height - 1`, tested on the
 //! `f32` value; other destination pixels are written as zero (they blend four zero neighbours). Rows of an
 //! affine warp skip those pixels altogether, see [`Source::inside_span`].
@@ -19,7 +22,10 @@
 //! less than 1/16. The total stays under 0.6 of a level, so every channel is within one level of the same
 //! bilinear blend computed in `f32`.
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 use super::simd;
 use std::ops::Range;
 
@@ -31,6 +37,8 @@ const Y_BITS: u32 = 12;
 const OUTSIDE: u32 = u32::MAX;
 /// Destination pixels located in one go.
 pub(crate) const CHUNK: usize = 64;
+/// Pixels the widest vector kernel blends in one step; [`CHUNK`] holds whole groups of them.
+pub(crate) const GROUP: usize = 8;
 /// `0.0, 1.0, ... CHUNK - 1`: the column of each pixel of a chunk, ready in `f32`.
 const LANES: [f32; CHUNK] = {
     let mut lanes = [0.0; CHUNK];
@@ -41,6 +49,97 @@ const LANES: [f32; CHUNK] = {
     }
     lanes
 };
+
+/// A byte of the destination, which on x86_64 may not hold a value yet. The kernels only ever write it.
+#[cfg(target_arch = "x86_64")]
+pub(crate) type Dest = std::mem::MaybeUninit<u8>;
+
+/// A byte of the destination.
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) type Dest = u8;
+
+/// `value` as a destination byte.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) const fn dest(value: u8) -> Dest {
+    Dest::new(value)
+}
+
+/// `value` as a destination byte.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) const fn dest(value: u8) -> Dest {
+    value
+}
+
+/// The bytes of a picture as a destination for the kernels.
+///
+/// # Safety
+///
+/// Only values may be written through the result: the bytes stay initialised.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) unsafe fn as_dest(bytes: &mut [u8]) -> &mut [Dest] {
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the caller writes nothing but values.
+    unsafe { &mut *(std::ptr::from_mut(bytes) as *mut [Dest]) }
+}
+
+/// The bytes of a picture as a destination for the kernels.
+///
+/// # Safety
+///
+/// None here: the signature is that of the x86_64 build.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) unsafe fn as_dest(bytes: &mut [u8]) -> &mut [Dest] {
+    bytes
+}
+
+/// A position in fixed point rounded to the nearest step, as `u32`: negative values and NaN give 0.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn fixed(x: f32) -> u32 {
+    x.round() as u32
+}
+
+/// A position in fixed point rounded to the nearest step, as `u32`: negative values and NaN give 0.
+///
+/// The same values as `x.round() as u32` in fewer vector instructions. The sum of `x` and the largest number below
+/// one half, truncated, is `x` rounded. x86_64 has no unsigned conversion before AVX-512 and the saturating cast
+/// is not vectorized there (16 conversions with their range checks for every eight pixels), so this one goes
+/// through `i32`, in two halves of the range. It differs from the cast only from 2^32 up, a position no picture of
+/// fewer than a million rows has inside it.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn fixed(x: f32) -> u32 {
+    const HALF: f32 = 2_147_483_648.0;
+    /// The largest `f32` below 2^32.
+    const MOST: f32 = 4_294_967_040.0;
+    let x = x + 0.499_999_97;
+    // Not `clamp`, which would keep NaN.
+    let x = if x > 0.0 { x.min(MOST) } else { 0.0 };
+    let high = x >= HALF;
+    let low = if high { x - HALF } else { x };
+    // SAFETY: `low` is not NaN and lies in `0.0..=MOST - HALF`, which `i32` holds.
+    let low = unsafe { low.to_int_unchecked::<i32>() };
+    low.cast_unsigned() | (u32::from(high) << 31)
+}
+
+/// [`fixed`] for the positions of a picture that is [`Source::near`], in a third of the instructions: one half of
+/// the range is enough. A position of 2^31 steps or more, which no pixel inside such a picture has, gives the
+/// largest step below 2^31, still beyond the last column and row.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn fixed_near(x: f32) -> u32 {
+    /// The largest `f32` below 2^31.
+    const MOST: f32 = 2_147_483_520.0;
+    let x = x + 0.499_999_97;
+    // Not `clamp`, which would keep NaN.
+    let x = if x > 0.0 { x } else { 0.0 };
+    let x = if x < MOST { x } else { MOST };
+    // SAFETY: `x` is not NaN and lies in `0.0..=MOST`, which `i32` holds.
+    unsafe { x.to_int_unchecked::<i32>() }.cast_unsigned()
+}
 
 /// The source picture as the sampler reads it.
 pub(crate) struct Source<'a, const C: usize> {
@@ -53,7 +152,25 @@ pub(crate) struct Source<'a, const C: usize> {
     last: (u32, u32),
     /// Steps in pixels to the right and to the lower neighbour (zero for a one-pixel side).
     step: (usize, usize),
+    /// Whether the picture is too large for the caches to keep the rows a warp read a moment ago, see
+    /// [`Source::step_to`].
+    #[cfg(target_arch = "x86_64")]
+    large: bool,
+    /// Whether the AVX2 kernel blends this picture, see [`simd::takes`].
+    #[cfg(target_arch = "x86_64")]
+    wide: bool,
+    /// Whether every position inside the picture is below 2^31 fixed-point steps, with room to spare: at most
+    /// 2^22 columns and 2^18 rows. [`fixed_near`] then locates its pixels.
+    #[cfg(target_arch = "x86_64")]
+    near: bool,
 }
+
+/// Bytes of a source from which `remap` asks for its source lines ahead of time on x86_64: more than the share
+/// of the last cache a core can count on. Measured on hosted x86_64 runners (EPYC 7763, Xeon 8573C and 6975P-C),
+/// the 33 MB of a 3840x2160 picture take up to 22 percent less time on one thread and between 4 percent more and
+/// 17 percent less on all of them; the 8 MB of a 1920x1080 one take 1 to 10 percent more.
+#[cfg(target_arch = "x86_64")]
+const LARGE: usize = 1 << 24;
 
 impl<'a, const C: usize> Source<'a, C> {
     /// `data` holds `width x height` pixels of `C` bytes; both sides must be non-zero.
@@ -65,10 +182,17 @@ impl<'a, const C: usize> Source<'a, C> {
             limit: ((width - 1) as f32, (height - 1) as f32),
             last: ((width - 1 - right) as u32, (height - 1 - down) as u32),
             step: (right, down * width),
+            #[cfg(target_arch = "x86_64")]
+            large: data.len() >= LARGE,
+            #[cfg(target_arch = "x86_64")]
+            wide: simd::takes(data.len(), (width, height)),
+            #[cfg(target_arch = "x86_64")]
+            near: (width <= 1 << 22) & (height <= 1 << 18),
         }
     }
 
     /// Whether every one of `positions` lies at least one pixel inside the picture.
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn well_inside(&self, positions: [(f32, f32); 2]) -> bool {
         let (right, bottom) = (self.limit.0 - 1.0, self.limit.1 - 1.0);
         positions
@@ -76,7 +200,34 @@ impl<'a, const C: usize> Source<'a, C> {
             .all(|&(u, v)| (u >= 1.0) & (v >= 1.0) & (u <= right) & (v <= bottom))
     }
 
+    /// The pixels from the top-left neighbour of `here` to that of `there`, the position the same column of a
+    /// later row reads, or 0 when either is outside the picture, `there` is missing or the picture is not a
+    /// large one. The neighbours of a chunk around `here` moved by this step are those the later row reads there,
+    /// give or take a row: the AVX2 kernel asks the processor for them while it works on this row, because a
+    /// warp that turns the picture reads a new line of it for almost every pixel, and no two of them are next to
+    /// each other in memory.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn step_to(&self, here: (f32, f32), there: Option<&(f32, f32)>) -> isize {
+        let pixel = |&(u, v): &(f32, f32)| {
+            let inside = (u >= 0.0) & (v >= 0.0) & (u <= self.limit.0) & (v <= self.limit.1);
+            (self.large && inside).then(|| (v as usize * self.width + u as usize) as isize)
+        };
+        there
+            .and_then(pixel)
+            .zip(pixel(&here))
+            .map_or(0, |(there, here)| there - here)
+    }
+
+    /// No step: only the AVX2 kernel asks for source lines ahead of time.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(crate) fn step_to(&self, _: (f32, f32), _: Option<&(f32, f32)>) -> isize {
+        0
+    }
+
     /// Whether any of `positions` is inside the picture.
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn reads_any(&self, positions: &[(f32, f32)]) -> bool {
         let (right, bottom) = self.limit;
         // `&` and `|` without short cuts, so that the loop runs on vectors.
@@ -101,11 +252,16 @@ impl<'a, const C: usize> Source<'a, C> {
         let across = columns / (end.0 - start.0);
         let down = columns / (end.1 - start.1);
         let (right, bottom) = self.limit;
+        // A border that both ends of the row are on the same side of does not cut it: nothing to look for.
+        let left = (start.0 >= 0.0, end.0 >= 0.0);
+        let far = (start.0 <= right, end.0 <= right);
+        let top = (start.1 >= 0.0, end.1 >= 0.0);
+        let low = (start.1 <= bottom, end.1 <= bottom);
         let borders = [
-            true_span(n, -start.0 * across, |x| at(x).0 >= 0.0),
-            true_span(n, (right - start.0) * across, |x| at(x).0 <= right),
-            true_span(n, -start.1 * down, |x| at(x).1 >= 0.0),
-            true_span(n, (bottom - start.1) * down, |x| at(x).1 <= bottom),
+            span_between(n, -start.0 * across, left, |x| at(x).0 >= 0.0),
+            span_between(n, (right - start.0) * across, far, |x| at(x).0 <= right),
+            span_between(n, -start.1 * down, top, |x| at(x).1 >= 0.0),
+            span_between(n, (bottom - start.1) * down, low, |x| at(x).1 <= bottom),
         ];
         let span = borders
             .into_iter()
@@ -114,11 +270,44 @@ impl<'a, const C: usize> Source<'a, C> {
     }
 }
 
+/// Indices [`change_near`] looks at.
+const WINDOW: usize = 8;
+
+/// The first of `0..n` for which `same` no longer holds, when it is one of the [`WINDOW`] indices around `near`
+/// and `same` holds for the first of them: `same` holds up to some index and for none after it. All of them are
+/// asked, without a branch between them: a search that halves its range takes fewer questions, but the processor
+/// cannot tell which half comes next, and a good guess is rarely more than one index off.
+#[inline(always)]
+fn change_near(n: usize, near: usize, same: impl Fn(usize) -> bool) -> Option<usize> {
+    let start = near.saturating_sub(WINDOW / 2).min(n.checked_sub(WINDOW)?);
+    let kept = (0..WINDOW).fold(0u32, |kept, k| kept | (u32::from(same(start + k)) << k));
+    let inside = kept & 1 == 1 && kept >> (WINDOW - 1) == 0;
+    inside.then(|| start + kept.trailing_ones() as usize)
+}
+
+/// [`true_span`] where `ends` says whether `holds` for the first and for the last of `0..n`: when it says the
+/// same of both there is no change to look for.
+#[inline(always)]
+fn span_between(
+    n: usize,
+    guess: f32,
+    (first, last): (bool, bool),
+    holds: impl Fn(usize) -> bool,
+) -> Range<usize> {
+    if first == last {
+        return if first { 0..n } else { n..n };
+    }
+    true_span(n, guess, holds)
+}
+
 /// The indices of `0..n` for which `holds`, which changes value at most once over them. The change is looked
 /// for next to `guess` first; a wrong guess (any value, NaN included) only costs a longer search.
 fn true_span(n: usize, guess: f32, holds: impl Fn(usize) -> bool) -> Range<usize> {
     let first = n > 0 && holds(0);
     let near = (guess as usize).min(n);
+    if let Some(change) = change_near(n, near, |x| holds(x) == first) {
+        return if first { 0..change } else { change..n };
+    }
     let (below, above) = (near.saturating_sub(2), near.saturating_add(2));
     // Each end of the window is kept only where it is on the expected side of the change.
     let mut low = Some(below)
@@ -138,6 +327,29 @@ fn true_span(n: usize, guess: f32, holds: impl Fn(usize) -> bool) -> Range<usize
     if first { 0..low } else { low..n }
 }
 
+/// The source and the located pixels of `$taps` as the vector kernels take them.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+macro_rules! vector_inputs {
+    ($taps:ident, $source:ident) => {
+        (
+            simd::Picture::new(
+                $source.pixels.as_flattened(),
+                $source.width,
+                $source.step.1 * C,
+            ),
+            simd::Located {
+                column: &$taps.column,
+                row: &$taps.row,
+                fx: &$taps.fx,
+                fy: &$taps.fy,
+            },
+        )
+    };
+}
+
 /// Scratch space for one chunk of `C`-channel destination pixels.
 pub(crate) struct Taps<const C: usize> {
     /// Column of the top-left neighbour.
@@ -150,6 +362,9 @@ pub(crate) struct Taps<const C: usize> {
     fy: [u32; CHUNK],
     /// The neighbours of each pixel: top-left, top-right, bottom-left, bottom-right.
     corners: [[[u8; C]; CHUNK]; 4],
+    /// The two rows of neighbours of each pixel as the AVX2 kernel collects them.
+    #[cfg(target_arch = "x86_64")]
+    near: simd::Near,
 }
 
 impl<const C: usize> Taps<C> {
@@ -160,6 +375,8 @@ impl<const C: usize> Taps<C> {
             fx: [0; CHUNK],
             fy: [0; CHUNK],
             corners: [[[0; C]; CHUNK]; 4],
+            #[cfg(target_arch = "x86_64")]
+            near: [[0; CHUNK]; 2],
         }
     }
 
@@ -171,6 +388,22 @@ impl<const C: usize> Taps<C> {
         n: usize,
         position: impl Fn(usize, f32) -> (f32, f32),
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if source.near {
+            return self.locate_by::<INSIDE>(source, n, position, fixed_near);
+        }
+        self.locate_by::<INSIDE>(source, n, position, fixed);
+    }
+
+    /// [`Taps::locate`] with the conversion to fixed point that suits the picture.
+    #[inline(always)]
+    fn locate_by<const INSIDE: bool>(
+        &mut self,
+        source: &Source<C>,
+        n: usize,
+        position: impl Fn(usize, f32) -> (f32, f32),
+        fixed: impl Fn(f32) -> u32,
+    ) {
         let (sx, sy) = ((1u32 << X_BITS) as f32, (1u32 << Y_BITS) as f32);
         let lanes = LANES[..n].iter().enumerate();
         let pixels = lanes.zip(&mut self.column).zip(&mut self.row);
@@ -180,7 +413,7 @@ impl<const C: usize> Taps<C> {
             // `&` rather than `&&`: no branches, so the loop stays on vectors.
             let inside =
                 INSIDE || (u >= 0.0) & (v >= 0.0) & (u <= source.limit.0) & (v <= source.limit.1);
-            let (xi, yi) = ((u * sx).round() as u32, (v * sy).round() as u32);
+            let (xi, yi) = (fixed(u * sx), fixed(v * sy));
             let (x0, y0) = (
                 (xi >> X_BITS).min(source.last.0),
                 (yi >> Y_BITS).min(source.last.1),
@@ -223,43 +456,56 @@ impl<const C: usize> Taps<C> {
     /// Blends the located pixels into `out` (`C` bytes per pixel, as many pixels as were located). Colour
     /// pictures take the vector kernel where there is one; it equals [`Taps::blend_portable`] on every byte.
     #[inline(always)]
-    pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [u8]) {
+    pub(crate) fn blend(&mut self, source: &Source<C>, out: &mut [Dest]) {
+        self.blend_ahead(source, out, 0);
+    }
+
+    /// [`Taps::blend`] that also asks the processor for the neighbours `step` pixels further on in the source,
+    /// unless `step` is 0, see [`Source::step_to`]. Only the AVX2 kernel does.
+    #[inline(always)]
+    pub(crate) fn blend_ahead(&mut self, source: &Source<C>, out: &mut [Dest], step: isize) {
         // One line each: coverage counts a generic function by its best instantiation, not by their union.
-        (!self.blend_vector(source, out)).then(|| self.blend_portable(source, out));
+        (!self.blend_vector(source, out, step)).then(|| self.blend_portable(source, out));
+    }
+
+    /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn blend_vector(&mut self, source: &Source<C>, out: &mut [Dest], step: isize) -> bool {
+        (C == 3 || C == 4) && source.wide && {
+            let (picture, located) = vector_inputs!(self, source);
+            // SAFETY: `wide` says that the processor has the kernel and that it takes the picture.
+            unsafe { simd::blend::<C>(picture, located, (&mut self.near, step), out) };
+            true
+        }
     }
 
     /// Blends with the vector kernel if there is one for `C` channels, and says whether there was.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[inline(always)]
-    fn blend_vector(&self, source: &Source<C>, out: &mut [u8]) -> bool {
+    fn blend_vector(&self, source: &Source<C>, out: &mut [Dest], _: isize) -> bool {
         let colour = C == 3 || C == 4;
+        // A closure, as before there was an AVX2 kernel: the compiler builds the kernel into it.
         colour.then(|| {
-            let picture = simd::Picture::new(
-                source.pixels.as_flattened(),
-                source.width,
-                source.step.1 * C,
-            );
-            let located = simd::Located {
-                column: &self.column,
-                row: &self.row,
-                fx: &self.fx,
-                fy: &self.fy,
-            };
+            let (picture, located) = vector_inputs!(self, source);
             simd::blend::<C>(picture, located, out);
         });
         colour
     }
 
     /// There is no vector kernel for this target.
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     #[inline(always)]
-    fn blend_vector(&self, _: &Source<C>, _: &mut [u8]) -> bool {
+    fn blend_vector(&mut self, _: &Source<C>, _: &mut [Dest], _: isize) -> bool {
         false
     }
 
     /// [`Taps::blend`] in plain Rust.
     #[inline(always)]
-    fn blend_portable(&mut self, source: &Source<C>, out: &mut [u8]) {
+    fn blend_portable(&mut self, source: &Source<C>, out: &mut [Dest]) {
         self.gather(source, out.len() / C);
         let [c00, c10, c01, c11] = &self.corners;
         let pixels = out.as_chunks_mut::<C>().0.iter_mut();
@@ -277,7 +523,7 @@ impl<const C: usize> Taps<C> {
                 };
                 let (top, bottom) = (lerp(p00[c], p10[c]), lerp(p01[c], p11[c]));
                 let value = (u32::from(top) * gy + u32::from(bottom) * fy) >> 16;
-                pixel[c] = ((value as u16 + 8) >> 4) as u8;
+                pixel[c] = dest(((value as u16 + 8) >> 4) as u8);
             }
         }
     }
@@ -345,11 +591,92 @@ mod tests {
             for n in [chunk.len(), k % chunk.len() + 1] {
                 taps.locate::<false>(&source, n, |i, _| chunk[i]);
                 let (mut got, mut want) = (vec![1u8; n * C], vec![2u8; n * C]);
-                taps.blend(&source, &mut got);
-                taps.blend_portable(&source, &mut want);
+                // SAFETY: the kernels write values only.
+                unsafe {
+                    taps.blend(&source, as_dest(&mut got));
+                    taps.blend_portable(&source, as_dest(&mut want));
+                }
                 assert_eq!(got, want, "{width}x{height}, chunk {k}, {n} pixels");
             }
         }
+    }
+
+    #[rstest]
+    #[case::not_a_number(f32::NAN)]
+    #[case::minus_infinity(f32::NEG_INFINITY)]
+    #[case::negative(-3.0)]
+    #[case::zero(0.0)]
+    #[case::below_a_tie(0.499_999_97)]
+    #[case::tie(0.5)]
+    #[case::odd_tie(1.5)]
+    #[case::even_tie(2.5)]
+    #[case::just_below_zero(-0.25)]
+    #[case::last_tie(8_388_607.5)]
+    #[case::small(4097.0)]
+    #[case::below_half(2_147_483_520.0)]
+    #[case::half(2_147_483_648.0)]
+    #[case::above_half(3_000_000_000.0)]
+    #[case::most(4_294_967_040.0)]
+    fn a_fixed_position_is_the_rounded_saturating_cast(#[case] x: f32) {
+        assert_eq!(fixed(x), x.round() as u32);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[rstest]
+    #[case::nan(f32::NAN)]
+    #[case::negative(-70_000.0)]
+    #[case::just_below_zero(-0.25)]
+    #[case::tie(0.5)]
+    #[case::odd_tie(1.5)]
+    #[case::small(4097.0)]
+    #[case::last_tie(8_388_607.5)]
+    #[case::most(2_147_483_520.0)]
+    fn the_short_conversion_gives_the_same_steps_below_half_the_range(#[case] x: f32) {
+        assert_eq!(fixed_near(x), fixed(x));
+        // Beyond it, the largest step below the half.
+        assert_eq!(fixed_near(3_000_000_000.0), 2_147_483_520);
+        assert_eq!(fixed_near(f32::INFINITY), 2_147_483_520);
+    }
+
+    #[test]
+    fn a_picture_of_any_size_locates_the_same_pixels() {
+        // More columns than the short conversion to fixed point is for, and a picture it is for.
+        let wide = vec![0u8; ((1 << 22) + 1) * 2];
+        let sources = [
+            Source::<1>::new(&wide, ((1 << 22) + 1, 2)),
+            Source::<1>::new(&wide[..64], (32, 2)),
+        ];
+        let positions = [(3.25, 0.5), (-1.0, 0.0), (30.5, 1.0), (40.0, 9.0)];
+        let located = sources.each_ref().map(|source| {
+            let mut taps = Taps::<1>::new();
+            taps.locate::<false>(source, positions.len(), |i, _| positions[i]);
+            (taps.column, taps.row, taps.fx, taps.fy)
+        });
+        // The first three are inside both pictures or outside both, and read the same pixels of each.
+        for k in 0..3 {
+            assert_eq!(located[0].0[k], located[1].0[k]);
+            assert_eq!(located[0].1[k], located[1].1[k]);
+            assert_eq!(located[0].2[k], located[1].2[k]);
+            assert_eq!(located[0].3[k], located[1].3[k]);
+        }
+        assert_eq!((located[0].1[1], located[1].1[3]), (OUTSIDE, OUTSIDE));
+        assert_eq!(
+            (located[0].0[0], located[0].2[0], located[0].3[0]),
+            (3, 64, 2048)
+        );
+    }
+
+    #[test]
+    fn colour_chunks_take_the_vector_kernel_where_the_cpu_has_one() {
+        #[cfg(target_arch = "x86_64")]
+        let wanted = std::arch::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let wanted = cfg!(all(target_arch = "aarch64", target_feature = "neon"));
+        let data = [7u8; 4 * 4 * 4];
+        let source = Source::<4>::new(&data, (4, 4));
+        let mut taps = Taps::<4>::new();
+        taps.locate::<false>(&source, 4, |_, x| (x, 1.0));
+        assert_eq!(taps.blend_vector(&source, &mut [dest(0); 16], 0), wanted);
     }
 
     #[rstest]

@@ -65,6 +65,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 |---|---|
 | `erode`, `dilate` | `cv::erode`, `cv::dilate` |
 | `open`, `close`, `top_hat`, `black_hat`, `gradient` | `cv::morphologyEx` |
+| `edge_band` (the band along the edge of a mask, from an outer and an inner width) | - |
 
 ### Detection (`imgproc`)
 
@@ -76,6 +77,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `contours::approx_poly_dp` | `cv::approxPolyDP` |
 | `contours::contour_area`, `contours::bounding_rect` | `cv::contourArea`, `cv::boundingRect` |
 | `components::connected_components_with_stats` | `cv::connectedComponentsWithStats` |
+| `thin::thin_regions` (parts of a mask, and gaps in it, thinner than a width) | - |
 | `template::match_template` (SSE, cross-correlation, both also normalised) | `cv::matchTemplate` |
 
 ### Colour, arithmetic and thresholds (`imgproc`)

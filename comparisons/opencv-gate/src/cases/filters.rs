@@ -2,7 +2,7 @@
 
 use super::{Family, Op};
 #[allow(unused_imports)]
-use super::{count, floats, img, op, rotation};
+use super::{count, floats, img, op, rotation, values};
 use crate::inputs::Inputs;
 
 pub const FAMILIES: &[Family] = &[
@@ -143,7 +143,7 @@ fn ssim(i: &Inputs, kernel: &str) -> Option<Op> {
         let (a, b) = (i.gray("gray"), i.gray("gray2"));
         op(
             move || quality::ssim(&a, &b).expect("equal sizes"),
-            |&v| (0.0, 0.0, v),
+            |&v| values(&[v]),
         )
     })
 }

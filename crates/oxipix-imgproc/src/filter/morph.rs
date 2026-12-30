@@ -18,6 +18,11 @@ use image::GrayImage;
 use super::simd::morph::{fold, fold_into, fold_pair, fold_strided, fold_strided_tail_into};
 use crate::bands::{OutBuf, extend_filled, filled, for_each_band_unless_single, pool_threads};
 
+mod edge_band;
+mod empty_outside;
+
+pub use edge_band::edge_band;
+
 /// The value that never wins, used to pad the picture: the minimum (erosion) starts from 255, the maximum
 /// (dilation, `MAX`) from 0.
 const fn neutral<const MAX: bool>() -> u8 {

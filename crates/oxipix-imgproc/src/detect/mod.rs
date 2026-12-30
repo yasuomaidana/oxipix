@@ -10,3 +10,4 @@ mod lanes;
 pub mod orb;
 mod simd;
 pub mod template;
+pub mod thin;

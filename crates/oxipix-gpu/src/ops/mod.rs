@@ -15,6 +15,8 @@ mod filter;
 #[cfg(feature = "imgproc")]
 mod in_range_hsv;
 #[cfg(feature = "imgproc")]
+pub(crate) mod median;
+#[cfg(feature = "imgproc")]
 pub(crate) mod threshold;
 #[cfg(feature = "imgproc")]
 use crate::op::sealed::{KernelId, Step};
