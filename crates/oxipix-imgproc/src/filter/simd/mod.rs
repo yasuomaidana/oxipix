@@ -9,9 +9,13 @@ pub(super) mod gradient;
 pub(super) mod morph;
 pub(super) mod pyramid;
 pub(super) mod pyramid_up;
+mod taps;
 mod window;
 
-pub(super) use window::fill_window_rows;
+pub(super) use taps::{Lanes, MAX_PAIRS, Weights};
+#[cfg(test)]
+pub(super) use window::wide_rows_versions;
+pub(super) use window::{fill_wide_rows, fill_window_rows};
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;

@@ -3,7 +3,9 @@
 //! The weights add up to 256, so a window of 8-bit values plus the rounding term fits in 16 bits and the
 //! compiler vectorises one output byte per lane. Only the rows that the vertical pass still needs are kept, in
 //! a ring per band, instead of a whole intermediate picture. The results equal the general separable path.
+//! Windows of 11 to 33 taps go to the same kernel with the number of taps known at run time (see `wide`).
 
+use super::wide;
 use crate::bands::{OutBuf, filled, for_each_band, for_each_band_within_limit};
 use crate::filter::simd::fill_window_rows;
 use crate::rows::{PARALLEL_MIN_ELEMENTS, clamp_row};
@@ -38,13 +40,18 @@ where
 {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 {
-        return matches!(weights.len(), 3 | 5 | 7 | 9).then(|| image.clone());
+        return takes(weights.len()).then(|| image.clone());
     }
     let channels = usize::from(P::CHANNEL_COUNT);
     let row_len = w as usize * channels;
     let raw = &image.as_raw()[..row_len * h as usize];
     let out = blur_bytes(raw, (row_len, channels), weights, threads, finish)?;
     Some(ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer"))
+}
+
+/// Whether [`blur_bytes`] has a kernel for a window of `taps` weights.
+fn takes(taps: usize) -> bool {
+    matches!(taps, 3 | 5 | 7 | 9) || wide::takes(taps)
 }
 
 /// [`blur`] on the bytes of a picture that has rows and columns: nothing here depends on the pixel type.
@@ -60,6 +67,9 @@ pub(super) fn blur_bytes<F: Fn(&[u8], &mut [u8]) + Sync>(
         5 => windowed::<5, F>,
         7 => windowed::<7, F>,
         9 => windowed::<9, F>,
+        taps if wide::takes(taps) => {
+            return Some(wide::blur_bytes(raw, shape, weights, threads, finish));
+        }
         _ => return None,
     };
     Some(kernel(raw, shape, weights, threads, finish))
@@ -81,22 +91,76 @@ fn windowed<const N: usize, F: Fn(&[u8], &mut [u8]) + Sync>(
         finish,
     };
     filled(raw.len(), |out| {
-        fill_bands(threads, out, row_len * BAND_ROWS, &|unit, band| {
-            window.fill(unit, band)
-        })
+        fill_bands(
+            threads,
+            PARALLEL_MIN_ELEMENTS,
+            out,
+            row_len * BAND_ROWS,
+            &|unit, band| window.fill(unit, band),
+        )
     })
 }
 
-/// Calls `work(k, band)` on bands of `out` that start at `k * unit`.
-fn fill_bands<'a>(
+/// [`blur_bytes`] into `out`, which has the length of `raw`. `false`, with `out` as it was, when the window is not
+/// one of 3, 5, 7 or 9 taps.
+pub(super) fn blur_bytes_into(
+    raw: &[u8],
+    shape: (usize, usize),
+    weights: &[u16],
+    out: &mut [u8],
+) -> bool {
+    let kernel = match weights.len() {
+        3 => windowed_into::<3>,
+        5 => windowed_into::<5>,
+        7 => windowed_into::<7>,
+        9 => windowed_into::<9>,
+        taps if wide::takes(taps) => wide::blur_bytes_into,
+        _ => return false,
+    };
+    kernel(raw, shape, weights, out);
+    true
+}
+
+/// `raw` filtered with a window of `N` taps into the bytes of an existing picture. The bands are those of a new
+/// picture: each is cleared by the thread that takes it and then filtered, so every byte of `out` is written.
+fn windowed_into<const N: usize>(
+    raw: &[u8],
+    (row_len, channels): (usize, usize),
+    weights: &[u16],
+    out: &mut [u8],
+) {
+    let nothing = |_: &[u8], _: &mut [u8]| {};
+    let window = Window::<N, _> {
+        raw,
+        row_len,
+        channels,
+        weights: std::array::from_fn(|t| weights[t]),
+        finish: &nothing,
+    };
+    let (ptr, len) = (out.as_mut_ptr(), out.len());
+    // SAFETY: `out` is borrowed mutably for the whole call, so its `len` bytes are writable and nothing else
+    // refers to them.
+    let bytes = unsafe { OutBuf::from_raw_parts_mut(ptr, len) };
+    let _ = fill_bands(
+        Threads::Shared,
+        PARALLEL_MIN_ELEMENTS,
+        bytes,
+        row_len * BAND_ROWS,
+        &|unit, band| window.fill(unit, band),
+    );
+}
+
+/// Calls `work(k, band)` on bands of `out` that start at `k * unit`, on one thread below `threshold` bytes.
+pub(super) fn fill_bands<'a>(
     threads: Threads,
+    threshold: usize,
     out: OutBuf<'a>,
     unit: usize,
     work: &(dyn for<'b> Fn(usize, OutBuf<'b>) -> &'b mut [u8] + Sync),
 ) -> &'a mut [u8] {
     match threads {
-        Threads::Shared => for_each_band(PARALLEL_MIN_ELEMENTS, out, unit, work),
-        Threads::WithinLimit => for_each_band_within_limit(PARALLEL_MIN_ELEMENTS, out, unit, work),
+        Threads::Shared => for_each_band(threshold, out, unit, work),
+        Threads::WithinLimit => for_each_band_within_limit(threshold, out, unit, work),
     }
 }
 
