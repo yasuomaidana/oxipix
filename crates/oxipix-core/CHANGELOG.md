@@ -15,8 +15,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   spins briefly for the last helper instead of sleeping (OXI-176).
 - `rows::for_each_fine_band`: a thread of a rayon pool with less than 1 MiB to fill takes bands at once alongside one
   task per other thread, as a caller outside the pool does. Larger outputs keep rayon's splitting (OXI-188).
-- `rows::for_each_taken_band`, `rows::for_each_fine_band`: a thread of a rayon pool that has taken the last band ends
-  the tasks no other thread has claimed itself instead of waiting for one to do it (OXI-188).
 
 
 ### Added
