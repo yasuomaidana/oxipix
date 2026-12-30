@@ -16,6 +16,7 @@ not in the workflow: they are read from [`.github/dendrite/directives.toml`](../
 | Coverage | 100% of lines, default features | `cargo llvm-cov` | `cargo llvm-cov --workspace --exclude oxipix-gpu --fail-under-lines 100` |
 | Features | each feature builds alone; all-features tests pass | `cargo hack`, `cargo test` | `cargo hack check --workspace --each-feature --no-dev-deps` |
 | No FFT without `fft` | no `zaft`, `novtb`, `core_affinity` or `winapi` in the tree; tests pass | `cargo tree`, `cargo test` (CI job `features`) | `cargo test -p oxipix-imgproc -p oxipix-mosaic --no-default-features` |
+| OpenCV comparison | `comparisons/opencv-gate` builds with every kernel family and finds planted faults | `cargo check`, `selfcheck.py` (CI job `features`) | `cargo check --locked --all-features --manifest-path comparisons/opencv-gate/Cargo.toml` |
 | MSRV | `rust-version` in `Cargo.toml` (1.89), checked on Linux with `--locked` | CI job `msrv` | `cargo +1.89.0 check --workspace --all-features --locked --target x86_64-unknown-linux-gnu` |
 | Documentation | rustdoc builds with `-D warnings` | CI job `docs` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps` |
 | Supply chain | permissive licences, banned crates, advisories | `cargo deny` + `deny.toml` | `cargo deny check` |

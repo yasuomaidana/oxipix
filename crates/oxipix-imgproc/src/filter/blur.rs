@@ -59,9 +59,16 @@ where
         return image.clone();
     }
     let channels = usize::from(P::CHANNEL_COUNT);
-    let (row_len, height, radius) = (w as usize * channels, h as usize, weights.len() / 2);
+    let row_len = w as usize * channels;
+    let raw = &image.as_raw()[..row_len * h as usize];
+    let out = separable_bytes(raw, (row_len, channels), weights);
+    ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer")
+}
+
+/// [`separable`] on the bytes of a picture that has rows and columns.
+fn separable_bytes(raw: &[u8], (row_len, channels): (usize, usize), weights: &[u16]) -> Vec<u8> {
+    let (height, radius) = (raw.len() / row_len, weights.len() / 2);
     let inverse = 1.0 / weights.iter().map(|w| f32::from(*w)).sum::<f32>();
-    let raw = image.as_raw();
     let mut across = vec![0u8; row_len * height];
     for_each_band(&mut across, row_len, |first, band| {
         let (mut padded, mut acc) = (Vec::new(), vec![0u16; row_len]);
@@ -91,7 +98,7 @@ where
             finish(&acc, inverse, dst);
         }
     });
-    ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer")
+    out
 }
 
 /// Mean over the `(2 * radius + 1)` square window (`cv::blur`), applied to every channel.
@@ -126,8 +133,25 @@ where
     P: Pixel<Subpixel = u8>,
 {
     let weights = checked_weights(sigma, radius);
-    fixed::blur(image, &weights, Threads::Shared, &|_, _| {})
-        .unwrap_or_else(|| separable(image, &weights))
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return image.clone();
+    }
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let row_len = w as usize * channels;
+    let raw = &image.as_raw()[..row_len * h as usize];
+    let out = gaussian_bytes(raw, (row_len, channels), &weights);
+    ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer")
+}
+
+/// The blur of [`gaussian_blur_radius`] on the bytes of a picture, for every pixel type.
+///
+/// Not generic and never inlined, so that it is compiled once, in this crate: the loops do not depend on what else
+/// the calling crate holds, and every caller gets the same code.
+#[inline(never)]
+fn gaussian_bytes(raw: &[u8], shape: (usize, usize), weights: &[u16]) -> Vec<u8> {
+    fixed::blur_bytes(raw, shape, weights, Threads::Shared, &|_, _| {})
+        .unwrap_or_else(|| separable_bytes(raw, shape, weights))
 }
 
 /// [`gaussian_weights`] for arguments from a caller.
@@ -191,6 +215,20 @@ mod tests {
     use crate::testing::noise;
     use image::{GrayImage, Luma, Rgb, RgbImage};
     use rstest::rstest;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_blur_inside_a_pool_equals_one_outside() {
+        let image = GrayImage::from_fn(700, 500, |x, y| Luma([(x * 7 + y * 13) as u8]));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .expect("a pool");
+        assert_eq!(
+            pool.install(|| gaussian_blur(&image, 1.4)),
+            gaussian_blur(&image, 1.4)
+        );
+    }
 
     /// Exact blur in f64 with replicated edges and the given real-valued taps.
     fn reference(image: &GrayImage, taps: &[f64]) -> Vec<f64> {

@@ -141,6 +141,15 @@ jobs:
         if: steps.scope.outputs.code == 'true'
       - run: cargo test -p oxipix-imgproc -p oxipix-mosaic --no-default-features
         if: steps.scope.outputs.code == 'true'
+      # The harness of the OpenCV comparison is no workspace member: nothing else here builds it, and a kernel family that
+      # does not compile only shows as "n/a" in the comparison.
+      - name: The OpenCV comparison builds with every kernel family
+        run: cargo check --locked --all-features --manifest-path comparisons/opencv-gate/Cargo.toml
+        if: steps.scope.outputs.code == 'true'
+      - name: The OpenCV comparison finds planted faults
+        run: python3 -B selfcheck.py --no-outputs
+        working-directory: comparisons/opencv-gate
+        if: steps.scope.outputs.code == 'true'
 
   platforms:
     name: Tests on ${{ matrix.name }}
@@ -183,6 +192,32 @@ jobs:
       - run: cargo test --workspace --all-features --locked --lib --bins --tests --examples
         if: steps.scope.outputs.code == 'true'
       - run: cargo test --workspace --all-features --locked --doc -- ${{ matrix.doctest_args }}
+        if: steps.scope.outputs.code == 'true'
+
+  kernel-instances:
+    name: Kernels do not depend on the calling crate's build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-latest }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scope (documentation-only changes skip the heavy steps)
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: sh scripts/ci-scope.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.scope.outputs.code == 'true'
+      # A calling crate built with the default profile and with `codegen-units = 1`: no kernel compiled in it, and
+      # no call more than 1.5 times slower with one unit, in two measurements.
+      - run: sh scripts/check-kernel-instances.sh
         if: steps.scope.outputs.code == 'true'
 
   msrv:
