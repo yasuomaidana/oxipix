@@ -7,53 +7,52 @@ The harness of the `opencv-gate` workflow. How to start it: [../README.md](../RE
   rayon pool), `spaced` and `spacedall` (calls 2 ms apart, median and remap).
 - A cell is the lower quartile of interleaved rounds (each round is the median of up to 30 samples of one process).
   Cells above 1.05 are run a second time in the same job.
-- Both sides read the same input bytes and allocate a fresh output on every call.
+- Both sides read the same input bytes and allocate a fresh output on every call, but for the `*_into` cells
+  ([Kept pictures](#kept-pictures)).
 - The harness always comes from the branch the workflow runs on; only the library comes from the measured ref.
   Each kernel family is a cargo feature: a family that does not compile against the ref shows as `n/a`.
 
-## Verdicts
-
-`verdict.py` is the only code that turns two times into a ratio, a printed number and a verdict; `report.py` (the
-summary of a run) and `table.py` (the tables of the READMEs) both call it. It works on the unrounded times.
-
-| Verdict | Rule |
-|---|---|
-| `faster` | ratio below 1.0 |
-| `parity` | ratio from 1.0 to 1.05, both included |
-| `slower` | ratio above 1.05, and the re-run is not at or below 1.05 (a missing re-run does not clear the cell) |
-| `unconfirmed` | above 1.05 in the first run, at or below it in the re-run: neither a pass nor a failure |
-| `mismatch` | the output fingerprints differ, so the two sides did different work |
-| `n/a`, `error`, `missing` | the ref lacks the API; a side failed; the cell has no row |
-
-Only cells above 1.05 are run again, so taking the better of the two readings would favour a pass: that is why such
-a cell is `unconfirmed` and is counted apart. The summary of a run marks (❗) the `slower` cells and gives the number
-of rows that were above 1.05 only in the first run. A ratio is printed with two decimals, or with more when two
-would put it on the other side of 1.0 or 1.05 (1.0504 is not printed as 1.05). A group of cells has the worst verdict
-of its cells.
-
-The fingerprint is coarse: the same size and a mean within 2 grey levels or 5 %, or a count within 25 %. It catches
-different work, not a different pixel.
-
 ## The tables of the READMEs
 
+`table.py` generates the performance tables of `README.md`, `crates/oxipix-imgproc/README.md`,
+`crates/oxipix-mosaic/README.md` and `docs/research/opencv-parity/results/gate/main.md` from one stored run of `main`
+with every kernel and without `before_after`. From the root of the repository:
+
 ```sh
-gh run download <run id> -D /tmp/gate                    # the artifacts of a whole run of one commit
-python3 -B table.py --collect /tmp/gate --run <run id>   # writes docs/research/opencv-parity/results/gate/main.jsonl
-python3 -B table.py                                      # rewrites the marked blocks from that file
-python3 -B table.py --check                              # what CI runs: exit 1 when a block differs
-python3 -B -m unittest discover -s tests                 # the tests of verdict.py, report.py and table.py
+gh run download <run id> -D /tmp/gate                                           # every artifact of the run
+python3 -B comparisons/opencv-gate/table.py --collect /tmp/gate --run <run id>  # writes results/gate/main.jsonl
+python3 -B comparisons/opencv-gate/table.py --compare /tmp/gate/ratio-table/table.md  # against the run's own report
+python3 -B comparisons/opencv-gate/table.py                                     # rewrites the marked blocks
+python3 -B comparisons/opencv-gate/table.py --check                             # what CI runs: exit 1 on a difference
+python3 -B -m unittest discover -s comparisons/opencv-gate/tests                # the tests of the Python code
 ```
 
-- `main.jsonl` holds the description of the run (run id, commit, and per platform the processors, OpenCV, rustc and
-  day) and one line per cell with the unrounded times of the first run and of the re-run.
+- `main.jsonl` holds the description of the run (run id, commit, kernel list, and per platform the processors, OpenCV,
+  rustc, day, load before measuring and the kernel families that did not compile), one line per cell with the unrounded
+  times of the first run and of the re-run, and one line per output comparison (`accuracy.jsonl`). Rows of the merge
+  base are left out.
+- `--collect` stops when a platform has no job, when the jobs measured different commits or when a shard is absent.
+  `--kernels` records the kernel list of a run that did not measure everything; the caption then names it.
 - A block is the text between `<!-- opencv-gate:<name>:begin -->` and `<!-- opencv-gate:<name>:end -->`. `summary` has
-  the caption, the counts and one row per kernel (the worst ratio over its sizes, per platform, for one thread and for
-  all threads, where `all` covers the modes `all`, `direct`, `spaced` and `spacedall`). `cells` has every cell with
-  both times. Ratios, verdicts and counts are computed, never typed.
-- `--collect` stops when the jobs measured different commits or a shard is absent. A cell that a whole run measures
-  and the file lacks reads `missing` and makes its kernel `missing`.
+  the caption, the counts and one row per kernel; `imgproc`, `mosaic` and `vectorize` are the same for the kernels of
+  one crate (`CRATES` in `table.py`); `cells` has the totals of the report, every cell with both times and the output
+  comparison. Writing is idempotent: a second run changes no byte.
+- No state is decided in `table.py`. Ratios, printed numbers and the states pass, unconfirmed, miss, error and not
+  measured come from `tally.py` ([Totals](#totals)), so a cell reads the same in the report of a run and in a README.
+  Bold is a miss, `?` is unconfirmed, and neither is ever counted or printed as a pass. `faster` and `parity` split
+  the kernels that pass in every cell: all below 1.0, or all at most 1.05.
+- A row of the kernel table prints, per build and for one thread and all threads, the largest ratio among the cells in
+  the worst state (miss, then unconfirmed, then pass), and in brackets the cells without a verdict: `n/a` (the ref
+  lacks the API), `missing` (no result), `skipped` (left out on that platform, `cells.SKIPPED`), `≠` (different work),
+  `OpenCV error`, `**error**`. "All threads" covers the modes `all`, `direct`, `spaced` and `spacedall`.
+- `Output` is the comparison of whole outputs (`accuracy.py`) over every build and size of the kernel, the odd width
+  included; `—` is a kernel without a rule. The cells that are compared and not timed on purpose (the odd width,
+  `page_panorama_apart`) have no row of times, and the block says so.
+- A cell that a whole run measures and the file lacks is "not measured: no result". So a new cell in `cells.py` changes
+  the tables: run `table.py` again in the same change, and store a new run of `main` once the cell is there.
 - The run must come from a harness that writes `cpu`, `measured` and `shard` to `env.txt` (this one does); for an
   older run give `--date`, and the caption says that the processor was not recorded.
+
 ## Kept pictures
 
 The `*_into` cells (`gaussian14_gray_into`, `gaussian10_rgb_into`, `gaussian11r2_rgb_into`, `gaussian25_rgb_into`,

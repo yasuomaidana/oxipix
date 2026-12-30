@@ -9,6 +9,9 @@ import cells  # noqa: E402
 import gate  # noqa: E402
 import report  # noqa: E402
 import request  # noqa: E402
+import tally  # noqa: E402
+
+COLUMN = ("linux-x86_64", "parallel")
 
 
 def measured(r, parity=True, base=1.0):
@@ -22,54 +25,67 @@ def sides(first, again=None, base=(None, None)):
 
 class Cell(unittest.TestCase):
     def test_a_cell_within_the_bar_is_plain(self):
-        self.assertEqual(report.cell(sides(measured(0.874))), ("0.87", set()))
+        self.assertEqual(report.cell(sides(measured(0.874))), ("0.87", False, False))
 
-    def test_a_cell_above_the_bar_twice_is_marked(self):
-        text, flags = report.cell(sides(measured(1.3), measured(1.2)))
-        self.assertEqual((text, flags), ("**1.30** ❗ (1.20)", {"above"}))
+    def test_a_cell_above_the_bar_twice_is_lost(self):
+        self.assertEqual(report.cell(sides(measured(1.3), measured(1.2))), ("**1.30** ❗ (1.20)", True, False))
 
-    def test_a_cell_above_the_bar_without_its_re_run_is_marked(self):
-        self.assertEqual(report.cell(sides(measured(1.3))), ("**1.30** ❗", {"above"}))
+    def test_a_cell_above_the_bar_without_its_re_run_is_lost(self):
+        self.assertEqual(report.cell(sides(measured(1.3))), ("**1.30** ❗ (no second run)", True, False))
+        failed = report.cell(sides(measured(1.3), {"error": "exit 1"}))
+        self.assertEqual(failed, ("**1.30** ❗ (second run failed)", True, False))
 
-    def test_a_cell_cleared_by_its_re_run_is_counted_apart(self):
-        self.assertEqual(report.cell(sides(measured(1.3), measured(1.0))), ("1.30 (1.00)", {"once"}))
+    def test_a_cell_at_or_below_the_bar_in_its_re_run_is_unconfirmed_and_not_lost(self):
+        self.assertEqual(report.cell(sides(measured(1.3), measured(1.0))), ("1.30 (1.00) ?", False, False))
 
     def test_a_ratio_just_above_the_bar_is_not_printed_as_the_bar(self):
-        self.assertEqual(report.cell(sides(measured(1.0504), measured(0.98)))[0], "1.0504 (0.98)")
+        self.assertEqual(report.cell(sides(measured(1.0504), measured(0.98)))[0], "1.0504 (0.98) ?")
 
     def test_a_slowdown_against_the_merge_base_needs_both_runs(self):
         base = (measured(1.0), measured(1.0))
-        self.assertEqual(report.cell(sides(measured(1.2), measured(1.2), base)),
-                         ("**1.20** ❗ (1.20) ×1.20 🐢", {"above", "slower"}))
-        once = report.cell(sides(measured(1.2), measured(1.0), base))
-        self.assertEqual(once, ("1.20 (1.00) ×1.20", {"once"}))
+        twice = report.cell(sides(measured(1.2), measured(1.2), base))
+        self.assertEqual(twice, ("**1.20** ❗ (1.20) ×1.20 🐢", True, True))
+        self.assertEqual(report.cell(sides(measured(1.2), measured(1.0), base)), ("1.20 (1.00) ? ×1.20", False, False))
 
-    def test_cells_without_a_ratio_say_why(self):
-        self.assertEqual(report.cell({}), ("", set()))
-        self.assertEqual(report.cell(sides({"error": "unavailable at this ref: x"})), ("n/a", set()))
-        self.assertEqual(report.cell(sides({"error": "exit 1"})), ("error", set()))
-        self.assertEqual(report.cell(sides(dict(ox_ms=1.0, ocv_ms=0.0, r=None, parity=True))), ("error", set()))
+    def test_cells_without_a_ratio_say_why_and_only_an_error_of_oxipix_is_lost(self):
+        self.assertEqual(report.cell({}), ("", False, False))
+        self.assertEqual(report.cell(sides({"error": "unavailable at this ref: x"})), ("n/a", False, False))
+        self.assertEqual(report.cell(sides({"error": "OpenCV: exit 1"})), ("OpenCV error", False, False))
+        self.assertEqual(report.cell(sides({"error": "exit 1"})), ("**error** ❗", True, False))
+        self.assertEqual(report.cell(sides(dict(measured(1.0), ocv_ms=0.0))), ("no ratio", False, False))
 
     def test_different_work_keeps_its_ratio_and_gets_a_mark(self):
         self.assertEqual(report.cell(sides(measured(0.5, parity=False)))[0], "0.50 ≠")
 
 
 class Table(unittest.TestCase):
-    def found(self):
-        key = lambda platform, kernel: (platform, "parallel", kernel, "256x256", "one")
-        return {key("a", "k1"): sides(measured(1.3), measured(1.3)), key("b", "k1"): sides(measured(0.9)),
-                key("a", "k2"): sides(measured(1.3), measured(1.0))}
+    def setUp(self):
+        key = lambda kernel, size, column=COLUMN: (*column, kernel, size, "one")  # noqa: E731
+        self.found = {key("canny", cells.S): sides(measured(1.3), measured(1.3)),
+                      key("canny", cells.S, ("linux-arm64", "parallel")): sides(measured(0.9)),
+                      key("canny", cells.T): sides(measured(1.3), measured(1.0)),
+                      key("page_planes", cells.A4): sides(measured(0.9))}
+        self.states = tally.judge(self.found, {}, [COLUMN], "canny,page_planes")
 
-    def test_counts_rows_by_flag_and_rows_with_an_empty_cell(self):
-        _, line, flagged = report.table(self.found())
-        self.assertEqual({k: len(v) for k, v in flagged.items()}, dict(above=1, once=1, slower=0, blank=1))
-        self.assertEqual(line[("k2", "256x256", "one")], "| k2 | 256x256 | one | 1.30 (1.00) |  |\n")
+    def test_counts_the_rows_with_a_lost_and_with_an_unconfirmed_cell(self):
+        _, line, flagged, counts = report.table(self.found, self.states, set())
+        self.assertEqual((counts, flagged), ((1, 0, 1), {("canny", cells.S, "one")}))
+        self.assertEqual(line[("canny", cells.T, "one")], f"| canny | {cells.T} | one |  | 1.30 (1.00) ? |\n")
+
+    def test_a_cell_against_the_nearest_pipeline_and_an_output_that_was_not_compared_are_marked(self):
+        line = report.table(self.found, self.states, set())[1]
+        self.assertEqual(line[("page_planes", cells.A4, "one")], f"| page_planes ≈ | {cells.A4} | one |  | 0.90 out? |\n")
 
     def test_the_summary_states_every_count(self):
-        text = report.render(self.found(), {"a": ["OpenCV 5.1.0", "ref abc"]})
-        self.assertIn("Rows with a cell above 1.05: 1. Rows with a repeated slowdown: 0.", text)
-        self.assertIn("only in the first run (not marked): 1. Rows with an empty cell", text)
+        text = report.render(self.found, {"a": ["OpenCV 5.1.0", "ref abc"]}, self.states, set())
+        self.assertIn("Rows with a lost cell or output: 1. Rows with a repeated slowdown: 0.", text)
+        self.assertIn("Rows with an unconfirmed cell (not marked as lost): 1.", text)
         self.assertIn("- **a**: OpenCV 5.1.0; ref abc\n", text)
+
+    def test_the_totals_count_an_unconfirmed_cell_apart_from_pass_and_miss(self):
+        row = next(x for x in tally.counts(self.states).splitlines() if x.startswith("| time | same function"))
+        # The 6 sizes of canny in 3 modes each: one miss, one unconfirmed, and 16 that the run did not measure.
+        self.assertEqual(row, "| time | same function | 18 | 0 | 1 | 1 | 0 | 16 |")
 
     def test_a_platform_with_only_errors_is_missing(self):
         found = {("a", "parallel", "k", "s", "one"): sides({"error": "x"}),
@@ -90,17 +106,20 @@ class Gate(unittest.TestCase):
 
     def test_parity_of_pictures_is_size_and_mean(self):
         a = dict(w=10, h=10, mean=100.0)
-        self.assertTrue(gate.parity(a, dict(w=10, h=10, mean=104.9)))
-        self.assertFalse(gate.parity(a, dict(w=10, h=10, mean=105.1)))
-        self.assertFalse(gate.parity(a, dict(w=11, h=10, mean=100.0)))
+        self.assertTrue(gate.parity("canny", a, dict(w=10, h=10, mean=104.9)))
+        self.assertFalse(gate.parity("canny", a, dict(w=10, h=10, mean=105.1)))
+        self.assertFalse(gate.parity("canny", a, dict(w=11, h=10, mean=100.0)))
 
     def test_parity_of_counts_is_within_a_quarter(self):
-        self.assertTrue(gate.parity(dict(w=100, h=1, mean=0), dict(w=75, h=1, mean=0)))
-        self.assertFalse(gate.parity(dict(w=100, h=1, mean=0), dict(w=74, h=1, mean=0)))
+        self.assertTrue(gate.parity("fast", dict(w=100, h=1, mean=0), dict(w=75, h=1, mean=0)))
+        self.assertFalse(gate.parity("fast", dict(w=100, h=1, mean=0), dict(w=74, h=1, mean=0)))
 
-    def test_parity_of_a_number_is_tight(self):
-        self.assertTrue(gate.parity(dict(w=0, h=0, mean=0.5), dict(w=0, h=0, mean=0.5005)))
-        self.assertFalse(gate.parity(dict(w=0, h=0, mean=0.5), dict(w=0, h=0, mean=0.502)))
+    def test_parity_of_a_number_has_the_tolerance_of_its_kernel(self):
+        number = lambda v: dict(w=1, h=0, mean=v, values=[v])  # noqa: E731
+        self.assertTrue(gate.parity("ssim", number(0.5), number(0.5005)))
+        self.assertFalse(gate.parity("ssim", number(0.5), number(0.502)))
+        self.assertTrue(gate.parity("page_overlap", number(350), number(351)))
+        self.assertFalse(gate.parity("page_overlap", number(350), number(352)))
 
     def rows(self, head, base):
         common = dict(kernel="k", size="s", mode="one", ocv_ms=1.0)
@@ -134,6 +153,20 @@ class Cells(unittest.TestCase):
         self.assertEqual(cells.rounds_for("ssim", "640x480", 9), 21)
         self.assertEqual(cells.rounds_for("ssim", "640x480", 3), 3)
         self.assertEqual(cells.rounds_for("canny", "640x480", 9), 9)
+
+    def test_a_kept_picture_cell_has_the_sizes_and_modes_of_the_cell_that_allocates(self):
+        kept = [k for k, _ in cells.pairs("*_into")]
+        self.assertEqual(len(set(kept)), 5)
+        for kernel in set(kept):
+            plain = kernel.removesuffix("_into")
+            self.assertEqual([s for _, s in cells.pairs(kernel)], [s for _, s in cells.pairs(plain)])
+            self.assertEqual(cells.modes_for(kernel, cells.UHD), cells.modes_for(plain, cells.UHD))
+
+    def test_a_page_cell_is_timed_in_every_mode_but_not_at_the_odd_width_and_not_a_refusal(self):
+        self.assertEqual(tuple(cells.modes_for("page_gray", cells.PHOTO)), cells.MODES)
+        self.assertNotIn(("page_gray", cells.ODD), cells.timed_pairs("page_gray"))
+        self.assertIn(("page_gray", cells.ODD), cells.pairs("page_gray"))
+        self.assertEqual(cells.timed_pairs("page_panorama_apart"), [])
 
 
 class Request(unittest.TestCase):

@@ -7,19 +7,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - The OpenCV gate: ratio table per platform, optional before/after against the merge base.
-- `verdict.py`: one function for the ratio, the printed number and the verdict of a cell, used by `report.py` and
-  `table.py`.
-- `table.py`: stores a run as `docs/research/opencv-parity/results/gate/main.jsonl`, generates the tables of the
-  READMEs from it, and `--check` fails when a table differs from the stored results.
-- Tests of the report, verdict and table code in `tests/`, run by CI.
-- `run.sh` writes the processor, the day and the shard to `env.txt`.
-
-### Fixed
-
-- A cell above 1.05 whose re-run is missing (a job that stops before its re-runs) was read as a pass; it is now marked.
-- A ratio that rounds to 1.05 or to 1.00 from the other side is printed with more decimals.
-- The summary counts the rows that were above 1.05 only in the first run, and the rows with an empty cell.
-- A cell whose OpenCV time is zero no longer stops the summary.
 - `page_*` cells: document pages and 12 MP photos, and a comparison of the whole outputs with a rule per kernel;
   `selfcheck.py` checks that every rule notices a wrong output. Labels and contour points are compared one by one, every
   output in each threading mode, and pixel kernels also at an odd width.
@@ -29,6 +16,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   against `cv::GaussianBlur` and `cv::warpAffine` into kept `cv::Mat`s). The oxipix side stops if the kept picture is
   not the one the allocating form returns.
 - Totals of what passed, missed, failed or was not measured, out of what the request should have measured.
+- `table.py`: stores a whole run (the times and the output comparison of every cell) as
+  `docs/research/opencv-parity/results/gate/main.jsonl` and generates the tables of the READMEs from it: one row per
+  kernel for the whole library and for each crate, and every cell with both times. The states of the cells come from
+  `tally.py`, as in the report of a run. `--check` fails when a table differs from the stored results, and `--compare`
+  when the stored results and the report of the same run disagree on a cell.
+- Tests of the report, the states and the table code in `tests/`, run by CI.
 
 ### Changed
 
