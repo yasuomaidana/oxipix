@@ -235,6 +235,9 @@ mod tests {
     use rstest::rstest;
 
     /// Bytes without a pattern, with runs of the largest value among them.
+    /// The blur alone: a row stays as the kernel wrote it.
+    fn nothing(_: &[u8], _: &mut [u8]) {}
+
     fn bytes(len: usize) -> Vec<u8> {
         (0..len)
             .map(|i| match i / 97 % 3 {
@@ -262,7 +265,7 @@ mod tests {
             row_len,
             channels,
             weights: &weights,
-            finish: &|_, _| {},
+            finish: &nothing,
         };
         for rows in wide_rows_versions() {
             for cut in [0, 1, height / 2] {
@@ -288,12 +291,18 @@ mod tests {
             row_len: 3000,
             channels: 3,
             weights: &vec![0; taps],
-            finish: &|_, _| {},
+            finish: &nothing,
         };
         let rows = wide.band_rows(3000 * height);
         assert!((2 * taps..=height.max(2 * taps)).contains(&rows));
         assert_eq!(wide.band_rows(3000), 2 * taps);
-        assert_eq!(wide.band_rows(3000 * 70), 70.max(2 * taps));
+        // 2100 bytes are below the threshold of every window and of every system (macOS raises it to 2^18).
+        let narrow = Wide {
+            row_len: 30,
+            ..wide
+        };
+        assert!(30 * 70 < narrow.threshold());
+        assert_eq!(narrow.band_rows(30 * 70), 70);
     }
 
     #[cfg(feature = "parallel")]
@@ -305,8 +314,7 @@ mod tests {
             .num_threads(3)
             .build()
             .expect("a pool");
-        let got =
-            pool.install(|| blur_bytes(&raw, (2100, 3), &weights, Threads::Shared, &|_, _| {}));
+        let got = pool.install(|| blur_bytes(&raw, (2100, 3), &weights, Threads::Shared, &nothing));
         assert_eq!(got, want);
         assert_eq!(pool.install(threads), 3);
     }
