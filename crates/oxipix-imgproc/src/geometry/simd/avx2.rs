@@ -43,15 +43,6 @@ pub(super) fn twice(bytes: [u8; 16]) -> __m256i {
     _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) })
 }
 
-/// Four `u64` lanes of a chunk from `i` on.
-#[inline]
-#[target_feature(enable = "avx2")]
-pub(super) fn four(lanes: &[u64; CHUNK], i: usize) -> __m256i {
-    let lanes: &[u64; 4] = lanes[i..].first_chunk().expect("chunks hold whole groups");
-    // SAFETY: four `u64` to read.
-    unsafe { _mm256_loadu_si256(lanes.as_ptr().cast()) }
-}
-
 /// Eight `u32` lanes of a chunk from `i` on.
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -72,11 +63,11 @@ pub(super) fn across<const C: usize>(both: __m256i, fx: __m256i) -> __m256i {
     _mm256_add_epi16(_mm256_slli_epi16::<8>(pair), _mm256_mullo_epi16(step, fx))
 }
 
-/// `((top * (4096 - fy) + bottom * fy) >> 16) + 8 >> 4` of four pixels; `first` and `second` hold the two 16-bit
-/// weights of the lower and of the upper pixel of each half, in all four of its 32-bit lanes.
+/// `((top * (4096 - fy) + bottom * fy) >> 16) + 8 >> 4` of four pixels; `weights` holds the two 16-bit weights of
+/// each pixel in all four of its 32-bit lanes' halves, the lower pixels of the halves in `first`.
 #[inline]
 #[target_feature(enable = "avx2")]
-pub(super) fn between(top: __m256i, bottom: __m256i, first: __m256i, second: __m256i) -> __m256i {
+pub(super) fn between(top: __m256i, bottom: __m256i, weights: __m256i) -> __m256i {
     // `madd` takes signed lanes: the values are moved down by 32768, and since the two weights add up to 4096 the
     // sum is put right by adding `32768 * 4096`, along with the half of the last rounding.
     let bias = _mm256_set1_epi16(i16::MIN);
@@ -85,10 +76,15 @@ pub(super) fn between(top: __m256i, bottom: __m256i, first: __m256i, second: __m
     let blend = |pairs: __m256i, weights: __m256i| {
         _mm256_srli_epi32::<20>(_mm256_add_epi32(_mm256_madd_epi16(pairs, weights), round))
     };
-    _mm256_packs_epi32(
-        blend(_mm256_unpacklo_epi16(top, bottom), first),
-        blend(_mm256_unpackhi_epi16(top, bottom), second),
-    )
+    let first = blend(
+        _mm256_unpacklo_epi16(top, bottom),
+        _mm256_shuffle_epi32::<0x00>(weights),
+    );
+    let second = blend(
+        _mm256_unpackhi_epi16(top, bottom),
+        _mm256_shuffle_epi32::<0x55>(weights),
+    );
+    _mm256_packs_epi32(first, second)
 }
 
 /// Collects the two rows of neighbours of the first `n` located pixels (in whole groups of eight) into `near`:
@@ -199,11 +195,7 @@ fn mix<const C: usize>(
     let spread = twice([0, 1, 0, 1, 0, 1, 0, 1, 4, 5, 4, 5, 4, 5, 4, 5]);
     let half = |top: __m256i, bottom: __m256i, fx: __m256i, fy: __m256i| {
         let fx = _mm256_shuffle_epi8(fx, spread);
-        let (first, second) = (
-            _mm256_shuffle_epi32::<0x00>(fy),
-            _mm256_shuffle_epi32::<0x55>(fy),
-        );
-        between(across::<C>(top, fx), across::<C>(bottom, fx), first, second)
+        between(across::<C>(top, fx), across::<C>(bottom, fx), fy)
     };
     let low = half(
         top[0],
@@ -262,6 +254,11 @@ pub(super) fn blend<const C: usize>(
 ) {
     let n = out.len() / C;
     gather::<C>(picture, located, n, (near, step));
+    let four = |row: &[u64; CHUNK], i: usize| {
+        let lanes: &[u64; 4] = row[i..].first_chunk().expect("chunks hold whole groups");
+        // SAFETY: four `u64` to read.
+        unsafe { _mm256_loadu_si256(lanes.as_ptr().cast()) }
+    };
     for i in (0..n).step_by(LANES) {
         let outside = _mm256_cmpeq_epi32(eight(located.row, i), _mm256_set1_epi32(-1));
         let top = [four(&near[0], i), four(&near[0], i + 4)];

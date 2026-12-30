@@ -1,6 +1,6 @@
 //! The AVX2 kernel of affine rows: the ends of a row, and the row located, loaded and blended chunk by chunk.
 
-use super::avx2::{LANES, across, between, eight, four, store, twice};
+use super::avx2::{LANES, across, between, eight, store, twice};
 use super::{Line, Near, Picture, rows};
 use crate::geometry::bilinear::{CHUNK, true_span};
 use std::arch::x86_64::{
@@ -156,24 +156,12 @@ fn mix2<const C: usize>(
         fx,
         twice([8, 9, 8, 9, 8, 9, 8, 9, 12, 13, 12, 13, 12, 13, 12, 13]),
     );
-    let half = |k: usize, fx: __m256i, first: __m256i, second: __m256i| {
-        between(
-            across::<C>(top[k], fx),
-            across::<C>(bottom[k], fx),
-            first,
-            second,
-        )
+    // `between` takes the weights of its two pixels from the first two lanes of each half.
+    let half = |k: usize, fx: __m256i, fy: __m256i| {
+        between(across::<C>(top[k], fx), across::<C>(bottom[k], fx), fy)
     };
-    let (first, second) = (
-        _mm256_shuffle_epi32::<0x00>(fy),
-        _mm256_shuffle_epi32::<0x55>(fy),
-    );
-    let low = half(0, fx_low, first, second);
-    let (first, second) = (
-        _mm256_shuffle_epi32::<0xaa>(fy),
-        _mm256_shuffle_epi32::<0xff>(fy),
-    );
-    let high = half(1, fx_high, first, second);
+    let low = half(0, fx_low, fy);
+    let high = half(1, fx_high, _mm256_shuffle_epi32::<0xee>(fy));
     _mm256_packus_epi16(low, high)
 }
 
@@ -319,8 +307,13 @@ fn blend_collected<const C: usize>(
     (out, pixels): (&mut [MaybeUninit<u8>], usize),
 ) {
     for i in (0..pixels).step_by(LANES) {
-        let top = [four(&near[0], i), four(&near[0], i + 4)];
-        let bottom = [four(&near[1], i), four(&near[1], i + 4)];
+        let four = |row: usize, i: usize| {
+            let lanes: &[u64; 4] = near[row][i..].first_chunk().expect("whole groups");
+            // SAFETY: four `u64` to read.
+            unsafe { std::arch::x86_64::_mm256_loadu_si256(lanes.as_ptr().cast()) }
+        };
+        let top = [four(0, i), four(0, i + 4)];
+        let bottom = [four(1, i), four(1, i + 4)];
         store::<C>(
             &mut out[i * C..],
             mix2::<C>((top, bottom), eight(fx, i), eight(fy, i)),
