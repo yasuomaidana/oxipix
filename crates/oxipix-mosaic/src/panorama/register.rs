@@ -10,7 +10,7 @@ use super::homography::{
     IDENTITY, Mat3, Match, apply, corners, distance, inliers, looseness, multiply, plausible,
     similarity, tighten,
 };
-use super::survey::Survey;
+use super::survey::{FAINT, Survey};
 use oxipix_imgproc::features::hamming;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -126,7 +126,7 @@ fn search(earlier: &Frame, later: &Frame) -> Option<(Mat3, Survey)> {
             .and_then(|map| refine(earlier, later, map));
         if let Some(map) = refined
             && let Some(compared) = Comparison::new(earlier, later, &map).map(Comparison::fine)
-            && let survey = compared.survey(compared.faintest())
+            && let survey = compared.survey(FAINT)
             && proven(earlier, later, &map, &survey)
         {
             return Some((map, survey));

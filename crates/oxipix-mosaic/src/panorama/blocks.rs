@@ -74,10 +74,24 @@ impl Block {
         (xx + yy) / 2.0 - ((xx - yy) / 2.0).hypot(xy)
     }
 
-    /// The mean squared grey level step.
-    pub(super) fn steps(&self, side: usize) -> f32 {
+    /// How much neighbouring pixels deviate from the mean together, and how much each on its own: the parts of the
+    /// variance, without a change of light all over the block. Print is wider than a pixel of the photo, so its
+    /// neighbours deviate together; after a reduction it may not be. The noise of a sensor is each pixel's own,
+    /// however strong it is.
+    pub(super) fn deviation(&self, side: usize) -> (f32, f32) {
+        let (n, middle) = (self.values.len() as f32, (side - 1) as f32 / 2.0);
+        let (mut across, mut down) = (0.0, 0.0);
+        for (y, row) in self.values.chunks_exact(side).enumerate() {
+            down += (y as f32 - middle) * row.iter().sum::<f32>();
+            for (x, v) in row.iter().enumerate() {
+                across += (x as f32 - middle) * v;
+            }
+        }
+        let light = (across.powi(2) + down.powi(2)) * 12.0 / (n * (n - 1.0));
+        // The mean squared step of neighbours is twice what they deviate on their own, here in two directions.
         let [xx, yy, _] = self.tensor(side);
-        xx + yy
+        let alone = (xx + yy) / 4.0 * n / ((side - 1) * (side - 1)) as f32;
+        ((self.energy - light) / n - alone, alone)
     }
 
     /// The correlation with a window of the same size, given row by row.
@@ -113,6 +127,23 @@ fn vertex([before, top, after]: [f32; 3]) -> f64 {
     }
 }
 
+impl Frame {
+    /// The deviation, see [`Block::deviation`], of the pixels that were taken of a square of `picture`: `side` pixels
+    /// wide, around `middle`. Reducing or turning a frame makes neighbours share their noise. A square beyond the
+    /// border is moved inside.
+    pub(super) fn deviation_as_taken(&self, middle: (f64, f64), side: usize) -> (f32, f32) {
+        let (w, h) = self.taken.dimensions();
+        let side = ((side as f64 * self.shrink).round() as usize).min(w.min(h) as usize);
+        let corner = |middle: f64, end: u32| {
+            let corner = (middle * self.shrink - side as f64 / 2.0).round();
+            (corner.max(0.0) as usize).min(end as usize - side)
+        };
+        let rows = window(&self.taken, side, corner(middle.0, w), corner(middle.1, h));
+        let pixels: Vec<u8> = rows.flatten().copied().collect();
+        Block::new(&pixels).deviation(side)
+    }
+}
+
 /// Two frames and a supposed map from the later to the earlier one.
 pub(super) struct Comparison<'a> {
     pub(super) earlier: &'a Frame,
@@ -124,6 +155,17 @@ pub(super) struct Comparison<'a> {
 /// Whether `p` is in a picture of this size, `margin` pixels from its border.
 pub(super) fn inside(p: (f64, f64), (w, h): (u32, u32), margin: f64) -> bool {
     (margin..f64::from(w) - margin).contains(&p.0) && (margin..f64::from(h) - margin).contains(&p.1)
+}
+
+/// The rows of the square of `side` pixels whose top left corner is `(left, top)`.
+pub(super) fn window(
+    picture: &GrayImage,
+    side: usize,
+    left: usize,
+    top: usize,
+) -> impl Iterator<Item = &[u8]> {
+    let width = picture.width() as usize;
+    (top..top + side).map(move |y| &picture.as_raw()[y * width + left..][..side])
 }
 
 impl<'a> Comparison<'a> {
@@ -184,9 +226,7 @@ impl<'a> Comparison<'a> {
 
     /// The rows of the earlier frame's window whose top left corner is `(left, top)`.
     pub(super) fn window(&self, left: usize, top: usize) -> impl Iterator<Item = &'a [u8]> {
-        let (picture, side): (&'a GrayImage, usize) = (&self.earlier.picture, self.side);
-        let width = picture.width() as usize;
-        (top..top + side).map(move |y| &picture.as_raw()[y * width + left..][..side])
+        window(&self.earlier.picture, self.side, left, top)
     }
 
     /// Looks for the block at `(x, y)` up to `reach` pixels around it: its best place if it looks alike there,
@@ -240,8 +280,8 @@ impl<'a> Comparison<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::blotches::Blotches;
     use super::super::homography::IDENTITY;
-    use super::super::survey::Noise;
     use super::*;
 
     #[test]
@@ -267,12 +307,14 @@ mod tests {
     #[test]
     fn blank_blocks_are_skipped_and_a_blank_view_counts_against_the_map() {
         let frame = |ink: bool, points: &[(f64, f64)]| Frame {
+            taken: GrayImage::new(64, 64),
             picture: GrayImage::from_fn(64, 64, |x, y| {
                 let dark = ink && (24..40).contains(&x) && (24..40).contains(&y);
                 image::Luma([if dark { 40 } else { 235 }])
             }),
             shrink: 1.0,
-            noise: Noise::default(),
+            noise: 0.0,
+            blotches: Blotches::new(&GrayImage::new(64, 64)),
             points: points.to_vec(),
             descriptors: Vec::new(),
         };
@@ -283,5 +325,29 @@ mod tests {
         };
         assert_eq!(compare(&square), (1, 1));
         assert_eq!(compare(&frame(false, &[])), (0, 1));
+    }
+
+    /// `shrink` pixels of the frame make one of the picture.
+    #[test]
+    fn a_square_is_read_as_it_was_taken_and_never_beyond_the_border() {
+        let frame = |shrink: f64| Frame {
+            // Stripes of one pixel deviate on their own, all others not at all.
+            taken: GrayImage::from_fn(100, 60, |x, _| {
+                image::Luma([if x < 50 { (x % 2) as u8 * 200 } else { 0 }])
+            }),
+            picture: GrayImage::new(50, 30),
+            shrink,
+            noise: 0.0,
+            blotches: Blotches::new(&GrayImage::new(50, 30)),
+            points: Vec::new(),
+            descriptors: Vec::new(),
+        };
+        let striped = |shrink, middle| frame(shrink).deviation_as_taken(middle, 16).1 > 1000.0;
+        assert!(striped(2.0, (8.0, 15.0)) && !striped(2.0, (42.0, 15.0)));
+        assert!(striped(1.0, (30.0, 30.0)) && !striped(1.0, (70.0, 30.0)));
+        assert!(striped(2.0, (-1e9, -40.0)) && !striped(2.0, (1e300, 1e300)));
+        assert!(striped(2.0, (8.0, 29.0)) && !striped(2.0, (49.0, 15.0)));
+        // More than the frame has.
+        assert!(striped(9.0, (0.0, 0.0)));
     }
 }
