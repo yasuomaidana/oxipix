@@ -163,10 +163,11 @@ pub fn on_single_thread_pool() -> bool {
 
 /// Bytes of output from which a thread of a rayon pool leaves the bands of [`for_each_fine_band`] to rayon's
 /// splitting, which gives each thread a long run of neighbouring rows. Below it the call is over before a split
-/// has gone round sleeping threads. On hosted Linux runners, from inside a pool, `remap` and `warp_affine` of
-/// 451x300 RGBA (0.5 MB) took up to 8 percent less time with the bands taken on x86_64 and Neoverse-V3, and the same
-/// time on Neoverse-N2. At 640x480 RGBA (1.2 MB) x86_64 and Neoverse-V3 still gained 2 to 6 percent but Neoverse-N2
-/// lost about 5, and at 1920x1080 RGBA (8 MB) the two ways were within 3 percent.
+/// has gone round sleeping threads. On hosted runners, from inside a pool, at 451x300 RGBA (0.5 MB) taking the
+/// bands took 6 percent less time for `warp_affine` and 3 to 4 percent less for `remap` on Linux x86_64 (EPYC 7763)
+/// and arm64 (Neoverse-N2), and about a quarter less for `warp_affine` and `warp_perspective` on macOS. At 640x480
+/// RGBA (1.2 MB) x86_64 and Neoverse-V3 still gained 2 to 6 percent but Neoverse-N2 lost about 5, and at 1920x1080
+/// RGBA (8 MB) the two ways were within 3 percent.
 #[cfg(feature = "parallel")]
 const FINE_SPLIT_BYTES: usize = 1 << 20;
 
