@@ -8,7 +8,6 @@
 
 use super::rgb_to_luma_u8;
 use crate::pixels::{Rgba, simd::planes_from};
-use crate::rows::PARALLEL_MIN_ELEMENTS;
 use std::mem::MaybeUninit;
 
 /// `n / 125` is `((n * FACTOR + 2^14) >> 15) >> 6` for every `n` up to 31875, the largest weighted sum divided by 8.
@@ -18,11 +17,7 @@ const FACTOR: i16 = 16777;
 /// The grey level of every pixel.
 pub(super) fn grey(pixels: &[Rgba]) -> Vec<u8> {
     // SAFETY: `grey_part` writes the grey level of every pixel it gets.
-    let [grey] = unsafe {
-        planes_from(pixels, PARALLEL_MIN_ELEMENTS, |from, [to]| {
-            grey_part(from, to)
-        })
-    };
+    let [grey] = unsafe { planes_from(pixels, |from, [to]| grey_part(from, to)) };
     grey
 }
 
