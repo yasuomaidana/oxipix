@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
@@ -86,6 +88,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   `warp_affine` is cleared by the threads that fill it (OXI-176).
 
 ### Changed
+
+- Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
 
 - `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
   instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round

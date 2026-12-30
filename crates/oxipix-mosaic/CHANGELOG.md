@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Changed
 
 - `stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps, and block

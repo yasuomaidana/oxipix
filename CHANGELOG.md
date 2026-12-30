@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Performance
 
 - `blur::gaussian_blur` and `gaussian_blur_radius` are compiled once, inside oxipix-imgproc, behind a small generic
@@ -52,6 +54,8 @@ All notable changes to this project are documented here. The format follows
   pictures, byte-equal to `imgproc::median::median_blur` (OXI-158).
 
 ### Changed
+
+- Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
 
 - `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
   pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).

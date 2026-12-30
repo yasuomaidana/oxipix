@@ -3,12 +3,9 @@
 Building blocks shared by the oxipix crates: BT.601 luminance (`luma`) and the row bands behind the `parallel`
 feature. Applications normally depend on [oxipix](https://github.com/yasuomaidana/oxipix#readme) instead.
 
-Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
-[`oxipix`](https://github.com/yasuomaidana/oxipix#install):
-
 ```toml
 [dependencies]
-oxipix-core = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+oxipix-core = "0.3"
 image = "0.25"
 ```
 

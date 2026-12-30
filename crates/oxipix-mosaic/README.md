@@ -1,15 +1,11 @@
 # oxipix-mosaic
 
 2D registration, strip overlap detection, perspective unwarping and mosaic stitching on `image` buffers, built on
-`oxipix-imgproc`. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is `oxipix::mosaic`. The published `oxipix` 0.1.0 has an older
-`mosaic` without `stitch_panorama`.
-
-Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
-[`oxipix`](https://github.com/yasuomaidana/oxipix#install):
+`oxipix-imgproc`. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is `oxipix::mosaic`.
 
 ```toml
 [dependencies]
-oxipix-mosaic = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+oxipix-mosaic = "0.3"
 image = "0.25"
 ```
 
