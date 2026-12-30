@@ -295,9 +295,9 @@ impl<'a, L: Lanes> Weights<'a, L> {
 
     /// `out[i] = (sum of weights[t] * data[starts[t] + i] + 128) >> 8`.
     ///
-    /// Two steps at a time, so that going through the taps costs half as much for each byte. The bytes after
-    /// the last whole step are one more step, which ends with `out` and repeats some bytes, so no byte of an
-    /// output of at least a step is computed on its own. Every byte of `out` is written, and none is read: it
+    /// Several steps at a time, 64 bytes, so that going through the taps costs less for each byte. The bytes
+    /// after the last whole step are one more step, which ends with `out` and repeats some bytes, so no byte of
+    /// an output of at least a step is computed on its own. Every byte of `out` is written, and none is read: it
     /// may be memory that nothing has written yet.
     ///
     /// # Panics
@@ -329,6 +329,11 @@ impl<'a, L: Lanes> Weights<'a, L> {
         // inside `data`; these weights were made on a CPU that has the instructions of `L`. The steps write
         // every byte of `out`.
         unsafe {
+            // 64 bytes for each round through the taps, which is two steps of 32 bytes or four of 16.
+            while L::BYTES < 32 && at + 4 * L::BYTES <= n {
+                run.step::<4>(at);
+                at += 4 * L::BYTES;
+            }
             while at + 2 * L::BYTES <= n {
                 run.step::<2>(at);
                 at += 2 * L::BYTES;
