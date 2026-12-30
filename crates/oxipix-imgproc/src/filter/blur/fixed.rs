@@ -87,12 +87,14 @@ fn windowed<const N: usize, F: Fn(&[u8], &mut [u8]) + Sync>(
     })
 }
 
-/// [`blur`] of a picture that is not empty into `out`, which has the length of its bytes. `false`, with `out` as
-/// it was, when the window is not one of 3, 5, 7 or 9 taps.
-pub(super) fn blur_into<P>(image: &ImageBuffer<P, Vec<u8>>, weights: &[u16], out: &mut [u8]) -> bool
-where
-    P: Pixel<Subpixel = u8>,
-{
+/// [`blur_bytes`] into `out`, which has the length of `raw`. `false`, with `out` as it was, when the window is not
+/// one of 3, 5, 7 or 9 taps.
+pub(super) fn blur_bytes_into(
+    raw: &[u8],
+    shape: (usize, usize),
+    weights: &[u16],
+    out: &mut [u8],
+) -> bool {
     let kernel = match weights.len() {
         3 => windowed_into::<3>,
         5 => windowed_into::<5>,
@@ -100,14 +102,7 @@ where
         9 => windowed_into::<9>,
         _ => return false,
     };
-    let channels = usize::from(P::CHANNEL_COUNT);
-    let row_len = image.width() as usize * channels;
-    kernel(
-        &image.as_raw()[..out.len()],
-        (row_len, channels),
-        weights,
-        out,
-    );
+    kernel(raw, shape, weights, out);
     true
 }
 

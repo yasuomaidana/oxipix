@@ -57,7 +57,7 @@ compare() {
   shortest "$work/1.times$1" > "$work/1.best"
   echo "attempt $1: call, ns with the default profile, ns with codegen-units = 1, ratio:"
   join "$work/default.best" "$work/1.best" | awk -v slower="$SLOWER" '
-    { r = $3 / $2; printf "%-22s %10d %10d %6.2f\n", $1, $2, $3, r; if (r > slower) bad = 1 }
+    { r = $3 / $2; printf "%-26s %10d %10d %6.2f\n", $1, $2, $3, r; if (r > slower) bad = 1 }
     END { exit bad }'
 }
 # Shared machines are noisy: a difference counts only when a second, separate measurement shows one too.

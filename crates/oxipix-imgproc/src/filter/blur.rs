@@ -234,13 +234,21 @@ pub fn gaussian_blur_radius_into<P>(
         "a blur writes a picture of the size of its source"
     );
     let (w, h) = image.dimensions();
-    let len = w as usize * h as usize * usize::from(P::CHANNEL_COUNT);
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let row_len = w as usize * channels;
+    let len = row_len * h as usize;
     if len == 0 {
         return;
     }
-    let bytes = &mut (**out)[..len];
-    if !fixed::blur_into(image, &weights, bytes) {
-        bytes.copy_from_slice(&separable(image, &weights).as_raw()[..len]);
+    let (raw, bytes) = (&image.as_raw()[..len], &mut (**out)[..len]);
+    gaussian_bytes_into(raw, (row_len, channels), &weights, bytes);
+}
+
+/// [`gaussian_bytes`] into `out`, which has the length of `raw`. Compiled once, in this crate, as that one is.
+#[inline(never)]
+fn gaussian_bytes_into(raw: &[u8], shape: (usize, usize), weights: &[u16], out: &mut [u8]) {
+    if !fixed::blur_bytes_into(raw, shape, weights, out) {
+        out.copy_from_slice(&separable_bytes(raw, shape, weights));
     }
 }
 
@@ -484,16 +492,14 @@ mod tests {
     fn other_windows_leave_the_destination_of_the_small_path_alone() {
         let image = noise(12, 5, 1);
         let mut out = vec![7u8; 60];
-        assert!(!fixed::blur_into(
-            &image,
-            &gaussian_weights(1.0, 0),
-            &mut out
-        ));
-        assert!(!fixed::blur_into(
-            &image,
-            &gaussian_weights(3.0, 5),
-            &mut out
-        ));
+        for weights in [gaussian_weights(1.0, 0), gaussian_weights(3.0, 5)] {
+            assert!(!fixed::blur_bytes_into(
+                image.as_raw(),
+                (12, 1),
+                &weights,
+                &mut out
+            ));
+        }
         assert_eq!(out, vec![7u8; 60]);
     }
 
