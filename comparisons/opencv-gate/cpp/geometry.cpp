@@ -37,6 +37,17 @@ static Op warp_blur() {
     });
 }
 
+// `warp_blur` with both pictures kept between calls, as on the oxipix side of this cell.
+static Op warp_blur_into() {
+    cv::Mat s = rgba();
+    cv::Matx23f m = rotation();
+    auto warped = std::make_shared<cv::Mat>();
+    return kept([s, m, warped](cv::Mat& o) {
+        affine(s, m, *warped);
+        cv::GaussianBlur(*warped, o, cv::Size(7, 7), 1.4);
+    });
+}
+
 static Op warp_perspective() {
     cv::Mat s = rgba(), m = perspective();
     return image([s, m](cv::Mat& o) { cv::warpPerspective(s, o, m, s.size(), cv::INTER_LINEAR | cv::WARP_INVERSE_MAP); });
@@ -96,6 +107,7 @@ static Op pyramid_up() {
 void add_geometry(Registry& r) {
     r["warp_affine"] = warp_affine;
     r["warp_blur"] = warp_blur;
+    r["warp_blur_into"] = warp_blur_into;
     r["warp_perspective"] = warp_perspective;
     r["remap"] = remap;
     r["undistort"] = undistort;

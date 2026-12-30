@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
   and with `codegen-units` in its profile (5 to 25 % between two callers was measured). Every output byte is unchanged.
   A CI job builds a calling crate with the default profile and with `codegen-units = 1` and checks both the Gaussian and
   the median filters (OXI-224).
+- `blur::gaussian_blur` with windows of 11 to 33 taps (`sigma` above 2 and up to 8) filters in one pass over a ring of
+  rows, as the smaller windows do, and no longer in two passes over the whole picture. Every output byte is unchanged
+  (OXI-223).
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
 
