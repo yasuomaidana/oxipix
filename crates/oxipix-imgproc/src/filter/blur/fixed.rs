@@ -36,6 +36,25 @@ where
     P: Pixel<Subpixel = u8>,
     F: Fn(&[u8], &mut [u8]) + Sync,
 {
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return matches!(weights.len(), 3 | 5 | 7 | 9).then(|| image.clone());
+    }
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let row_len = w as usize * channels;
+    let raw = &image.as_raw()[..row_len * h as usize];
+    let out = blur_bytes(raw, (row_len, channels), weights, threads, finish)?;
+    Some(ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer"))
+}
+
+/// [`blur`] on the bytes of a picture that has rows and columns: nothing here depends on the pixel type.
+pub(super) fn blur_bytes<F: Fn(&[u8], &mut [u8]) + Sync>(
+    raw: &[u8],
+    shape: (usize, usize),
+    weights: &[u16],
+    threads: Threads,
+    finish: &F,
+) -> Option<Vec<u8>> {
     let kernel = match weights.len() {
         3 => windowed::<3, F>,
         5 => windowed::<5, F>,
@@ -43,15 +62,7 @@ where
         9 => windowed::<9, F>,
         _ => return None,
     };
-    let (w, h) = image.dimensions();
-    if w == 0 || h == 0 {
-        return Some(image.clone());
-    }
-    let channels = usize::from(P::CHANNEL_COUNT);
-    let row_len = w as usize * channels;
-    let raw = &image.as_raw()[..row_len * h as usize];
-    let out = kernel(raw, (row_len, channels), weights, threads, finish);
-    Some(ImageBuffer::from_raw(w, h, out).expect("same length as the input buffer"))
+    Some(kernel(raw, shape, weights, threads, finish))
 }
 
 /// `raw` filtered with a window of `N` taps, one band of rows at a time.

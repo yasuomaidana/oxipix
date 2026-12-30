@@ -34,6 +34,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `blur::gaussian_blur` and `blur::gaussian_blur_radius`: the row filters are compiled once, inside this crate
+  (`gaussian_bytes`), and the generic functions are a small front. Their speed no longer depends on the calling crate's
+  other code or on `codegen-units` in its profile. Output unchanged (OXI-224).
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
 - `threshold::adaptive_threshold`: the row loops run on AVX2 where an x86_64 CPU has it. Every output byte is unchanged

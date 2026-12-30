@@ -1,0 +1,12 @@
+# A calling crate for `scripts/check-kernel-instances.sh`: what a user of oxipix-imgproc compiles.
+[package]
+name = "kernel-instances"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+oxipix-imgproc = { path = "../../crates/oxipix-imgproc", default-features = false }
+image = { version = "0.25", default-features = false }
