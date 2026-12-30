@@ -471,17 +471,26 @@ mod tests {
         );
     }
 
-    /// `rows` rows of 4 filled in bands of 2 rows, taken or shared: every element gets its row number.
+    /// One of the functions that hand out the bands.
     #[cfg(feature = "parallel")]
-    fn banded_rows(taken: bool, rows: usize) -> Vec<usize> {
+    type Sharer = fn(&mut [usize], usize, &(dyn Fn(usize, &mut [usize]) + Sync));
+
+    /// `rows` rows of 4 filled through `share` in bands of 2 rows: every element gets its row number.
+    #[cfg(feature = "parallel")]
+    fn rows_through(share: Sharer, rows: usize) -> Vec<usize> {
         let mut out = vec![usize::MAX; rows * 4];
-        let share = if taken { take_bands } else { share_bands };
         share(&mut out, 8, &|band, part| {
             for (k, row) in part.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 row.fill(band * 2 + k);
             }
         });
         out
+    }
+
+    /// [`rows_through`] the bands a caller takes or those it shares.
+    #[cfg(feature = "parallel")]
+    fn banded_rows(taken: bool, rows: usize) -> Vec<usize> {
+        rows_through(if taken { take_bands } else { share_bands }, rows)
     }
 
     /// The rows [`banded_rows`] has to give.
@@ -580,15 +589,7 @@ mod tests {
     #[case(2)]
     #[case(4)]
     fn taken_fine_bands_fill_every_band_once(#[case] threads: usize) {
-        let fill = |rows: usize| {
-            let mut out = vec![usize::MAX; rows * 4];
-            take_fine_bands(&mut out, 8, &|band, part| {
-                for (k, row) in part.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    row.fill(band * 2 + k);
-                }
-            });
-            out
-        };
+        let fill = |rows: usize| rows_through(take_fine_bands, rows);
         let pool = pool_of(threads);
         assert_eq!(pool.install(|| fill(37)), numbered_rows(37));
         assert_eq!(pool.install(|| fill(0)), numbered_rows(0));
