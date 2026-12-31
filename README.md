@@ -3,7 +3,7 @@
 [![crates.io](https://img.shields.io/crates/v/oxipix.svg)](https://crates.io/crates/oxipix)
 [![docs.rs](https://docs.rs/oxipix/badge.svg)](https://docs.rs/oxipix)
 [![CI](https://github.com/yasuomaidana/oxipix/actions/workflows/ci.yml/badge.svg)](https://github.com/yasuomaidana/oxipix/actions/workflows/ci.yml)
-[![MSRV](https://img.shields.io/badge/rustc-1.89%2B-blue.svg)](https://blog.rust-lang.org/)
+[![MSRV](https://img.shields.io/badge/rustc-1.90%2B-blue.svg)](https://blog.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 **Pure-Rust OpenCV-style image processing kernels on [`image`](https://crates.io/crates/image) buffers.**
@@ -20,13 +20,9 @@ large factor: see [Performance](#performance-against-opencv). The plans that set
 [ADR-0005](https://github.com/yasuomaidana/oxipix/blob/main/docs/adr/0005-opencv-parity-scope.md) and
 [ADR-0006](https://github.com/yasuomaidana/oxipix/blob/main/docs/adr/0006-adoption-gate.md), are still **Proposed**.
 
-> **Released versus `main`:** crates.io has only **0.1.0**. It contains `mosaic`, `vectorize` and `gpu` in a single
-> crate. It has **no `imgproc`, no `parallel` and no sub-crates**. Everything else described here is on `main` until the
-> next release.
-
 ## Crates
 
-All of them live in this repository. Only `oxipix` is on crates.io today.
+All of them live in this repository and are published together on crates.io.
 
 | Crate | In the facade as | Default | Contents |
 |---|---|---|---|
@@ -197,24 +193,24 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 
 ```toml
 [dependencies]
-oxipix = "0.2"
+oxipix = "0.3"
 image = { version = "0.25", features = ["png", "jpeg"] }
 ```
 
 oxipix depends on `image` with default features off, so enable the codecs you need on your own dependency.
-Requires Rust 1.89 or newer.
+Requires Rust 1.90 or newer.
 
 ### Features
 
-| Feature | Default | Effect | In 0.1.0 |
-|---|---|---|---|
-| `imgproc` | yes | the kernels | no |
-| `mosaic` | yes | registration and stitching (enables `imgproc`) | yes, without `imgproc` |
-| `vectorize` | yes | tracing to SVG | yes |
-| `gpu` | no | wgpu acceleration | yes, filter and warp only |
-| `parallel` | no | threaded kernels (enables `imgproc`) | no |
-| `apple-pool` | yes | on Apple targets, a spinning-then-parking worker pool for `parallel` (enables `imgproc`); no effect elsewhere | no |
-| `fft` | yes | `imgproc::template::match_template`, `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`, the functions that need a Fourier transform (enables `imgproc`) | no |
+| Feature | Default | Effect |
+|---|---|---|
+| `imgproc` | yes | the kernels |
+| `mosaic` | yes | registration and stitching (enables `imgproc`) |
+| `vectorize` | yes | tracing to SVG |
+| `gpu` | no | wgpu acceleration |
+| `parallel` | no | threaded kernels (enables `imgproc`) |
+| `apple-pool` | yes | on Apple targets, a spinning-then-parking worker pool for `parallel` (enables `imgproc`); no effect elsewhere |
+| `fft` | yes | `imgproc::template::match_template`, `imgproc::phase` and `mosaic::estimate_orthogonal_drift_ecc`, the functions that need a Fourier transform (enables `imgproc`) |
 
 With `parallel`, these split large outputs (262,144 elements and up; the crops and the stitching of `mosaic` from
 1,048,576 bytes and its overlap search from 131,072 samples) into bands on the rayon pool: box and Gaussian blur,
@@ -233,13 +229,13 @@ buffers without zeroing them, in `oxipix-imgproc` and `oxipix-core`, has `unsafe
 Disable the pool with `default-features = false` (re-enable `mosaic`, `vectorize`, `imgproc` and `fft` as needed) and
 the bands take the portable rayon path; the pool code is then not compiled.
 
-Without `fft` (`main` only; for example `default-features = false, features = ["imgproc", "mosaic"]`) the functions in its
+Without `fft` (for example `default-features = false, features = ["imgproc", "mosaic"]`) the functions in its
 row are absent, and `zaft` with its dependencies (`novtb`, `core_affinity` and, on Windows, `winapi` with prebuilt import
 libraries) is not in the dependency tree. No other result changes.
 
 ## Quickstart
 
-Kernels (`main` only): blur, find edges, and list the outlines of a mask.
+Kernels: blur, find edges, and list the outlines of a mask.
 
 ```rust
 use image::{GrayImage, Luma};

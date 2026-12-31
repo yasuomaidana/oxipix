@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Performance
 
 - `blur::gaussian_blur` and `gaussian_blur_radius` are compiled once, inside oxipix-imgproc, behind a small generic
@@ -65,6 +67,7 @@ All notable changes to this project are documented here. The format follows
 - The performance tables of the READMEs are generated from the stored results of an `opencv-gate` run on macOS arm64,
   Linux arm64 and Linux x86_64 (`comparisons/opencv-gate/table.py`), and CI fails when they differ. The table timed by
   hand on one Apple M3 is removed.
+- Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
 - `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
   pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with

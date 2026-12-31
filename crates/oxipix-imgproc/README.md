@@ -4,12 +4,9 @@ Pure-Rust OpenCV-style image processing kernels on 8-bit [`image`](https://crate
 morphology, detection, colour, geometry, features, Hough and quality metrics. No native toolchain. It covers part of
 OpenCV, and speed parity is a goal that is not reached yet. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is `oxipix::imgproc`.
 
-Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
-[`oxipix`](https://github.com/yasuomaidana/oxipix#install):
-
 ```toml
 [dependencies]
-oxipix-imgproc = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+oxipix-imgproc = "0.3"
 image = "0.25"
 ```
 

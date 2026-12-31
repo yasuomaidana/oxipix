@@ -2,14 +2,11 @@
 
 Optional wgpu (Metal, Vulkan, DX12) acceleration for RGBA8 [`image`](https://crates.io/crates/image) buffers: 3x3
 convolution, perspective warp and lens undistortion, with a CPU fallback. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is
-`oxipix::gpu` (feature `gpu`). The published `oxipix` 0.1.0 has the filter and warp only.
-
-Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
-[`oxipix`](https://github.com/yasuomaidana/oxipix#install):
+`oxipix::gpu` (feature `gpu`).
 
 ```toml
 [dependencies]
-oxipix-gpu = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+oxipix-gpu = "0.3"
 image = "0.25"
 ```
 
