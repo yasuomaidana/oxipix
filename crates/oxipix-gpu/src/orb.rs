@@ -26,6 +26,7 @@ const MAX_PATCH: u32 = 32_000;
 
 /// Why [`detect_and_compute`] failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum OrbGpuError {
     /// The parameters or the mask are refused, as by the CPU detector.
     #[error(transparent)]
