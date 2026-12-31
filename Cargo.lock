@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "oxipix"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "criterion",
  "image",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "oxipix-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "image",
  "rayon",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "oxipix-gpu"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "futures-channel",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "oxipix-imgproc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "image",
  "imageproc",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "oxipix-mosaic"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "image",
  "imageproc",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "oxipix-vectorize"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "image",
  "oxipix-core",

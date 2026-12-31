@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Added
 
 - `density`: `read_density` reads the physical pixel density a PNG (`pHYs`) or JPEG (JFIF) file records, from its header

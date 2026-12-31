@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Added
 
 - `density`: `read_density`, `encode_with_density` and `set_density`, the physical pixel density of PNG and JPEG files
