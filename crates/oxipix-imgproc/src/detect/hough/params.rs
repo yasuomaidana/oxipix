@@ -32,6 +32,7 @@ pub struct Line {
 
 /// Why [`hough_lines_with`](super::hough_lines_with) refused to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LineError {
     /// `rho` must be positive and finite.
     InvalidRho,
