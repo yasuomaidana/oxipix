@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `density`: `read_density` reads the physical pixel density a PNG (`pHYs`) or JPEG (JFIF) file records, from its header
+  only; `encode_with_density` and `set_density` write one. Conversions to pixels per inch and per metre are exact
+  fractions, and a malformed field is an error (OXI-199, issue 29).
+
 ## [0.3.0] - 2026-12-31
 
 ### Performance
@@ -23,9 +29,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `density`: `read_density` reads the physical pixel density a PNG (`pHYs`) or JPEG (JFIF) file records, from its header
-  only; `encode_with_density` and `set_density` write one. Conversions to pixels per inch and per metre are exact
-  fractions, and a malformed field is an error (OXI-199, issue 29).
 - `imgproc::coverage::{coverage, coverage_samples}`: the mean of each channel, weighted by alpha, and the number of pixels
   above a threshold, over a whole 8-bit or 16-bit picture or a mask, in exact integers (issue 29, OXI-197).
 - `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the

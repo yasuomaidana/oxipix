@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+### Added
+
+- `density`: `read_density`, `encode_with_density` and `set_density`, the physical pixel density of PNG and JPEG files
+  (OXI-199).
+
 ## [0.3.0] - 2026-12-31
 
 ### Performance
@@ -26,8 +31,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
-- `density`: `read_density`, `encode_with_density` and `set_density`, the physical pixel density of PNG and JPEG files
-  (OXI-199).
 - `pixels`: internal split and merge of RGBA pixels and byte planes, on row bands with `parallel` (OXI-210).
 - `rows::on_pool_thread`: whether the calling thread belongs to a rayon pool (OXI-170).
 - `rows::for_each_fine_band`: bands of eight rows, for kernels whose rows differ in cost (OXI-165).
