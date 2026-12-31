@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `coverage::coverage`: for each channel of an 8-bit or 16-bit picture, the sum of its values weighted by alpha and the number
+  of pixels above a threshold, over the whole picture or a mask, as exact integers, with the mean as a fraction of
+  full scale and in parts per million. `coverage::coverage_samples` takes a slice, for four channels without alpha (OXI-197).
 - `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
   `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
   than 256 MiB of votes are refused (OXI-219).
