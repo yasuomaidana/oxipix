@@ -159,6 +159,33 @@ def collect(root, run, date=None, kernels="", commit=None):
     return [json.dumps(meta, sort_keys=True)] + lines
 
 
+def added_later(meta):
+    """The kernels of the request that `cells.py` lists now and did not at the measured commit; none for a file
+    without the list, which judges every kernel."""
+    listed = meta.get("listed_kernels")
+    return [] if listed is None else sorted({k for k, _ in cells.pairs(meta.get("kernels", ""))} - set(listed))
+
+
+def by_cell(rows):
+    """The stored rows by their keys: the times of every cell and every output comparison."""
+    found = {(x["platform"], x["variant"], x["kernel"], x["size"], x["mode"]): {
+        "head": [x.get("first"), x.get("again")]} for x in rows if "mode" in x}
+    outputs = {(x["platform"], x["variant"], x["kernel"], x["size"]): dict(x["output"], kernel=x["kernel"])
+               for x in rows if "output" in x}
+    return found, outputs
+
+
+def without(states, kernels):
+    """The states of `tally.judge` without the cells of `kernels`."""
+    return {kind: {key: state for key, state in by.items() if key[2] not in kernels} for kind, by in states.items()}
+
+
+def with_unlisted(found, states):
+    """`states` with the state of every stored cell that `cells.py` no longer lists."""
+    extra = {key: tally.time_state(sides["head"]) for key, sides in found.items() if key not in states["time"]}
+    return dict(states, time={**states["time"], **extra})
+
+
 class Run:
     """A stored run: its description, the rows of its cells as `report.read` gives them, the rows of its output
     comparison and the state of every cell that a run of its request measures."""
@@ -167,17 +194,11 @@ class Run:
         self.meta, *rows = lines_of(path)
         if self.meta.get("schema") not in (1, 2):
             raise SystemExit(f"{path}: stored by another table.py (schema {self.meta.get('schema')})")
-        only = self.meta.get("kernels", "")
-        # The kernels added to `cells.py` after the measured commit. A file without the list judges every kernel.
-        listed = self.meta.get("listed_kernels")
-        self.later = [] if listed is None else sorted({k for k, _ in cells.pairs(only)} - set(listed))
-        rows = [x for x in rows if x["kernel"] not in self.later]
-        self.found = {(x["platform"], x["variant"], x["kernel"], x["size"], x["mode"]): {
-            "head": [x.get("first"), x.get("again")]} for x in rows if "mode" in x}
-        self.outputs = {(x["platform"], x["variant"], x["kernel"], x["size"]): dict(x["output"], kernel=x["kernel"])
-                        for x in rows if "output" in x}
+        self.later = added_later(self.meta)
+        self.found, self.outputs = by_cell([x for x in rows if x["kernel"] not in self.later])
         self.columns = [c for c in COLUMNS if c[0] in self.meta["platforms"]]
-        self.states = judged(self.found, self.outputs, self.columns, only, self.later)
+        states = tally.judge(self.found, self.outputs, self.columns, self.meta.get("kernels", ""))
+        self.states = with_unlisted(self.found, without(states, self.later))
         # Not the cells that the gate leaves untimed on purpose (an odd width, a refusal).
         self.timed = {key: state for key, state in self.states["time"].items() if cells.is_timed(key[2], key[3])}
 
@@ -191,14 +212,6 @@ class Run:
         part.states = {kind: {key: state for key, state in by.items() if chosen(key[2])}
                        for kind, by in self.states.items()}
         return part
-
-
-def judged(found, outputs, columns, only, later):
-    """`tally.judge` without the kernels `later`, and the state of a stored cell that `cells.py` no longer lists."""
-    states = {kind: {key: state for key, state in by.items() if key[2] not in later}
-              for kind, by in tally.judge(found, outputs, columns, only).items()}
-    extra = {key: tally.time_state(sides["head"]) for key, sides in found.items() if key not in states["time"]}
-    return dict(states, time={**states["time"], **extra})
 
 
 def stored(run):
