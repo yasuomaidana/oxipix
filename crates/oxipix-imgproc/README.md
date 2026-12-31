@@ -91,6 +91,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | `threshold::adaptive_threshold` (byte-exact up to `blockSize` 163) | `cv::adaptiveThreshold` (`ADAPTIVE_THRESH_MEAN_C`, `THRESH_BINARY`) |
 | `threshold::rgb_to_hsv_full` | `cv::cvtColor` (`HSV_FULL`, one pixel) |
 | `threshold::in_range_hsv` | `cv::cvtColor` + `cv::inRange` |
+| `coverage::{coverage, coverage_samples}` (mean weighted by alpha and pixels above a threshold, per channel, 8 or 16 bits, with a mask) | - |
 | `equalize::equalize_hist` | `cv::equalizeHist` |
 | `clahe::clahe` | `cv::CLAHE` |
 | `hash::phash` | `cv::img_hash::PHash` |
