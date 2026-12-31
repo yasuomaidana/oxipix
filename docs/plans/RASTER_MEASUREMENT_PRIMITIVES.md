@@ -83,6 +83,15 @@ Acceptance criteria:
 - With a mask, only masked pixels are counted, and the reported pixel count equals the mask's.
 - 8-bit and 16-bit inputs of the same picture agree within one part in 255.
 
+Fixed with the first implementation, `imgproc::coverage::coverage`:
+
+- **Result.** The sum of value times alpha is an exact integer. The mean follows from it, as an `f64` and in parts per
+  million, rounded half up in integers; it is 0 when no pixel is measured.
+- **Threshold.** In the scale of the picture; a pixel counts when value times alpha is above threshold times full scale.
+- **Mask.** Any value but 0 is set. A mask of another size is an error.
+- **Alpha.** The last channel of `LumaA` and `Rgba` pictures. Four channels without alpha are passed as a slice to
+  `coverage_samples`.
+
 **MEAS-3: physical pixel density.**
 Request: `read_density(bytes) -> Option<Density>` and an encoder option that writes one. A density is a horizontal and
 a vertical value with a unit. Formats without the field return none. The function reads the header only.
