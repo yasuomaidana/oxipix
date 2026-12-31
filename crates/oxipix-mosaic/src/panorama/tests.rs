@@ -130,7 +130,7 @@ fn a_frame_a_little_off_the_pixels_keeps_its_edges(#[case] x: f64, #[case] y: f6
 }
 
 /// The registration of `frames`, as `stitch_panorama` does it.
-fn maps(frames: &[RgbaImage]) -> Result<Vec<Mat3>, (usize, Refusal)> {
+fn maps(frames: &[RgbaImage]) -> Result<Vec<Mat3>, (usize, OverlapRefusal)> {
     register_all(&frames.iter().map(Frame::new).collect::<Vec<_>>())
 }
 
@@ -202,7 +202,7 @@ fn five_photos_show_every_row_of_the_invoice_once() {
 #[test]
 fn the_error_names_the_pair_that_does_not_overlap() {
     let (_, mut frames) = scene_frames(&[0, 110, 500, 610], (160, 120));
-    assert_eq!(maps(&frames).unwrap_err(), (1, Refusal::NoOverlap));
+    assert_eq!(maps(&frames).unwrap_err(), (1, OverlapRefusal::NoOverlap));
     frames.truncate(2);
     assert!(maps(&frames).is_ok());
 }
@@ -267,16 +267,16 @@ fn frames_keep_enough_detail(#[case] (w, h): (u32, u32), #[case] shrink: f64) {
 
 /// A wrong panorama is worse than none.
 #[rstest]
-#[case::no_overlap(-0.1, 400, false, Refusal::NoOverlap)]
-#[case::one_row_again_and_again(0.25, 1, false, Refusal::Ambiguous)]
-#[case::five_rows_again_and_again(0.25, 5, false, Refusal::Ambiguous)]
-#[case::the_same_goods_at_other_prices(0.25, 400, true, Refusal::Ambiguous)]
-#[case::the_same_goods_without_overlap(-0.1, 400, true, Refusal::NoOverlap)]
+#[case::no_overlap(-0.1, 400, false, OverlapRefusal::NoOverlap)]
+#[case::one_row_again_and_again(0.25, 1, false, OverlapRefusal::Ambiguous)]
+#[case::five_rows_again_and_again(0.25, 5, false, OverlapRefusal::Ambiguous)]
+#[case::the_same_goods_at_other_prices(0.25, 400, true, OverlapRefusal::Ambiguous)]
+#[case::the_same_goods_without_overlap(-0.1, 400, true, OverlapRefusal::NoOverlap)]
 fn frames_without_one_clear_place_are_refused(
     #[case] overlap: f64,
     #[case] period: usize,
     #[case] same_goods: bool,
-    #[case] refusal: Refusal,
+    #[case] refusal: OverlapRefusal,
 ) {
     let goods = invoice(period as u32, 1);
     let rows: Vec<String> = (0..400)
@@ -306,15 +306,18 @@ fn frames_without_one_clear_place_are_refused(
 #[case::fainter_rows_below_one_heading(two_pages(Pages::FaintBelowHeading { ink: 218.0 }, false))]
 #[case::one_amount_in_a_page_of_small_print(small_print_bought_again())]
 fn frames_that_disagree_somewhere_are_refused(#[case] frames: Vec<RgbaImage>) {
-    assert_eq!(maps(&frames).err(), Some((0, Refusal::NoOverlap)));
+    assert_eq!(maps(&frames).err(), Some((0, OverlapRefusal::NoOverlap)));
 }
 
 /// Two photos of a pattern of blocks whose distance to it changes by `lean`, in opposite directions, from the middle
 /// to the edges. Three per cent is usual for photos by hand.
 #[rstest]
 #[case::steady(-0.05, None)]
-#[case::from_low_above(-0.2, Some((0, Refusal::NoOverlap)))]
-fn extreme_perspective_is_refused(#[case] lean: f64, #[case] refusal: Option<(usize, Refusal)>) {
+#[case::from_low_above(-0.2, Some((0, OverlapRefusal::NoOverlap)))]
+fn extreme_perspective_is_refused(
+    #[case] lean: f64,
+    #[case] refusal: Option<(usize, OverlapRefusal)>,
+) {
     let shot = |i: u32| scenes::Shot {
         size: (480, 360),
         span: 400.0,
@@ -331,6 +334,32 @@ fn extreme_perspective_is_refused(#[case] lean: f64, #[case] refusal: Option<(us
     };
     let frames = [0, 1].map(|i| shot(i).take(&blocks, 1e4));
     assert_eq!(maps(&frames).err(), refusal);
+}
+
+#[test]
+fn the_checked_form_names_the_two_frames_and_the_reason() {
+    let (_, mut frames) = scene_frames(&[0, 110], (160, 120));
+    frames.push(rgba(&noise(160, 120, 2)));
+    let refs: Vec<&RgbaImage> = frames.iter().collect();
+    assert_eq!(
+        try_stitch_panorama(&refs[..2]).unwrap(),
+        stitch_panorama(&refs[..2]).unwrap()
+    );
+    let error = try_stitch_panorama(&refs).unwrap_err();
+    let refusal = OverlapRefusal::NoOverlap;
+    assert!(
+        matches!(error, PanoramaError::Refused { first: 1, refusal: r } if r == refusal),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Frames 1 and 2: no part of them shows the same"
+    );
+    let error = try_stitch_panorama(&[]).unwrap_err();
+    assert!(matches!(
+        error,
+        PanoramaError::Mosaic(MosaicError::InvalidDimensions { .. })
+    ));
 }
 
 #[test]

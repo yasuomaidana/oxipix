@@ -112,13 +112,22 @@ fn apart(i: &Inputs) -> (RgbaImage, RgbaImage) {
 
 #[cfg(feature = "mosaic")]
 fn register(i: &Inputs, kernel: &str) -> Option<Op> {
-    use oxipix_mosaic::{OverlapAxis, detect_strip_overlap_zmad, estimate_orthogonal_drift_ecc};
+    use oxipix_mosaic::{
+        OverlapAxis, detect_strip_overlap_zmad, estimate_orthogonal_drift_ecc, find_strip_overlap,
+    };
     match kernel {
         "page_overlap" => {
             let (a, b, _) = halves(i, "page_rgba", 0);
             Some(op(
                 move || detect_strip_overlap_zmad(&a, &b, OverlapAxis::Vertical, 0.05, 0.6),
                 |&(overlap, _)| values(&[f64::from(overlap)]),
+            ))
+        }
+        "page_overlap_proof" => {
+            let (a, b, _) = halves(i, "page_rgba", 3);
+            Some(op(
+                move || find_strip_overlap(&a, &b, OverlapAxis::Vertical, 0.05, 0.6).expect("one"),
+                |found| values(&[f64::from(found.overlap), found.drift as f64]),
             ))
         }
         "page_drift" => {

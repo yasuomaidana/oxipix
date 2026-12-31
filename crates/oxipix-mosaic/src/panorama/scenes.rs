@@ -17,7 +17,7 @@ pub(super) const COLUMNS: usize = 42;
 /// Dots of blank paper left and right of the rows.
 const BORDER: f64 = 12.0;
 /// Width of an invoice in dots.
-pub(super) const INVOICE_WIDTH: f64 = COLUMNS as f64 * CELL.0 + 2.0 * BORDER;
+pub(crate) const INVOICE_WIDTH: f64 = COLUMNS as f64 * CELL.0 + 2.0 * BORDER;
 
 /// Digits, capitals and a full stop, five columns each with the top dot in the lowest bit.
 const TYPE: [[u8; 5]; 37] = [
@@ -69,7 +69,7 @@ const KINDS: [&str; 8] = [
 ];
 
 /// A repeatable number for a place.
-pub(super) fn hash(a: u32, b: u32) -> u32 {
+pub(crate) fn hash(a: u32, b: u32) -> u32 {
     let mixed = (a.wrapping_mul(374_761_393) ^ b.wrapping_mul(668_265_263))
         .wrapping_add(b)
         .wrapping_mul(1_274_126_177);
@@ -78,7 +78,7 @@ pub(super) fn hash(a: u32, b: u32) -> u32 {
 }
 
 /// Rows `goods, kind, quantity, price` of a long grocery invoice; `seed` picks the goods.
-pub(super) fn invoice(rows: u32, seed: u32) -> Vec<String> {
+pub(crate) fn invoice(rows: u32, seed: u32) -> Vec<String> {
     (0..rows)
         .map(|row| {
             let pick = |of: u32, n: usize| hash(row + seed * 1000, of) as usize % n;
@@ -90,7 +90,7 @@ pub(super) fn invoice(rows: u32, seed: u32) -> Vec<String> {
 }
 
 /// Whether `(x, y)` is on a printed dot of `rows`.
-pub(super) fn printed(rows: &[String], x: f64, y: f64) -> bool {
+pub(crate) fn printed(rows: &[String], x: f64, y: f64) -> bool {
     let (column, line) = ((x - BORDER) / CELL.0, y / CELL.1);
     if column < 0.0 || line < 0.0 {
         return false;

@@ -11,6 +11,7 @@ use super::homography::{
     similarity, tighten,
 };
 use super::survey::{FAINT, Survey};
+use crate::registration::OverlapRefusal;
 use oxipix_imgproc::features::hamming;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -48,15 +49,6 @@ const RIVALS: usize = 6;
 const SAME_LOOK: u32 = 48;
 /// Corners of the later frame, at most, whose look-alikes are counted. It bounds the memory of the pairs.
 const SAMPLE: usize = 1000;
-
-/// Why two frames were not registered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refusal {
-    /// No map makes the frames agree.
-    NoOverlap,
-    /// More than one does.
-    Ambiguous,
-}
 
 /// Deterministic pseudo-random numbers (an LCG), so stitching is repeatable.
 struct Lcg(u64);
@@ -237,14 +229,14 @@ fn rescale(map: &Mat3, earlier: f64, later: f64) -> Mat3 {
 }
 
 /// The homography from the pixels of `later` to those of `earlier`.
-pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> {
-    let (map, survey) = search(earlier, later).ok_or(Refusal::NoOverlap)?;
+pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, OverlapRefusal> {
+    let (map, survey) = search(earlier, later).ok_or(OverlapRefusal::NoOverlap)?;
     let ink = survey.telling();
     let rivalled = rivals(earlier, later, &map)
         .iter()
         .any(|others| rival_share(earlier, later, others, ink) >= RIVAL * survey.share());
     if rivalled {
-        return Err(Refusal::Ambiguous);
+        return Err(OverlapRefusal::Ambiguous);
     }
     let full = rescale(&map, earlier.shrink, later.shrink);
     if let Some(shift) = whole_shift(earlier, later, &full, &survey.alike) {
@@ -252,11 +244,11 @@ pub(super) fn register(earlier: &Frame, later: &Frame) -> Result<Mat3, Refusal> 
     }
     let corners = corners(later.picture.dimensions()).map(|c| apply(&map, c));
     let held = looseness(&survey.alike, &corners).is_some_and(|loose| loose <= LOOSE_END);
-    held.then_some(full).ok_or(Refusal::NoOverlap)
+    held.then_some(full).ok_or(OverlapRefusal::NoOverlap)
 }
 
 /// The maps from every frame to the first one, or the first pair of frames that has none.
-pub(super) fn register_all(frames: &[Frame]) -> Result<Vec<Mat3>, (usize, Refusal)> {
+pub(super) fn register_all(frames: &[Frame]) -> Result<Vec<Mat3>, (usize, OverlapRefusal)> {
     let mut to_first = vec![IDENTITY];
     for (k, pair) in frames.windows(2).enumerate() {
         let step = register(&pair[0], &pair[1]).map_err(|refusal| (k, refusal))?;

@@ -8,17 +8,51 @@ mod features;
 mod homography;
 mod register;
 #[cfg(test)]
-mod scenes;
+pub(crate) mod scenes;
 mod survey;
 #[cfg(test)]
 mod tests;
 
 use super::error::MosaicError;
+use crate::registration::OverlapRefusal;
 use features::Frame;
 use homography::{Mat3, apply, corners, folds, invert, multiply};
 use image::{GrayImage, Luma, RgbaImage};
 use oxipix_imgproc::warp::remap;
-use register::{Refusal, register_all};
+use register::register_all;
+use thiserror::Error;
+
+/// Why [`try_stitch_panorama`] made no picture.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum PanoramaError {
+    /// Two consecutive frames were not joined.
+    #[error("Frames {first} and {}: {refusal}", first + 1)]
+    Refused {
+        /// Index of the earlier one of the two frames, from 0.
+        first: usize,
+        /// Why they were not joined.
+        refusal: OverlapRefusal,
+    },
+    /// There are no frames, or their maps give no plausible canvas.
+    #[error(transparent)]
+    Mosaic(#[from] MosaicError),
+}
+
+impl From<PanoramaError> for MosaicError {
+    /// The error of [`stitch_panorama`].
+    fn from(error: PanoramaError) -> Self {
+        let (first, reason) = match error {
+            PanoramaError::Mosaic(error) => return error,
+            PanoramaError::Refused {
+                first,
+                refusal: OverlapRefusal::Ambiguous,
+            } => (first, "look the same at more than one offset"),
+            PanoramaError::Refused { first, .. } => (first, "share too few features"),
+        };
+        Self::RegistrationError(format!("Frames {first} and {} {reason}", first + 1))
+    }
+}
 
 /// How far from the middle of its outermost pixels a frame still covers a canvas pixel. A little over half a pixel,
 /// so that rounding does not decide about a pixel that is covered by half.
@@ -191,30 +225,36 @@ fn blend(
 ///
 /// Fails when there are no frames, when two consecutive frames do not agree anywhere on a large enough part (they
 /// need texture and at least 35 pixels on each side), when they fit together at more than one offset (rows that
-/// repeat), or when the maps do not give a plausible canvas.
+/// repeat), or when the maps do not give a plausible canvas. [`try_stitch_panorama`] tells these apart.
 pub fn stitch_panorama(frames: &[&RgbaImage]) -> Result<RgbaImage, MosaicError> {
+    try_stitch_panorama(frames).map_err(MosaicError::from)
+}
+
+/// [`stitch_panorama`] with an error that names the two frames that were not joined and the reason.
+///
+/// # Errors
+///
+/// [`PanoramaError::Refused`] with [`OverlapRefusal::NoOverlap`] or [`OverlapRefusal::Ambiguous`] when two consecutive
+/// frames do not belong together for sure, and [`PanoramaError::Mosaic`] for everything else.
+pub fn try_stitch_panorama(frames: &[&RgbaImage]) -> Result<RgbaImage, PanoramaError> {
     let Some(first) = frames.first() else {
         return Err(MosaicError::InvalidDimensions {
             width: 0,
             height: 0,
             reason: "No frames provided for panorama stitching".to_string(),
-        });
+        }
+        .into());
     };
     if frames.len() == 1 {
         return Ok((*first).clone());
     }
     let reduced: Vec<Frame> = frames.iter().map(|f| Frame::new(f)).collect();
-    let to_first = register_all(&reduced).map_err(|(k, refusal)| {
-        let reason = match refusal {
-            Refusal::NoOverlap => "share too few features",
-            Refusal::Ambiguous => "look the same at more than one offset",
-        };
-        MosaicError::RegistrationError(format!("Frames {k} and {} {reason}", k + 1))
-    })?;
+    let to_first = register_all(&reduced)
+        .map_err(|(first, refusal)| PanoramaError::Refused { first, refusal })?;
     drop(reduced); // the blend needs the memory of these copies
     let sizes: Vec<(u32, u32)> = frames.iter().map(|f| f.dimensions()).collect();
     let (left, top, cw, ch) = canvas(&sizes, &to_first)?;
     let shift = [1.0, 0.0, -left as f64, 0.0, 1.0, -top as f64, 0.0, 0.0, 1.0];
     let to_canvas: Vec<Mat3> = to_first.iter().map(|m| multiply(&shift, m)).collect();
-    blend(frames, &to_canvas, (cw, ch))
+    Ok(blend(frames, &to_canvas, (cw, ch))?)
 }

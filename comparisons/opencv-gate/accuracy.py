@@ -59,7 +59,7 @@ RULES = [
     # Byte-exact by the documentation of the function, or because the operation has only one right answer.
     (EXACT, ["page_median3", "page_open1", "page_close1", "page_crop", "page_dewarp", "page_planes",
              "page_measures", "page_phash", "page_otsu", "page_otsu_level",
-             "page_drift", "page_resize_1_2", "page_resize_2_1", "page_resize_3_2"]),
+             "page_overlap_proof", "page_drift", "page_resize_1_2", "page_resize_2_1", "page_resize_3_2"]),
     (LEVELS, ["page_gray", "page_box15", "page_clahe", "page_unsharp", "page_laplacian", "page_stitch_down",
               "page_stitch_across", "page_stitch_frames"]),
     (WARP, ["page_skew", "page_undistort", "page_unwarp"]),

@@ -178,8 +178,9 @@ wgpu runs on Metal, Vulkan or DX12; these are not OpenCV's CUDA or OpenCL module
 | `unwarp_quad_rgba` | straighten a quadrilateral into a rectangle |
 | `auto_dewarp_dominant_quad` | crop to the bounding box of the dominant page |
 | `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
+| `find_strip_overlap`, `StripOverlap`, `OverlapRefusal` | strip registration that says how sure it is, or why two strips do not belong together |
 | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
-| `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
+| `stitch_panorama`, `try_stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
 | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels`, `MosaicError` | helpers |
 
 ### Vectorize (`vectorize`)
@@ -459,7 +460,10 @@ and are not repeated here. Details:
 - `estimate_orthogonal_drift_ecc` (a historical name; it uses phase correlation) compares a window of at most 512 x 128
   pixels from the middle of the overlap. It returns 0 for overlaps under 4 px, for a weak correlation peak, and for
   drifts of a quarter of the cross extent or more.
-- `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient.
+- `detect_strip_overlap_zmad` can pick the wrong overlap under a shadow gradient, and it always returns one, also for
+  strips that do not belong together. `find_strip_overlap` refuses these. It needs two printed rows in the overlap, strips
+  that are not turned or scaled against each other, and cannot tell a true overlap from rows printed exactly alike at
+  the end of one strip and the beginning of the next.
 - `stitch_panorama` takes flat subjects and frames in order. Neighbours should share at least a quarter of their
   extent; below a fifth it often returns an error. It also returns an error when it sees print that differs between
   two frames in the part that they would share, when that part is small, and when rows repeat so that another offset

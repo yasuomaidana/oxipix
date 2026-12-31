@@ -57,7 +57,8 @@ TABLE = [
     (PAGES, ["page_skew", "page_undistort", "page_unwarp", "page_crop", "page_dewarp", "page_resize_1_2"]),
     # A photo is not enlarged.
     ([A4, A4_300], ["page_resize_2_1", "page_resize_3_2"]),
-    (PAGES, ["page_phash", "page_dhash", "page_overlap", "page_drift", "page_stitch_down", "page_stitch_across",
+    (PAGES, ["page_phash", "page_dhash", "page_overlap", "page_overlap_proof", "page_drift", "page_stitch_down",
+             "page_stitch_across",
              "page_stitch_frames", "page_panorama", "page_panorama_scene", "page_panorama_apart",
              "page_vectorize"]),
     ([ODD], ["page_gray", "page_otsu", "page_otsu_level", "page_planes", "page_box15", "page_clahe", "page_median3",
@@ -134,7 +135,8 @@ def modes_for(kernel, size):
 
 
 # Cells whose OpenCV side is the nearest pipeline of several calls, not one function that does the same.
-NEAREST = ("page_unsharp", "page_crop", "page_planes", "page_overlap", "page_drift", "page_stitch_*", "page_panorama*",
+NEAREST = ("page_unsharp", "page_crop", "page_planes", "page_overlap*", "page_drift", "page_stitch_*",
+           "page_panorama*",
            "page_dewarp", "page_vectorize", "page_phash", "page_dhash")
 
 
@@ -145,6 +147,7 @@ def is_nearest(kernel):
 # How far each measured number of a kernel may be from OpenCV's. Whole pixels and grey levels that must
 # agree get 0.5; a panorama reports its width, height and mean. Any other kernel (`ssim`) gets 0.001.
 VALUES = {"page_drift": 0.5, "page_otsu_level": 0.5, "page_otsu_vectorize": 1.0, "page_overlap": 1.0,
+          "page_overlap_proof": 0.5,
           "page_panorama": 1.0, "page_panorama_scene": 1.0}
 
 

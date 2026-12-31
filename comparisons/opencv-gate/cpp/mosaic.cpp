@@ -84,6 +84,22 @@ static Op overlap() {
     };
 }
 
+// The same search with the shift across the page as well, up to a twentieth of the width to both sides. oxipix compares
+// all lines of every overlap and says how sure it is; this looks for the top strip only.
+static Op overlap_proof() {
+    Pair p = halves(3);
+    return [p](Digest* d) {
+        cv::Mat a, b, score;
+        int least = p.a.rows / 20, most = p.a.rows * 3 / 5, side = p.a.cols / 20;
+        cv::cvtColor(p.a.rowRange(p.a.rows - most, p.a.rows), a, cv::COLOR_RGBA2GRAY);
+        cv::cvtColor(p.b(cv::Rect(side, 0, p.b.cols - 2 * side, least)), b, cv::COLOR_RGBA2GRAY);
+        cv::matchTemplate(a, b, score, cv::TM_CCOEFF_NORMED);
+        cv::Point best;
+        cv::minMaxLoc(score, nullptr, nullptr, nullptr, &best);
+        if (d) *d = of_values({double(most - best.y), double(best.x - side)});
+    };
+}
+
 // The middle of the shared strip, at most 512x128 as in oxipix, by phase correlation.
 static Op drift() {
     Pair p = halves(3);
@@ -310,6 +326,7 @@ void add_mosaic(Registry& r) {
     r["page_dewarp"] = dewarp;
     r["page_planes"] = planes;
     r["page_overlap"] = overlap;
+    r["page_overlap_proof"] = overlap_proof;
     r["page_drift"] = drift;
     r["page_stitch_down"] = [] { return stitched(halves(0), true); };
     r["page_stitch_across"] = stitch_across;

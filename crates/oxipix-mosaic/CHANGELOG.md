@@ -30,6 +30,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `find_strip_overlap`: the overlap and the drift of two strips together with a proof (`StripOverlap`: how alike they are,
+  how many lines have print, the best other place, and one number to compare axes and pairs), or the reason why they
+  are not joined (`OverlapRefusal`: too small, blank, not alike, or alike at several places)
+  ([#146](https://github.com/yasuomaidana/oxipix/issues/146), OXI-230). On scanned A4 pages it takes 1 to 5 times as long
+  as `cv::matchTemplate` that looks for the top strip only; a faster search is
+  [#149](https://github.com/yasuomaidana/oxipix/issues/149) (OXI-232).
+- `try_stitch_panorama`: `stitch_panorama` whose error (`PanoramaError`) names the two frames that were not joined and the
+  reason as an `OverlapRefusal`. The errors of `stitch_panorama` are unchanged (OXI-230).
 - `map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane (OXI-210).
 
 ### Performance
