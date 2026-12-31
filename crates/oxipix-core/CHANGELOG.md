@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Performance
 
 - `pixels::merge_with_rest`: writes whole pixels without reading the picture where `pixels::split_with_rest` found
