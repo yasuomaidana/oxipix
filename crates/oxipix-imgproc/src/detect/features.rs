@@ -89,14 +89,15 @@ pub fn suppress_non_max(corners: &[Corner], width: u32, height: u32) -> Vec<Corn
         .collect()
 }
 
-/// The `max` strongest corners, strongest first.
+/// The `max` strongest corners, strongest first, breaking ties in raster order `(y, x)`.
 #[must_use]
 pub fn strongest(mut corners: Vec<Corner>, max: usize) -> Vec<Corner> {
+    let cmp = |a: &Corner, b: &Corner| b.score.cmp(&a.score).then((a.y, a.x).cmp(&(b.y, b.x)));
     if corners.len() > max {
-        corners.select_nth_unstable_by(max, |a, b| b.score.cmp(&a.score));
+        corners.select_nth_unstable_by(max, cmp);
         corners.truncate(max);
     }
-    corners.sort_by(|a, b| b.score.cmp(&a.score).then((a.y, a.x).cmp(&(b.y, b.x))));
+    corners.sort_by(cmp);
     corners
 }
 
@@ -261,6 +262,45 @@ mod tests {
             suppress_non_max(&edge, 4, 4).is_empty(),
             "equal neighbours go"
         );
+    }
+
+    #[test]
+    fn strongest_breaks_ties_in_raster_order_across_orderings() {
+        let corner = |x, y, score| Corner { x, y, score };
+        let forward = vec![
+            corner(5, 0, 10),
+            corner(2, 1, 5),
+            corner(0, 1, 5),
+            corner(3, 1, 5),
+            corner(1, 2, 5),
+            corner(0, 2, 5),
+            corner(4, 1, 5),
+            corner(9, 9, 1),
+        ];
+        let mut reversed = forward.clone();
+        reversed.reverse();
+        let interleaved: Vec<Corner> = (0..forward.len())
+            .map(|i| {
+                forward[if i % 2 == 0 {
+                    i / 2
+                } else {
+                    forward.len() - 1 - i / 2
+                }]
+            })
+            .collect();
+        let expected = vec![
+            corner(5, 0, 10),
+            corner(0, 1, 5),
+            corner(2, 1, 5),
+            corner(3, 1, 5),
+        ];
+        for (name, input) in [
+            ("forward", forward),
+            ("reversed", reversed),
+            ("interleaved", interleaved),
+        ] {
+            assert_eq!(strongest(input, 4), expected, "{name}");
+        }
     }
 
     fn pairs() -> Vec<Pair> {
