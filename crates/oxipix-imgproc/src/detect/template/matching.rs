@@ -12,7 +12,6 @@
 use super::{Method, Scores};
 use crate::fft;
 use image::{GrayImage, ImageBuffer};
-use num_complex::Complex;
 
 /// Smallest length of at least `n` whose only prime factors are 2, 3 and 5 (fast transform sizes).
 pub(super) fn fast_len(n: usize) -> usize {
@@ -44,34 +43,6 @@ pub(super) fn shifted_rows(
     }
 }
 
-/// Inverse-transforms `lhs` after multiplying with `rhs`: `lhs * conj(rhs)`, or `rhs * conj(lhs)` when `swap`
-/// is true (letting callers consume whichever spectrum is no longer needed).
-pub(super) fn correlate_spectra(
-    lhs: Vec<Complex<f32>>,
-    rhs: &[Complex<f32>],
-    size: (usize, usize),
-    swap: bool,
-) -> Vec<f32> {
-    let (width, height) = size;
-    let scale = 1.0 / (width * height) as f32;
-    fft::inverse(
-        lhs,
-        size,
-        scale,
-        |first, band| {
-            let other = &rhs[first * height..];
-            if swap {
-                band.iter_mut()
-                    .zip(other)
-                    .for_each(|(x, y)| *x = *y * x.conj());
-            } else {
-                band.iter_mut().zip(other).for_each(|(x, y)| *x *= y.conj());
-            }
-        },
-        |_, _| {},
-    )
-}
-
 /// `sum of (image - shift)(template - shift)` for every position, by one product in the frequency domain.
 fn correlate(image: &GrayImage, template: &GrayImage, shift: f32) -> (Vec<f32>, usize) {
     let width = fast_len(image.width() as usize);
@@ -88,7 +59,17 @@ fn correlate(image: &GrayImage, template: &GrayImage, shift: f32) -> (Vec<f32>, 
         template.height() as usize,
         shifted_rows(template, shift),
     );
-    let product = correlate_spectra(fa, &fb, (width, height), false);
+    let scale = 1.0 / (width * height) as f32;
+    let product = fft::inverse(
+        fa,
+        (width, height),
+        scale,
+        |first, band| {
+            let other = &fb[first * height..];
+            band.iter_mut().zip(other).for_each(|(x, y)| *x *= y.conj());
+        },
+        |_, _| {},
+    );
     (product, width)
 }
 

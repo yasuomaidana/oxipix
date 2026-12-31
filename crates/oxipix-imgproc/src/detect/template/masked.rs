@@ -435,9 +435,10 @@ fn run_tiles(
     if tiles.len() > 1 && rayon::current_num_threads() > 1 {
         let count = tiles.len();
         let queue = std::sync::Mutex::new(tiles.iter_mut());
+        let next = || queue.lock().unwrap_or_else(|e| e.into_inner()).next();
         let drain = || {
             let mut s = make();
-            while let Some(tile) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() {
+            while let Some(tile) = next() {
                 process_tile(&mut s, tile, job);
             }
         };
