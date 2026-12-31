@@ -16,6 +16,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   against `cv::GaussianBlur` and `cv::warpAffine` into kept `cv::Mat`s). The oxipix side stops if the kept picture is
   not the one the allocating form returns.
 - Totals of what passed, missed, failed or was not measured, out of what the request should have measured.
+- `table.py`: stores a whole run (the times and the output comparison of every cell) as
+  `docs/research/opencv-parity/results/gate/main.jsonl` and generates the tables of the READMEs from it: one row per
+  kernel for the whole library and for each crate, and every cell with both times. The states of the cells come from
+  `tally.py`, as in the report of a run. `--check` fails when a table differs from the stored results, and `--compare`
+  when the stored results and the report of the same run disagree on a cell.
+- Tests of the report, the states and the table code in `tests/`, run by CI.
 
 ### Changed
 

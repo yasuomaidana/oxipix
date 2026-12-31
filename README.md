@@ -14,8 +14,9 @@ Optional wgpu acceleration, mosaic stitching and raster-to-vector tracing sit be
 from phone photographs is one use of them, not the scope of the project.
 
 **Where it stands:** parity with OpenCV is a goal that has **not been reached**. oxipix covers a part of OpenCV, not
-all of it (no codecs, video I/O, GUI, camera calibration or DNN), and OpenCV is faster on most measured operations:
-see [Performance](#performance-against-opencv). The plans that set the scope and the speed bar,
+all of it (no codecs, video I/O, GUI, camera calibration or DNN). Where the two are measured side by side, oxipix is
+faster in most cells, but a number of kernels are still slower than OpenCV, most of them on Linux x86_64 and some by a
+large factor: see [Performance](#performance-against-opencv). The plans that set the scope and the speed bar,
 [ADR-0005](https://github.com/yasuomaidana/oxipix/blob/main/docs/adr/0005-opencv-parity-scope.md) and
 [ADR-0006](https://github.com/yasuomaidana/oxipix/blob/main/docs/adr/0006-adoption-gate.md), are still **Proposed**.
 
@@ -309,118 +310,220 @@ Runnable programs are in [`examples/`](https://github.com/yasuomaidana/oxipix/tr
 
 ## Performance against OpenCV
 
-> **Indicative numbers, not release-gate results.** Measured 2026-12-15 on one Apple M3 (8 threads, macOS,
-> aarch64) against OpenCV 5.1.0 (Homebrew build with the KleidiCV 26.09 and carotene HALs, TBB). The load average was
-> below 8 at the start of the run and 5.4 at the end. Nothing here is measured on x86_64.
+The numbers of this section are generated, not typed. `comparisons/opencv-gate/table.py` computes them from the stored
+results of one run of the [`opencv-gate` workflow](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/README.md) on GitHub-hosted runners, and CI fails
+when the text between the two markers below differs from those results. The caption names the run, the commit, the
+processors, the OpenCV version, the day and the load.
 
-**Short version: OpenCV is still faster on most of what was measured.** Of 26 rows with comparable timings (the ORB row
-is excluded, `find_contours` was not measured), oxipix is within 1.05x of OpenCV or faster on **10 on one thread** and
-**8 on all threads**; it is slower on 16 and 18. In the size sweep it is within 1.05x or faster in 10 of 24 cells on one
-thread and 5 of 24 on all threads. Some of these rows are `not checked`. The largest gaps are the median filter (5.5x to
-12x in the size sweep; 7.3x on one thread and 34x on all threads on the small photograph), the distance transform (3.9x
-on all threads), erosion (3.7x), bilateral filtering (3.7x on one thread) and, on all threads, the unthreaded
-`convert_scale` (5.75x). `pyr_down`, FAST and FAST + BRIEF + matching, the slowest rows of the 2026-12-05 table, are now
-at or ahead of OpenCV on one thread.
+How to read the table:
 
-Both sides do the same work: a 5x5 Gaussian window, a bilateral spatial sigma of 2, a Laplacian with the `ksize = 1` stencil (after a 7x7 Gaussian pre-blur on both sides) and the exact Euclidean distance transform (`DIST_MASK_PRECISE`).
+- A ratio is oxipix time divided by OpenCV time, computed from the unrounded times: below 1 oxipix is faster, above 1
+  it is slower.
+- **1T** is oxipix in a one-thread rayon pool against `cv::setNumThreads(1)`, in process CPU time. **all** is oxipix
+  with `parallel` against OpenCV's default threads, in wall-clock time. It covers every way the harness calls a
+  kernel with all threads: inside a rayon pool, from outside any pool and, for the median filter and `remap`, with
+  calls 2 ms apart.
+- Each kernel is measured at several picture sizes between 256x256 and 3840x2160 (column `Sizes`); the `page_*`
+  kernels on A4 pages at 150 and 300 dpi and on a 12 MP photo, with the parameters of a document pipeline. Every
+  cell, with both times, is in
+  [`main.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/research/opencv-parity/results/gate/main.md).
+- A time is the lower quartile of at least 9 interleaved rounds, and a round is the median of up to 30 samples. Both
+  sides read the same input bytes and allocate a fresh output on every call; the `*_into` kernels write into a
+  picture that both sides keep from call to call. Image decoding is not timed.
+- A cell **passes** at a ratio of at most 1.05. A cell above 1.05 is measured a second time. It is a **miss**, in
+  bold, unless the second time is at most 1.05; then it is **unconfirmed**, marked `?`, which is neither a pass nor a
+  miss, because the better of two measurements is biased towards a pass. A cell at or below 1.05 gets no second
+  look, so the counts still lean towards a pass.
+- A number of the kernel table is the largest ratio among the cells in the worst state of that build and thread
+  setting: a miss if there is one, else an unconfirmed cell, else a pass. In brackets are the cells without a
+  verdict: `n/a` (the measured commit lacks the operation), `missing` (no result), `skipped` (left out on that
+  platform), `≠` (the two sides did different work), `OpenCV error`. They count as not measured, and the lines under
+  "Not measured" name them with the reason. `**error**` is an error of oxipix.
+- **Speed (5 %)** takes every timed cell of the kernel on every platform: `faster` if all pass below 1.0, `parity`
+  if all pass, otherwise the number of cells in each other state.
+- **Output** compares the whole outputs of the `page_*` kernels with OpenCV's against one rule per kernel (identical,
+  or every sample within 12 grey levels; the rules are in
+  [`accuracy.py`](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/accuracy.py)). `—` is a kernel without such a rule. Its two
+  sides are only checked by a coarse fingerprint (the same size and a mean within 2 grey levels or 5 %, or a count
+  within 25 %), which is not pixel-for-pixel parity. `‡` marks a kernel for which OpenCV itself gives two answers,
+  one with one thread and one with all.
+- `≈` after a name: OpenCV has no single function for it, so its side is the nearest pipeline of several calls, and
+  the ratio compares two ways to one result.
+- macOS is measured twice: the default build, which has the `apple-pool` feature, and a build without that feature.
+- Hosted runners are shared virtual machines. A ratio moves by a few percent from one run to the next, and the jobs
+  of one platform can run on different processors (the caption lists them).
 
-Times are median wall-clock milliseconds, without image decoding. `ratio` is oxipix time divided by OpenCV time:
-below 1 oxipix is faster, above 1 it is slower. **One thread** is oxipix in a one-thread rayon pool against
-`cv::setNumThreads(1)`, both allocating a fresh output on every call. **All threads** is oxipix with `parallel` on the
-default rayon pool against OpenCV's default 8 threads; there OpenCV reuses its output buffer and oxipix allocates one.
-Kernels without a threaded path, and outputs under 262,144 elements, run on one thread in both columns. The measured
-oxipix source is commit `3834b7c` (0.2.1, without the optional fat-LTO build).
+<!-- opencv-gate:summary:begin -->
+Measured by [`opencv-gate` run 52914324555](https://github.com/yasuomaidana/oxipix/actions/runs/52914324555) on GitHub-hosted runners, oxipix at commit `49a4b89`. Generated by `comparisons/opencv-gate/table.py` from `docs/research/opencv-parity/results/gate/main.jsonl`; do not edit by hand.
 
-**Output fingerprint** is not a speed verdict. It compares only the output size and mean value (within 2 grey levels or
-5 %), or the element count (within 25 %; 35 % for matches). `match` is therefore not pixel-for-pixel parity. `not
-checked` means the harness has no fingerprint for that result (a float map, a list, a number, or an `Option` wrapper),
-so equal work is not confirmed.
+- **Linux arm64**: Neoverse-N2, 4 threads (5 of 5 jobs); OpenCV 5.1.0; rustc 1.101.0 (4fe83d837 2026-12-22); measured 2026-12-31; 5 jobs; load average before measuring 2.0 to 2.5, highest during a cell 3.5.
+- **Linux x86_64**: AMD EPYC 7763 64-Core Processor, 4 threads (2 of 5 jobs); AMD EPYC 9V74 80-Core Processor, 4 threads (1 of 5 jobs); INTEL(R) XEON(R) PLATINUM 8573C, 4 threads (1 of 5 jobs); Intel(R) Xeon(R) 6975P-C, 4 threads (1 of 5 jobs); OpenCV 5.1.0; rustc 1.101.0 (4fe83d837 2026-12-22); measured 2026-12-31; 5 jobs; load average before measuring 2.4 to 2.8, highest during a cell 3.2.
+- **macOS arm64**: Apple M1 (Virtual), 3 threads (5 of 5 jobs); OpenCV 5.1.0; rustc 1.101.0 (4fe83d837 2026-12-22); measured 2026-12-31; 5 jobs; load average before measuring 3.4 to 4.0, highest during a cell 4.0.
 
-**Speed (5 %)** is derived from the two ratios of a row alone: `faster` if both are below 1.0, otherwise `parity` if both
-are at most 1.05, otherwise `slower:` followed by the ratios above 1.05 (`1T` is one thread, `all` is all threads). `-`
-means not measured.
+Timed kernels: 124. Pass (at most 1.05 of OpenCV's time) in every cell on every platform: **78**, of which faster than OpenCV in every cell: 68. With at least one miss or error: **40**. Without a miss, and with at least one cell that is unconfirmed or not measured: 6.
 
-### Tutorial-sized inputs (ms)
+| Build | Threads | Timed cells | pass | unconfirmed | miss | error | not measured |
+|---|---|---:|---:|---:|---:|---:|---:|
+| macOS arm64 | 1 thread | 506 | 495 | 2 | 4 | 0 | 5 |
+| macOS arm64 | all threads | 865 | 826 | 14 | 15 | 0 | 10 |
+| macOS arm64, no `apple-pool` | 1 thread | 506 | 495 | 2 | 4 | 0 | 5 |
+| macOS arm64, no `apple-pool` | all threads | 865 | 817 | 19 | 19 | 0 | 10 |
+| Linux arm64 | 1 thread | 506 | 496 | 1 | 4 | 0 | 5 |
+| Linux arm64 | all threads | 865 | 851 | 0 | 4 | 0 | 10 |
+| Linux x86_64 | 1 thread | 506 | 454 | 0 | 47 | 0 | 5 |
+| Linux x86_64 | all threads | 865 | 798 | 0 | 57 | 0 | 10 |
 
-| Operation (oxipix / OpenCV) | Input | 1 thread: oxipix | OpenCV | ratio | All threads: oxipix | OpenCV | ratio | Speed (5 %) | Output fingerprint |
-|---|---|---:|---:|---:|---:|---:|---:|---|---|
-| `arith::add_weighted` / `addWeighted` | 320x240 RGB | 0.064 | 0.038 | 1.68 | 0.064 | 0.022 | 2.91 | slower: 1T 1.68, all 2.91 | not checked (a) |
-| `arith::convert_scale` / `convertTo` | 600x400 RGB | 0.136 | 0.064 | 2.12 | 0.138 | 0.024 | 5.75 | slower: 1T 2.12, all 5.75 | match |
-| `quality::psnr` / PSNR | 868x600 grey | 0.018 | 0.147 | 0.12 | 0.019 | 0.093 | 0.20 | faster | not checked (a, b) |
-| `quality::ssim` / SSIM, 11x11 | 868x600 grey | 5.549 | 3.080 | 1.80 | 5.560 | 3.086 | 1.80 | slower: 1T 1.80, all 1.80 | not checked (a, b) |
-| `features::fast` / `FAST` | 868x600 grey | 0.280 | 0.574 | 0.49 | 0.222 | 0.565 | 0.39 | faster | match (c); indicative, measured under load |
-| `orb::orb_detect_and_compute` / `ORB` | 868x600 grey | 3.835 | 5.690 | 0.67 | 3.498 | 6.132 | 0.57 | faster | match (d); indicative, measured at a load of 28 |
-| FAST + BRIEF + matching / same | 868x600 vs 856x593 grey | 2.091 | 2.362 | 0.89 | 1.554 | 2.310 | 0.67 | faster | match (e) |
-| `warp::warp_perspective` / `warpPerspective` | 640x480 RGB | 0.887 | 0.590 | 1.50 | 0.272 | 0.132 | 2.06 | slower: 1T 1.50, all 2.06 | match |
-| `otsu_level` + `threshold_binary` / `THRESH_OTSU` | 384x303 grey | 0.036 | 0.030 | 1.20 | 0.037 | 0.032 | 1.16 | slower: 1T 1.20, all 1.16 | match |
-| `threshold::in_range_hsv` / `cvtColor` + `inRange` | 320x240 RGB | 0.318 | 0.125 | 2.54 | 0.283 | 0.125 | 2.26 | slower: 1T 2.54, all 2.26 | match |
-| `equalize::equalize_hist` / `equalizeHist` | 868x600 grey | 0.331 | 0.255 | 1.30 | 0.327 | 0.530 | 0.62 | slower: 1T 1.30 | match |
-| `morph::erode` 5x5 / `erode` | 384x303 grey | 0.037 | 0.010 | 3.70 | 0.037 | 0.010 | 3.70 | slower: 1T 3.70, all 3.70 | match |
-| `morph::top_hat` 7x7 / `morphologyEx` | 384x303 grey | 0.069 | 0.028 | 2.46 | 0.070 | 0.028 | 2.50 | slower: 1T 2.46, all 2.50 | match |
-| `distance::euclidean` / `distanceTransform` | 384x303 mask | 0.993 | 0.629 | 1.58 | 0.982 | 0.251 | 3.91 | slower: 1T 1.58, all 3.91 | not checked (a) |
-| `contours::find_contours` / `findContours` | 560x420 mask | not measured | 0.158 | - | not measured | 0.132 | - | - | - |
-| `blur::box_blur` 5x5 / `blur` | 451x300 RGB | 0.230 | 0.239 | 0.96 | 0.112 | 0.239 | 0.47 | faster | match |
-| `blur::gaussian_blur` 1.1 / `GaussianBlur` | 451x300 RGB | 0.229 | 0.198 | 1.16 | 0.112 | 0.080 | 1.40 | slower: 1T 1.16, all 1.40 | match |
-| `median::median_blur` 5x5 / `medianBlur` | 451x300 RGB | 3.238 | 0.442 | 7.33 | 3.238 | 0.096 | 33.73 | slower: 1T 7.33, all 33.73 | match |
-| `bilateral::bilateral_filter` d=5 / `bilateralFilter` | 451x300 RGB | 3.004 | 0.807 | 3.72 | 0.683 | 0.437 | 1.56 | slower: 1T 3.72, all 1.56 | match |
-| `filter2d::filter2d` 5x5 / `filter2D` | 451x300 RGB | 0.789 | 0.662 | 1.19 | 0.285 | 0.662 | 0.43 | slower: 1T 1.19 | match |
-| Gaussian + `gradient::laplacian` / `Laplacian` | 868x600 grey | 0.803 | 0.734 | 1.09 | 0.659 | 0.463 | 1.42 | slower: 1T 1.09, all 1.42 | match |
-| `gradient::sobel_x` + `scale_abs` / `Sobel` | 868x600 grey | 0.098 | 0.142 | 0.69 | 0.098 | 0.141 | 0.70 | faster | match |
-| `canny::canny` / `GaussianBlur` + `Canny` | 868x600 grey | 1.817 | 2.260 | 0.80 | 1.728 | 0.702 | 2.46 | slower: all 2.46 | match |
-| Canny + `hough::hough_lines` / `HoughLines` | 868x600 grey | 6.052 | 6.535 | 0.93 | 6.045 | 2.292 | 2.64 | slower: all 2.64 | match |
-| `hough::hough_circles` / `HoughCircles` | 384x303 grey | 0.914 | 3.957 | 0.23 | 0.916 | 1.370 | 0.67 | faster | not checked (a, f) |
-| `pyramid::pyr_down` x3 / `pyrDown` | 451x300 RGB | 0.039 | 0.045 | 0.87 | 0.040 | 0.035 | 1.14 | slower: all 1.14 | match |
-| `warp::warp_affine` / `warpAffine` | 512x512 RGB | 0.669 | 0.265 | 2.52 | 0.204 | 0.078 | 2.62 | slower: 1T 2.52, all 2.62 | match |
-| `template::match_template` SSE / `TM_SQDIFF` | 451x300 vs 40x40 grey | 1.071 | 1.637 | 0.65 | 1.069 | 0.895 | 1.19 | slower: all 1.19 | not checked (a) |
+Whole outputs compared (kernel, size and build): 524; 524 pass, 0 miss, 0 error, 0 not measured.
 
-Notes:
+Not measured:
 
-- (a) No comparable fingerprint on one or both sides.
-- (b) The OpenCV side is the PSNR or SSIM formula written with OpenCV primitives, not a dedicated OpenCV function, and
-  the second input is blurred by each side's own library. The PSNR figure is not stable: an optimised build of the same
-  code (fat LTO, `target-cpu=native`) measured 0.160 ms instead of 0.022 ms.
-- (c) The harness flags this row `mismatch` because another library it measures finds fewer corners; oxipix (2095
-  corners) and OpenCV (2091) agree.
-- (d) Full ORB on both sides with default parameters; the output is equal to OpenCV's keypoint for keypoint (see the ORB section). The machine was far above the ADR-0006 load limit, so these figures are indicative; the controlled gate figures, for 256x256, 1080p and 4K on three platforms, are in `docs/research/opencv-parity/results/gate/orb.md`.
-- (e) Compares the number of matches that agree with the known shift; the BRIEF test patterns differ.
-- (f) The circle thresholds do not mean exactly the same in both implementations.
+- time, Linux arm64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, Linux x86_64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, macOS arm64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, macOS arm64, no `apple-pool`, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- 28 kernel and size pairs are compared and not timed on purpose: the odd width 1241x1754 and `page_panorama_apart`. They have no row of times.
 
-### Size sweep, one thread (ms)
+| Kernel | Sizes | macOS arm64: 1T | macOS arm64: all | macOS arm64, no `apple-pool`: 1T | macOS arm64, no `apple-pool`: all | Linux arm64: 1T | Linux arm64: all | Linux x86_64: 1T | Linux x86_64: all | Speed (5 %) | Output |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `adaptive_threshold` | 5 | 0.63 | 0.56 | 0.63 | 0.55 | 0.74 | 0.67 | 0.60 | 0.58 | faster | — |
+| `add_weighted_37` | 5 | 0.80 | 0.86 | 0.83 | 1.13 ? | 0.79 | 0.83 | **16.09** | **13.49** | miss 12, unconfirmed 2 of 48 cells | — |
+| `add_weighted_general` | 5 | 0.96 | 0.93 | 0.98 | 1.16 ? | 0.84 | 0.88 | **16.18** | **12.92** | miss 12, unconfirmed 2 of 48 cells | — |
+| `add_weighted_half` | 5 | 0.32 | 0.55 | 0.35 | 0.62 | 0.29 | 0.79 | 0.52 | 0.77 | faster | — |
+| `approx_poly` | 6 | 0.21 | 0.21 | 0.22 | 0.22 | 0.31 | 0.31 | 0.38 | 0.39 | faster | — |
+| `approx_poly_dense` | 2 | 0.31 | 0.31 | 0.30 | 0.30 | 0.41 | 0.41 | 0.34 | 0.34 | faster | — |
+| `area_1_2_c1` | 4 | 1.01 | 0.94 | 1.02 | 1.10 ? | 1.03 | 0.87 | 0.996 | 0.61 | unconfirmed 1 of 40 cells | — |
+| `area_1_2_c4` | 4 | **1.06** | 1.01 | 1.04 | **1.0503** | 0.88 | 0.90 | 0.75 | 0.81 | miss 2 of 40 cells | — |
+| `area_1_4_c1` | 4 | 0.73 | 0.61 | 0.74 | 0.59 | 0.94 | 0.94 | 0.78 | 0.69 | faster | — |
+| `area_1_4_c4` | 4 | 1.12 ? | 0.51 | 1.10 ? | 0.98 | 0.71 | 0.29 | 0.52 | 0.46 | unconfirmed 2 of 40 cells | — |
+| `area_3_4_c1` | 4 | 0.05 | 0.06 | 0.05 | 0.07 | 0.38 | 0.39 | 0.84 | 0.80 | faster | — |
+| `area_3_4_c4` | 4 | 0.22 | 0.27 | 0.21 | 0.28 | 0.64 | 0.62 | 0.49 | 0.47 | faster | — |
+| `area_9_20_c1` | 4 | 0.04 | 0.04 | 0.04 | 0.05 | 0.32 | 0.32 | 0.64 | 0.64 | faster | — |
+| `area_9_20_c4` | 4 | 0.16 | 0.18 | 0.16 | 0.18 | 0.56 | 0.48 | 0.45 | 0.41 | faster | — |
+| `bilateral_gray` | 5 | 0.70 | 1.26 ? | 0.68 | 1.18 ? | 0.68 | **1.21** | **2.45** | **2.36** | miss 14, unconfirmed 4 of 48 cells | — |
+| `bilateral_rgb` | 5 | 0.96 | 1.01 | 0.97 | 1.01 | 0.65 | 0.64 | **3.79** | **3.79** | miss 12 of 48 cells | — |
+| `canny` | 6 | 0.40 | 0.75 | 0.40 | 0.78 | 0.42 | 0.89 | 0.90 | **1.14** | miss 1 of 72 cells | — |
+| `canny_hough` | 6 | 0.45 | 0.65 | 0.48 | 0.68 | 0.64 | 0.83 | 0.65 | 0.68 | faster | — |
+| `clahe` | 2 | 0.52 | 1.12 ? | 0.51 | **1.16** | 0.64 | 0.95 | 0.64 | 0.84 | miss 1, unconfirmed 1 of 24 cells | — |
+| `contours_dense` | 2 | 0.31 | 0.33 | 0.31 | 0.31 | 0.35 | 0.39 | 0.40 | 0.45 | faster | — |
+| `contours_external` | 6 | 0.55 | 0.54 | 0.50 | 0.50 | 0.40 | 0.41 | 0.57 | 0.57 | faster | — |
+| `contours_tree` | 6 | 0.76 | 0.76 | 0.78 | 0.78 | 0.69 | 0.69 | 0.96 | 0.86 | faster | — |
+| `convert_scale` | 6 | 0.57 | 0.85 | 0.58 | 0.99 | 0.75 | 0.77 | 0.98 | 0.59 | faster | — |
+| `distance_blobs` | 6 | 0.53 | 0.64 | 0.53 | 0.69 | 0.69 | 0.79 | 0.53 | 0.75 | faster | — |
+| `distance_coins` | 6 | 0.63 | 0.98 | 0.60 | 1.02 | 0.70 | 0.82 | 0.53 | 0.77 | parity | — |
+| `equalize_hist` | 6 | 0.70 | 0.65 | 0.73 | 0.70 | 0.94 | 0.89 | 0.98 | 0.99 | faster | — |
+| `fast` | 2 | 0.60 | 0.34 | 0.60 | 0.32 | 0.56 | 0.42 | 0.80 | 0.57 | faster | — |
+| `filter2d_box_gray` | 5 | 0.35 | 0.37 | 0.36 | 0.37 | 0.23 | 0.23 | 0.61 | 0.61 | faster | — |
+| `filter2d_box_rgb` | 5 | 0.22 | 0.22 | 0.23 | 0.23 | 0.17 | 0.17 | 0.50 | 0.37 | faster | — |
+| `filter2d_sharpen_rgb` | 5 | 0.57 | 0.64 | 0.56 | 0.67 | 0.36 | 0.36 | 0.77 | 0.64 | faster | — |
+| `gaussian10_rgb` | 6 | 0.37 | 0.37 | 0.37 | 0.47 | 0.26 | 0.98 | 0.57 | **1.08** | miss 2 of 72 cells | — |
+| `gaussian10_rgb_into` | 6 | 0.38 | 1.01 | 0.38 | 0.99 | 0.26 | 0.99 | 0.63 | **1.24** | miss 2 of 72 cells | — |
+| `gaussian11r2_rgb` | 6 | 0.39 | 0.82 | 0.39 | 0.84 | 0.26 | 0.98 | 0.62 | **1.21** | miss 2 of 72 cells | — |
+| `gaussian11r2_rgb_into` | 6 | 0.40 | 0.38 | 0.37 | 0.40 | 0.26 | 0.99 | 0.59 | **1.08** | miss 2 of 72 cells | — |
+| `gaussian14_gray` | 6 | 0.31 | 0.37 | 0.30 | 0.37 | 0.23 | 0.81 | 0.48 | 0.80 | faster | — |
+| `gaussian14_gray_into` | 6 | 0.31 | 0.68 | 0.31 | 0.67 | 0.23 | 0.81 | 0.49 | 0.86 | faster | — |
+| `gaussian25_rgb` | 6 | 0.25 | 0.47 | 0.25 | 0.47 | 0.23 | 0.23 | 0.47 | 0.46 | faster | — |
+| `gaussian25_rgb_into` | 6 | 0.26 | 0.41 | 0.27 | 0.41 | 0.23 | 0.23 | 0.47 | 0.49 | faster | — |
+| `hough_circles` | 5 | 0.25 | 0.44 | 0.26 | 0.44 | 0.34 | 0.80 | 0.67 | **1.17** | miss 2 of 48 cells | — |
+| `hough_lines` | 6 | 0.51 | 0.59 | 0.51 | 0.61 | 0.78 | 0.80 | 0.61 | 0.54 | faster | — |
+| `in_range_hsv` | 6 | 0.77 | 0.87 | 0.74 | 0.83 | 0.61 | 0.17 | **1.20** | 0.55 | miss 1 of 56 cells | — |
+| `laplaciansharpen` | 2 | 0.60 | 1.17 ? | 0.60 | 1.13 ? | 0.44 | 0.52 | **1.29** | **1.60** | miss 6, unconfirmed 3 of 24 cells | — |
+| `match_t128` | 5 | 0.52 | 0.58 | 0.54 | 0.56 | 0.56 | 0.49 | **1.68** | **1.21** | miss 6 of 48 cells | — |
+| `match_t40` | 5 | 0.65 | 0.62 | 0.63 | 0.55 | 0.70 | 0.55 | **2.19** | **1.56** | miss 9 of 48 cells | — |
+| `median3_rgb` | 4 | 0.98 | **1.46** | 1.01 | **1.51** | 0.93 | 0.99 | 0.69 | 0.57 | miss 12, unconfirmed 1 of 80 cells | — |
+| `median5_rgb` | 4 | 0.44 | 0.60 | 0.45 | 0.60 | 0.47 | 0.47 | 0.53 | 0.24 | faster | — |
+| `morph_blackhat_2` | 5 | 0.81 | 0.72 | 0.82 | 0.91 | 0.91 | 0.61 | **1.09** | 0.75 | miss 1 of 48 cells | — |
+| `morph_close_2` | 5 | 0.84 | 0.74 | 0.86 | 0.92 | 0.89 | 0.61 | **1.16** | 0.74 | miss 1 of 48 cells | — |
+| `morph_dilate_15` | 5 | 0.61 | 0.47 | 0.60 | 0.70 | 0.64 | 0.41 | 0.78 | 0.66 | faster | — |
+| `morph_dilate_5` | 5 | 1.01 | 0.73 | **1.06** | 0.73 | 0.84 | 0.55 | 0.95 | 0.74 | miss 1 of 48 cells | — |
+| `morph_erode_1` | 5 | 0.61 | 0.51 | 0.61 | 0.53 | 0.79 | 0.69 | **1.06** | 0.62 | miss 1 of 48 cells | — |
+| `morph_erode_10` | 5 | 0.72 | 0.60 | 0.73 | 0.78 | 0.79 | 0.50 | 0.96 | 0.80 | faster | — |
+| `morph_erode_15` | 5 | 0.67 | 0.49 | 0.68 | 0.66 | 0.63 | 0.41 | 0.79 | 0.67 | faster | — |
+| `morph_erode_2` | 5 | 0.90 | 0.73 | 0.89 | 0.74 | 0.85 | 0.50 | **1.15** | 0.71 | miss 1 of 48 cells | — |
+| `morph_erode_25` | 5 | 0.55 | 0.46 | 0.55 | 0.46 | 0.42 | 0.32 | 0.84 | 0.79 | faster | — |
+| `morph_erode_5` | 5 | **1.24** | 0.69 | **1.27** | 0.68 | 0.83 | 0.55 | 0.94 | 0.73 | miss 2 of 48 cells | — |
+| `morph_erode_7` | 5 | 0.85 | 0.65 | 0.83 | 0.65 | 0.78 | 0.49 | 0.87 | 0.71 | faster | — |
+| `morph_gradient_2` | 5 | 0.82 | 0.70 | 0.82 | 0.71 | 0.42 | 0.39 | 0.36 | 0.32 | faster | — |
+| `morph_open_15` | 5 | 0.58 | 0.52 | 0.57 | 0.61 | 0.71 | 0.44 | 0.79 | 0.70 | faster | — |
+| `morph_open_5` | 5 | 0.95 | 0.69 | 0.94 | 0.68 | 0.88 | 0.62 | 0.98 | 0.76 | faster | — |
+| `morph_tophat_15` | 5 | 0.60 | 0.45 | 0.58 | 0.49 | 0.72 | 0.45 | 0.79 | 0.70 | faster | — |
+| `morph_tophat_5` | 5 | 0.95 | 0.77 | 0.95 | 0.78 | 0.88 | 0.62 | 0.96 | 0.78 | faster | — |
+| `otsu` | 5 | 0.78 | 0.78 | 0.77 | 0.80 | 0.98 | 1.02 | 0.90 | 0.92 | parity | — |
+| `page_box15` | 3 | 0.44 | 0.24 | 0.43 | 0.27 | 0.66 | 0.23 | 0.77 | 0.45 | faster | pass |
+| `page_clahe` | 3 | 0.53 | 0.79 | 0.53 | 0.79 | 0.65 | 0.86 | 0.62 | 0.76 | faster | pass |
+| `page_close1` | 3 | 0.82 | 0.45 | 0.90 | 0.38 | 0.78 | 0.07 | **1.08** | 0.09 | miss 1 of 36 cells | pass |
+| `page_components4` | 3 | 0.20 | 0.33 | 0.20 | 0.32 | 0.29 | 0.56 | 0.21 | 0.41 | faster | pass |
+| `page_components8` | 3 | 0.23 | 0.39 | 0.23 | 0.40 | 0.38 | 0.63 | 0.29 | 0.50 | faster | pass |
+| `page_contours` | 3 | 0.48 | 0.46 | 0.51 | 0.46 | 0.47 | 0.47 | 0.58 | 0.59 | faster | pass |
+| `page_crop` ≈ | 3 | 1.01 | 1.06 ? | 1.01 | 1.07 ? | 1.05004 ? | 0.29 | 1.01 | 0.52 | unconfirmed 3 of 36 cells | pass |
+| `page_dewarp` ≈ | 3 | 0.57 | 0.57 | 0.57 | 0.57 | 0.67 | 0.69 | 0.80 | 0.83 | faster | pass |
+| `page_dhash` ≈ | 3 | 0.08 | 0.08 | 0.08 | 0.08 | 0.11 | 0.11 | 0.13 | 0.13 | faster | pass |
+| `page_drift` ≈ | 3 | 0.99 | 0.81 | 0.99 | 1.08 ? | 0.86 | 0.54 | 1.01 | 0.99 | unconfirmed 2 of 36 cells | pass |
+| `page_gray` | 3 | 0.88 | **1.42** | 0.88 | **1.29** | 0.81 | 0.84 | 0.71 | 0.75 | miss 6, unconfirmed 2 of 36 cells | pass |
+| `page_hough` | 3 | 0.48 | 0.50 | 0.44 | 0.63 | 0.76 | 0.79 | 0.57 | 0.48 | faster | pass |
+| `page_laplacian` | 3 | 0.60 | 0.83 | 0.61 | 0.83 | 0.44 | 0.51 | **1.42** | **1.46** | miss 6 of 36 cells | pass |
+| `page_measures` | 3 | 1.02 | 0.996 | 1.05 | 1.05 | 0.53 | 0.53 | 0.54 | 0.55 | parity | pass |
+| `page_median3` | 3 | 1.02 | **1.23** | 1.04 | **1.09** | 0.92 | 0.90 | 0.75 | 0.36 | miss 4, unconfirmed 5 of 36 cells | pass |
+| `page_open1` | 3 | 0.75 | 0.32 | 0.79 | 0.40 | 0.77 | 0.07 | 1.02 | 0.09 | parity | pass |
+| `page_otsu` | 3 | 0.78 | 0.79 | 0.79 | 0.79 | 0.996 | 1.04 | 0.88 | 0.94 | parity | pass |
+| `page_otsu_level` | 3 | 0.77 | 0.85 | 0.76 | 0.85 | 0.998 | 0.998 | 0.87 | 0.88 | faster | pass |
+| `page_otsu_vectorize` | 3 | 0.76 | 0.81 | 0.75 | 0.81 | 0.998 | 0.999 | 0.87 | 0.87 | faster | pass |
+| `page_overlap` ≈ | 3 | 0.11 | 0.12 | 0.12 | 0.13 | 0.12 | 0.12 | 0.09 | 0.05 | faster | pass |
+| `page_panorama` ≈ | 3 | ≠ | ≠ | ≠ | ≠ | ≠ | ≠ | ≠ | ≠ | not measured 36 of 36 cells | pass |
+| `page_panorama_apart` ≈ | 0 |  |  |  |  |  |  |  |  | not timed | pass |
+| `page_panorama_scene` ≈ | 3 | **2.98** (2 ≠) | **4.10** (4 ≠) | **2.91** (2 ≠) | **4.18** (4 ≠) | **2.41** (2 ≠) | **4.39** (4 ≠) | **3.68** (2 ≠) | **5.37** (4 ≠) | miss 12, not measured 24 of 36 cells | pass |
+| `page_phash` ≈ | 3 | 0.36 | 0.28 | 0.38 | 0.30 | 0.43 | 0.31 | 0.51 | 0.51 | faster | pass |
+| `page_planes` ≈ | 3 | 0.94 | 0.88 | 0.90 | 0.87 | 0.82 | 0.49 | 0.84 | 0.51 | faster | pass |
+| `page_resize_1_2` | 3 | 0.92 | 1.08 ? | 0.92 | **1.12** | 0.92 | 0.93 | 0.77 | 0.81 | miss 1, unconfirmed 2 of 36 cells | pass |
+| `page_resize_2_1` | 2 | 0.63 | 0.81 | 0.60 | 0.98 | 0.83 | 0.94 | 0.77 | 0.76 | faster | pass ‡ |
+| `page_resize_3_2` | 2 | 1.02 | 0.99 | 1.01 | 1.01 | 0.79 | 0.90 | 0.71 | 0.75 | parity | pass |
+| `page_skew` | 3 | 0.60 | 0.79 | 0.60 | 0.89 | 0.75 | 0.78 | 0.87 | 0.95 | faster | pass |
+| `page_stitch_across` ≈ | 3 | 0.50 | 0.38 | 0.50 | 0.38 | 0.82 | 0.45 | 0.80 | 0.45 | faster | pass |
+| `page_stitch_down` ≈ | 3 | 0.90 | 0.84 | 0.91 | 0.85 | 0.98 | 0.78 | **1.10** | 0.57 | miss 1 of 36 cells | pass |
+| `page_stitch_frames` ≈ | 3 | 0.66 | 0.98 | 0.66 | 0.98 | 0.81 | 0.62 | 0.82 | 0.48 | faster | pass |
+| `page_undistort` | 3 | 0.86 | 0.39 | 0.90 | 0.39 | **1.06** | 0.57 | **1.53** | 0.68 | miss 4 of 36 cells | pass |
+| `page_unsharp` ≈ | 3 | 0.47 | 0.38 | 0.47 | 0.43 | 0.24 | 0.18 | 0.28 | 0.22 | faster | pass |
+| `page_unwarp` | 3 | 0.54 | 0.59 | 0.50 | 0.53 | 0.67 | 0.74 | **1.07** | 1.03 | miss 1 of 36 cells | pass ‡ |
+| `page_vectorize` ≈ | 3 | 0.74 | 0.84 | 0.73 | 0.84 | 0.76 | 0.82 | 0.78 | 0.85 | faster | pass |
+| `pyrdown_c1` | 4 | 0.97 | 0.97 | 0.99 | **1.68** | 0.93 | 0.88 | 0.69 | 0.85 | miss 2 of 40 cells | — |
+| `pyrdown_c3` | 4 | 0.78 | 0.79 | 0.77 | 0.99 | 0.55 | 0.61 | 0.84 | 0.79 | faster | — |
+| `pyrup_c3` | 2 | 0.41 | 0.29 | 0.41 | 0.26 | 0.38 | 0.16 | 0.35 | 0.22 | faster | — |
+| `remap` | 4 | 0.71 | 1.04 | 0.70 | **1.10** | 0.77 | 0.84 | 0.81 | 0.98 | miss 1 of 80 cells | — |
+| `resize_exact_1_2_c1` | 4 | 0.65 | 0.61 | 0.76 | 0.77 | 0.76 | 0.75 | 1.01 | 0.85 | parity | — |
+| `resize_exact_1_2_c3` | 4 | 0.23 | 0.34 | 0.22 | 0.35 | 0.22 | 0.24 | 0.65 | 0.58 | faster | — |
+| `resize_exact_2_1_c1` | 4 | 0.53 | 0.42 | 0.57 | 0.45 | 0.41 | 0.37 | 0.98 | **1.27** | miss 1 of 40 cells | — |
+| `resize_exact_2_1_c3` | 4 | 0.50 | 0.38 | 0.52 | 0.44 | 0.38 | 0.45 | 0.57 | 0.76 | faster | — |
+| `resize_exact_5_6_c1` | 4 | 0.34 | 0.27 | 0.34 | 0.30 | 0.28 | 0.26 | 0.94 | **1.24** | miss 1 of 40 cells | — |
+| `resize_exact_5_6_c3` | 4 | 0.29 | 0.30 | 0.28 | 0.28 | 0.17 | 0.17 | 0.46 | 0.71 | faster | — |
+| `resize_kleidi_1_2_c1` | 4 | **1.07** | 0.94 | **1.09** | 0.92 | 1.02 | 0.89 | 0.70 | 0.67 | miss 2 of 40 cells | — |
+| `resize_kleidi_1_2_c3` | 4 | 1.03 | 0.97 | 1.02 | 1.02 | 0.97 | 0.92 | 0.82 | 0.51 | parity | — |
+| `resize_kleidi_2_1_c1` | 4 | 1.051 ? | 1.32 ? | 1.07 ? | **1.31** | 0.87 | 0.85 | 0.44 | 0.62 | miss 1, unconfirmed 4 of 40 cells | — |
+| `resize_kleidi_2_1_c3` | 4 | 0.83 | 0.77 | 0.84 | 0.84 | 0.83 | 0.91 | 0.65 | 0.67 | faster | — |
+| `resize_kleidi_3_2_c1` | 4 | 0.71 | 0.99 | 0.71 | 0.99 | 0.68 | 0.87 | 0.42 | 0.58 | faster | — |
+| `resize_kleidi_3_2_c3` | 4 | 0.88 | 0.84 | 0.90 | 0.87 | 0.80 | 0.87 | 0.76 | 0.76 | faster | — |
+| `resize_kleidi_3_4_c1` | 4 | 0.92 | 0.81 | 0.99 | 0.87 | 0.79 | 0.75 | 0.49 | 0.62 | faster | — |
+| `resize_kleidi_3_4_c3` | 4 | 0.87 | 1.04 | 0.90 | **1.052** | 0.78 | 0.83 | 0.72 | 0.65 | miss 1 of 40 cells | — |
+| `sobel_x` | 2 | 0.35 | 0.33 | 0.35 | 0.34 | 0.26 | 0.24 | 0.93 | 0.71 | faster | — |
+| `ssim` | 6 | 0.83 | 0.49 | 0.83 | 0.49 | 0.37 | 0.24 | 1.02 | 0.74 | parity | — |
+| `undistort` | 2 | 0.83 | 0.62 | 0.83 | 0.63 | **1.14** | 0.68 | **1.56** | 0.60 | miss 4 of 24 cells | — |
+| `unsharp` | 2 | 0.43 | 1.09 ? | 0.43 | 1.08 ? | 0.30 | 0.86 | 0.43 | 0.71 | unconfirmed 4 of 24 cells | — |
+| `warp_affine` | 3 | 0.46 | 0.72 | 0.46 | 0.73 | 0.58 | 0.68 | 1.03 | 0.86 | parity | — |
+| `warp_blur` | 3 | 0.35 | 0.53 | 0.34 | 0.49 | 0.43 | 0.51 | 0.85 | 0.81 | faster | — |
+| `warp_blur_into` | 3 | 0.36 | 0.58 | 0.38 | 0.43 | 0.33 | 0.39 | 0.74 | 0.70 | faster | — |
+| `warp_perspective` | 3 | 0.51 | 0.64 | 0.51 | 0.64 | 0.61 | 0.65 | 0.93 | 0.89 | faster | — |
+<!-- opencv-gate:summary:end -->
 
-| Operation | 640x480: oxipix / OpenCV (ratio) | 1920x1080 | 3840x2160 |
-|---|---:|---:|---:|
-| Gaussian blur 1.1, RGB | 0.501 / 0.435 (1.15) | 3.353 / 2.905 (1.15) | 13.866 / 12.069 (1.15) |
-| Sobel x, grey | 0.059 / 0.087 (0.68) | 0.368 / 0.541 (0.68) | 1.901 / 2.394 (0.79) |
-| Canny with blur, grey | 1.034 / 1.279 (0.81) | 5.950 / 6.801 (0.87) | 25.494 / 33.673 (0.76) |
-| Median 5x5, RGB | 7.128 / 0.925 (7.71) | 48.313 / 5.797 (8.33) | 195.231 / 26.815 (7.28) |
-| Erode 5x5, grey | 0.077 / 0.025 (3.08) | 0.462 / 0.175 (2.64) | 2.105 / 0.725 (2.90) |
-| Bilateral d=5, RGB | 6.799 / 1.820 (3.74) | 46.642 / 12.959 (3.60) | 188.023 / 50.777 (3.70) |
-| Warp affine, RGB | 0.739 / 0.307 (2.41) | 4.938 / 4.750 (1.04) | 22.011 / 9.098 (2.42) |
-| pyrDown, RGB (g) | 0.055 / 0.071 (0.77) | 0.335 / 0.606 (0.55) | 2.442 / 2.503 (0.98) |
+The kernel names are those of the harness: [`cells.py`](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/cells.py) lists them with their
+sizes, [`cpp/`](https://github.com/yasuomaidana/oxipix/tree/main/comparisons/opencv-gate/cpp) has the OpenCV call of
+each and [`src/cases/`](https://github.com/yasuomaidana/oxipix/tree/main/comparisons/opencv-gate/src/cases) the oxipix
+call. A number at the end of a `morph_` name is the radius of the window. The `page_*` kernels are the functions of
+`imgproc`, `mosaic` and `vectorize` on whole pages; the
+[harness README](https://github.com/yasuomaidana/oxipix/blob/main/comparisons/opencv-gate/README.md#pages) has the OpenCV pipeline of each.
 
-### Size sweep, all threads (ms)
-
-| Operation | 640x480: oxipix / OpenCV (ratio) | 1920x1080 | 3840x2160 |
-|---|---:|---:|---:|
-| Gaussian blur 1.1, RGB | 0.215 / 0.161 (1.34) | 0.932 / 0.825 (1.13) | 3.299 / 3.734 (0.88) |
-| Sobel x, grey | 0.059 / 0.086 (0.69) | 0.370 / 0.431 (0.86) | 1.960 / 1.834 (1.07) |
-| Canny with blur, grey | 1.041 / 0.460 (2.26) | 5.155 / 2.561 (2.01) | 20.020 / 10.569 (1.89) |
-| Median 5x5, RGB | 2.428 / 0.205 (11.84) | 14.832 / 1.495 (9.92) | 63.251 / 11.451 (5.52) |
-| Erode 5x5, grey | 0.078 / 0.025 (3.12) | 0.462 / 0.173 (2.67) | 2.139 / 0.715 (2.99) |
-| Bilateral d=5, RGB | 1.441 / 0.764 (1.89) | 10.598 / 2.951 (3.59) | 39.607 / 11.131 (3.56) |
-| Warp affine, RGB | 0.223 / 0.083 (2.69) | 1.132 / 1.528 (0.74) | 6.635 / 2.281 (2.91) |
-| pyrDown, RGB (g) | 0.056 / 0.030 (1.87) | 0.112 / 0.360 (0.31) | 0.780 / 0.568 (1.37) |
-
-The sweep scales two photographs to each size; the two sides use their own resize filters. Both sides use a 5x5 Gaussian window and a bilateral spatial sigma of 2.
-(g) `pyr_down` row: ratios only, from the OXI-130 gate run (`bench/opencv-gate` harness, Apple M3, lower quartile of 9 interleaved rounds, 1080p and 4K, 3 channels, OpenCV 5.1.0; **indicative**: the machine load was 12 to 35, above the ADR-0006 limit of 10). The all-thread ratios use the work-stealing pool with 32 KB stripes. The same run gives r from 0.37 to 1.00 for 1 and 4 channels at every size (1 channel all-thread: 0.66 at 1080p, 0.68 at 4K); the rayon fallback without `apple-pool` misses at 1 channel (1.13 at 1080p). It is bit-exact with `cv::pyrDown`; the sweep row and the 451x300 row above were re-timed on 2026-12-15 at load 6 to 10.6 (`3834b7c`); the 640x480 all-thread cell (2.00, 0.056 ms against 0.028 ms) is a loss that the gate run did not cover and is not explained here.
-All sweep rows pass the output fingerprint check.
-
-Operations in the inventory above that have no row here are **not measured** against OpenCV, among them
-`find_contours`, `approx_poly_dp`, CLAHE, sharpening, `undistort`, `remap`, connected components, perceptual hashes,
-phase correlation, dilation and the other compound morphology, and everything in `mosaic` and `vectorize`.
-
-The harness is `comparisons/opencv` in [rust-cv-guide](https://github.com/yasuomaidana/rust-cv-guide); how to
-reproduce is in [`docs/04_BENCHMARK_METHODOLOGY.md`](https://github.com/yasuomaidana/oxipix/blob/main/docs/04_BENCHMARK_METHODOLOGY.md).
+**Not measured** by this workflow: `quality::psnr`, `gradient::laplacian`, and ORB, BRIEF and matching on their own.
+ORB, phase correlation and the warps have earlier measurements of their own in
+[`results/gate/`](https://github.com/yasuomaidana/oxipix/tree/main/docs/research/opencv-parity/results/gate). Earlier
+versions of this section had a table timed by hand on one Apple M3 (last at commit `3834b7c`); it had no stored
+source and was removed.
 
 ### GPU against the threaded CPU kernels
 
@@ -441,8 +544,8 @@ and are not repeated here. Details:
 
 ## Known limitations
 
-- Only part of OpenCV is covered, and most measured operations are slower than OpenCV (above). Nothing has passed the
-  proposed adoption gate as a release result.
+- Only part of OpenCV is covered, and many kernels are slower than OpenCV in at least one measured cell (the table
+  above lists them). Nothing has passed the proposed adoption gate as a release result.
 - Kernels take 8-bit `image` buffers (RGB channel order, no `Mat`, no region-of-interest views). Several are
   greyscale only: morphology, Canny, contours, components, Hough, CLAHE, quality metrics, phase correlation.
 - Parameters are fewer than in OpenCV: morphology has rectangular windows only, `canny` fixes its blur,

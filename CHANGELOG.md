@@ -64,6 +64,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The performance tables of the READMEs are generated from the stored results of an `opencv-gate` run on macOS arm64,
+  Linux arm64 and Linux x86_64 (`comparisons/opencv-gate/table.py`), and CI fails when they differ. The table timed by
+  hand on one Apple M3 is removed.
 - Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
 - `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
   pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
