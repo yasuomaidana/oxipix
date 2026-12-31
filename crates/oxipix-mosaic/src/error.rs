@@ -2,6 +2,7 @@ use thiserror::Error;
 
 /// Operational errors for 2D mosaic and registration operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum MosaicError {
     /// An image or target dimension was zero or otherwise unusable.
     #[error("Invalid image dimensions: {width}x{height} ({reason})")]

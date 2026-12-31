@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-30
+## [0.3.0] - 2026-12-31
 
 ### Performance
 
@@ -15,11 +15,16 @@ All notable changes to this project are documented here. The format follows
   and with `codegen-units` in its profile (5 to 25 % between two callers was measured). Every output byte is unchanged.
   A CI job builds a calling crate with the default profile and with `codegen-units = 1` and checks both the Gaussian and
   the median filters (OXI-224).
+- `blur::gaussian_blur` with windows of 11 to 33 taps (`sigma` above 2 and up to 8) filters in one pass over a ring of
+  rows, as the smaller windows do, and no longer in two passes over the whole picture. Every output byte is unchanged
+  (OXI-223).
 - `arith::convert_scale` splits pictures from 2^17 elements among threads off macOS (before: 2^18), so a 256x256 RGB
   picture no longer runs on one thread on Linux. Every output byte is unchanged (OXI-194).
 
 ### Added
 
+- `imgproc::coverage::{coverage, coverage_samples}`: the mean of each channel, weighted by alpha, and the number of pixels
+  above a threshold, over a whole 8-bit or 16-bit picture or a mask, in exact integers (issue 29, OXI-197).
 - `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
@@ -28,6 +33,10 @@ All notable changes to this project are documented here. The format follows
   background that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `imgproc::morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
   width, with everything outside the picture counted as not set in both steps (issue 42).
+- `imgproc::morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
+  `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0. `Border` is
+  `#[non_exhaustive]`: more rules may be added (issue 41).
 - `mosaic::map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane
   (OXI-210).
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to
@@ -56,7 +65,6 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
-
 - `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
   pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with

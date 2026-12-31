@@ -4,10 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-30
+## [0.3.0] - 2026-12-31
 
 ### Added
 
+- `coverage::coverage`: for each channel of an 8-bit or 16-bit picture, the sum of its values weighted by alpha and the number
+  of pixels above a threshold, over the whole picture or a mask, as exact integers, with the mean as a fraction of
+  full scale and in parts per million. `coverage::coverage_samples` takes a slice, for four channels without alpha (OXI-197).
 - `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
   `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
   than 256 MiB of votes are refused (OXI-219).
@@ -19,6 +22,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
   width, with everything outside the picture counted as not set in both steps (issue 42).
+- `morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
+  `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0. `Border` is
+  `#[non_exhaustive]`: more rules may be added (issue 41).
+- `blur::gaussian_blur_into` and `gaussian_blur_radius_into`: the Gaussian blur into a picture the caller keeps, with
+  the bytes of `gaussian_blur`. With `warp::warp_affine_into`, a warp followed by a blur then allocates no picture for
+  a call. It matters on Linux with glibc, which gives the two pictures of such a call back to the system when they
+  are freed, so that the next call takes a page fault for every 4 KB again: 4032 a call at 1920x1080 RGBA and none
+  with both pictures kept, which on hosted x86_64 machines was 7.3-9.5 ms against 2.3-3.5 ms for a call from a
+  rayon pool. The library keeps no memory between calls: what is held is the caller's two pictures (8.3 MB each at
+  1920x1080 RGBA, 33.2 MB each at 3840x2160), freed when the caller drops them. Windows of up to 33 taps
+  (`sigma <= 8`) allocate no picture; wider ones still build the pictures of `gaussian_blur` and copy (OXI-223).
 - `filter2d::IntegerKernel`: the integer form of a kernel whose weights are small whole multiples of one scale (a box,
   a binomial Gaussian, a sharpen or derivative kernel with negative weights), built only when its bytes provably equal those of the `f32` reference (OXI-182).
 - `threshold::adaptive_threshold`: `cv::adaptiveThreshold` with the window mean and a constant offset, byte-exact with
@@ -28,6 +43,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `morph`: the fold of two rows takes four vectors a turn, as OpenCV's filters do. Windows above radius 15 take less time
+  on x86_64, and where the linker puts that loop hardly matters: with one vector a turn and the loop across two cache
+  lines they took up to two fifths more time on AMD processors. Every output byte is unchanged (OXI-198).
+- `blur::gaussian_blur`, `gaussian_blur_radius`, their `_into` forms and `sharpen::unsharp_mask` with windows of 11 to
+  33 taps (`sigma` above 2 and up to 8): one pass over a ring of rows, as for the windows of up to 9 taps and as
+  `cv::GaussianBlur` does it, with the two taps that share a weight added before the multiply. The sums are written
+  with the vector instructions of each CPU (NEON on arm64, SSE2 on x86_64 and AVX2 where the CPU reports it), so
+  their speed does not depend on how the compiler splits the crate. A picture goes to more than one thread from
+  `2^18 * 5 / taps` bytes (macOS: from 2^18), in two bands for each thread. Before, these windows took two passes
+  over the whole picture with one sweep of a row for every tap, an intermediate picture and a float rounding. Every
+  output byte is unchanged. Windows of more than 33 taps keep that path (OXI-223).
 - `blur::gaussian_blur` and `blur::gaussian_blur_radius`: the row filters are compiled once, inside this crate
   (`gaussian_bytes`), and the generic functions are a small front. Their speed no longer depends on the calling crate's
   other code or on `codegen-units` in its profile. Output unchanged (OXI-224).
@@ -89,8 +115,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- **Breaking:** `LineError` and `OrbError` are `#[non_exhaustive]`, so later kinds of errors break no caller. A `match` outside the
+  crate needs a `_` arm (OXI-231).
 - Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
-
 - `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
   instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
   `x * cos + y * sin` once instead of twice (OXI-219).

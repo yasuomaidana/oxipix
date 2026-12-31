@@ -240,7 +240,7 @@ mod tests {
     /// Sharpening row by row gives the bytes of blurring the whole picture first, for small windows and for others.
     #[rstest]
     fn rows_equal_a_pass_over_the_blurred_picture(
-        #[values(0.4, 1.0, 2.0, 2.1, 5.0)] sigma: f32,
+        #[values(0.4, 1.0, 2.0, 2.1, 5.0, 9.0)] sigma: f32,
         #[values((1, 1), (3, 40), (61, 45))] (w, h): (u32, u32),
         #[values(0, usize::MAX)] min: usize,
     ) {
@@ -263,7 +263,8 @@ mod tests {
     #[test]
     fn empty_pictures_are_returned_as_they_are() {
         let empty = GrayImage::new(0, 0);
-        for sigma in [1.0, 3.0] {
+        // 5, 13 and 37 taps: the kernel of the small windows, that of the wide ones, and the general path.
+        for sigma in [1.0, 3.0, 9.0] {
             for (w, h) in [(0, 0), (0, 5), (5, 0)] {
                 let sharp = unsharp_mask(&GrayImage::new(w, h), sigma, 1.0, 0);
                 assert_eq!(sharp.dimensions(), (w, h));

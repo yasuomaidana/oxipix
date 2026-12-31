@@ -49,7 +49,8 @@ const FINE_ROWS: usize = 8;
 
 /// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
 /// or whose cores differ in speed: free threads take the bands that are left, so no thread is left alone with a
-/// long one at the end. The calling thread takes bands too.
+/// long one at the end. The calling thread takes bands too. A thread of a rayon pool leaves the bands to rayon's
+/// splitting instead with 1 MiB or more to fill, or when it is the only thread of its pool.
 #[inline(always)]
 pub fn for_each_fine_band<T, F>(out: &mut [T], row_len: usize, work: F)
 where
@@ -63,9 +64,12 @@ where
     #[cfg(feature = "parallel")]
     {
         if row_len > 0 && out.len() >= min {
-            share_bands(out, FINE_ROWS * row_len, &|band, rows| {
-                work(band * FINE_ROWS, rows)
-            });
+            let fine = |band: usize, rows: &mut [T]| work(band * FINE_ROWS, rows);
+            if takes_fine_bands(size_of_val(out)) {
+                take_fine_bands(out, FINE_ROWS * row_len, &fine);
+            } else {
+                share_bands(out, FINE_ROWS * row_len, &fine);
+            }
             return;
         }
     }
@@ -155,6 +159,57 @@ pub fn on_single_thread_pool() -> bool {
     {
         false
     }
+}
+
+/// Bytes of output from which a thread of a rayon pool leaves the bands of [`for_each_fine_band`] to rayon's
+/// splitting, which gives each thread a long run of neighbouring rows. Below it the call is over before a split
+/// has gone round sleeping threads. On hosted runners, from inside a pool, at 451x300 RGBA (0.5 MB) taking the
+/// bands took 6 percent less time for `warp_affine` and 3 to 4 percent less for `remap` on Linux x86_64 (EPYC 7763)
+/// and arm64 (Neoverse-N2), and about a quarter less for `warp_affine` and `warp_perspective` on macOS. At 640x480
+/// RGBA (1.2 MB) x86_64 and Neoverse-V3 still gained 2 to 6 percent but Neoverse-N2 lost about 5, and at 1920x1080
+/// RGBA (8 MB) the two ways were within 3 percent.
+#[cfg(feature = "parallel")]
+const FINE_SPLIT_BYTES: usize = 1 << 20;
+
+/// Whether [`for_each_fine_band`] goes through [`take_fine_bands`] for `bytes` of output. All that saves is the wait
+/// for threads that sleep, and a pool of one thread has no other: its bands go through [`share_bands`] at any size.
+#[cfg(feature = "parallel")]
+#[inline(always)]
+fn takes_fine_bands(bytes: usize) -> bool {
+    bytes < FINE_SPLIT_BYTES && rayon::current_num_threads() > 1
+}
+
+/// [`take_bands`] for [`for_each_fine_band`]. A thread of the pool that ends a band once every band has been taken
+/// then ends the helper tasks that no other thread has claimed, which after a small picture is often all of them,
+/// as the pool has not woken yet: [`take_bands`] would spin for them first. The other callers of [`take_bands`]
+/// do not come through here.
+#[cfg(feature = "parallel")]
+fn take_fine_bands<T: Send>(
+    out: &mut [T],
+    band_len: usize,
+    work: &(dyn Fn(usize, &mut [T]) + Sync),
+) {
+    use std::sync::atomic::Ordering::{AcqRel, Acquire};
+    let Some(caller) = rayon::current_thread_index() else {
+        return take_bands(out, band_len, work);
+    };
+    let bands = out.len().div_ceil(band_len);
+    let begun = std::sync::atomic::AtomicUsize::new(0);
+    take_bands(out, band_len, &|band, rows| {
+        begun.fetch_add(1, AcqRel);
+        work(band, rows);
+        if begun.load(Acquire) == bands && rayon::current_thread_index() == Some(caller) {
+            end_local_tasks(rayon::current_num_threads() - 1);
+        }
+    });
+}
+
+/// Runs at most `most` of the tasks the calling thread of a rayon pool has started and no other thread has claimed.
+#[cfg(feature = "parallel")]
+fn end_local_tasks(most: usize) -> usize {
+    (0..most)
+        .take_while(|_| matches!(rayon::yield_local(), Some(rayon::Yield::Executed)))
+        .count()
 }
 
 /// Calls `work(index, band)` on every `band_len` elements of `out`, on the rayon pool with the calling thread taking
@@ -383,7 +438,8 @@ mod tests {
         );
     }
 
-    /// A thread of a pool splits the bands itself; the test above calls from outside one.
+    /// A thread of a pool takes the fine bands of a small picture as the test above does from outside one, and
+    /// leaves the shared bands to rayon.
     #[cfg(feature = "parallel")]
     #[test]
     fn fine_bands_visit_every_row_once_from_a_pool_thread() {
@@ -421,6 +477,154 @@ mod tests {
                 .enumerate()
                 .all(|(y, row)| row.iter().all(|v| *v == y))
         );
+    }
+
+    /// One of the functions that hand out the bands.
+    #[cfg(feature = "parallel")]
+    type Sharer = fn(&mut [usize], usize, &(dyn Fn(usize, &mut [usize]) + Sync));
+
+    /// `rows` rows of 4 filled through `share` in bands of 2 rows: every element gets its row number.
+    #[cfg(feature = "parallel")]
+    fn rows_through(share: Sharer, rows: usize) -> Vec<usize> {
+        let mut out = vec![usize::MAX; rows * 4];
+        share(&mut out, 8, &|band, part| {
+            for (k, row) in part.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                row.fill(band * 2 + k);
+            }
+        });
+        out
+    }
+
+    /// [`rows_through`] the bands a caller takes or those it shares.
+    #[cfg(feature = "parallel")]
+    fn banded_rows(taken: bool, rows: usize) -> Vec<usize> {
+        rows_through(if taken { take_bands } else { share_bands }, rows)
+    }
+
+    /// The rows [`banded_rows`] has to give.
+    #[cfg(feature = "parallel")]
+    fn numbered_rows(rows: usize) -> Vec<usize> {
+        (0..rows).flat_map(|y| [y; 4]).collect()
+    }
+
+    #[cfg(feature = "parallel")]
+    fn pool_of(threads: usize) -> rayon::ThreadPool {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a rayon pool")
+    }
+
+    /// A thread of a pool fills every band once whether it takes the bands itself or leaves them to rayon, and so
+    /// does a thread outside.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, true)]
+    #[case(1, false)]
+    #[case(2, true)]
+    #[case(2, false)]
+    #[case(4, true)]
+    fn a_pool_thread_fills_every_band_once_either_way(#[case] threads: usize, #[case] taken: bool) {
+        let pool = pool_of(threads);
+        assert_eq!(pool.install(|| banded_rows(taken, 37)), numbered_rows(37));
+        assert_eq!(pool.install(|| banded_rows(taken, 0)), numbered_rows(0));
+        assert_eq!(banded_rows(taken, 37), numbered_rows(37));
+    }
+
+    /// A band that shares bands of its own, each call taken or left to rayon.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, true, true)]
+    #[case(2, true, true)]
+    #[case(2, true, false)]
+    #[case(2, false, true)]
+    #[case(3, false, false)]
+    fn nested_calls_fill_every_band_once(
+        #[case] threads: usize,
+        #[case] outer_taken: bool,
+        #[case] inner_taken: bool,
+    ) {
+        let mut out = vec![usize::MAX; 9 * 4];
+        let share = if outer_taken { take_bands } else { share_bands };
+        pool_of(threads).install(|| {
+            share(&mut out, 8, &|band, part| {
+                for (k, row) in part.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let rows = band * 2 + k + 20;
+                    assert_eq!(banded_rows(inner_taken, rows), numbered_rows(rows));
+                    row.fill(band * 2 + k);
+                }
+            });
+        });
+        assert_eq!(out, numbered_rows(9));
+    }
+
+    /// A pool of one thread has nobody to claim the tasks its thread starts: it ends them itself, up to the number
+    /// asked for, and a thread outside a pool has none.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(3, 0, 0)]
+    #[case(3, 2, 2)]
+    #[case(3, 3, 3)]
+    #[case(3, 5, 3)]
+    fn a_pool_thread_ends_the_tasks_nobody_claimed(
+        #[case] tasks: usize,
+        #[case] most: usize,
+        #[case] ended: usize,
+    ) {
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let count = pool_of(1).install(|| {
+            rayon::in_place_scope(|scope| {
+                for _ in 0..tasks {
+                    scope.spawn(|_| {
+                        done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+                let count = end_local_tasks(most);
+                assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), ended);
+                count
+            })
+        });
+        assert_eq!(count, ended);
+        assert_eq!(done.into_inner(), tasks);
+        assert_eq!(end_local_tasks(most), 0);
+    }
+
+    /// The fine bands of a small picture from a pool of one thread and of several: every row once, whoever ends the
+    /// helper tasks.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1)]
+    #[case(2)]
+    #[case(4)]
+    fn taken_fine_bands_fill_every_band_once(#[case] threads: usize) {
+        let fill = |rows: usize| rows_through(take_fine_bands, rows);
+        let pool = pool_of(threads);
+        assert_eq!(pool.install(|| fill(37)), numbered_rows(37));
+        assert_eq!(pool.install(|| fill(0)), numbered_rows(0));
+        assert_eq!(fill(37), numbered_rows(37));
+    }
+
+    /// The limit of the fine bands, through the public functions: the last row count below [`FINE_SPLIT_BYTES`], then
+    /// the first at it. Only below it, and only with another thread in the pool, are the fine bands taken. The shared
+    /// bands of a pool thread are rayon's at any size.
+    #[cfg(feature = "parallel")]
+    #[rstest]
+    #[case(1, 1, false)]
+    #[case(1, 0, false)]
+    #[case(2, 1, true)]
+    #[case(2, 0, false)]
+    #[case(4, 1, true)]
+    fn bands_of_a_pool_thread_are_whole_around_the_limit(
+        #[case] threads: usize,
+        #[case] fewer: usize,
+        #[case] taken: bool,
+    ) {
+        let rows = FINE_SPLIT_BYTES / size_of::<[usize; 3]>() + 1 - fewer;
+        pool_of(threads).install(|| {
+            assert_eq!(takes_fine_bands(rows * size_of::<[usize; 3]>()), taken);
+            fine_bands_visit_every_row_once(0, rows);
+            shared_bands_visit_every_row_once(0, rows);
+        });
     }
 
     /// The first row of every band [`for_each_shared_band`] hands out for `rows` rows of 3, after checking that the
