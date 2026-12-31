@@ -49,8 +49,8 @@ const FINE_ROWS: usize = 8;
 
 /// [`for_each_band`] with bands of a few rows instead of four per thread, for kernels whose rows differ in cost
 /// or whose cores differ in speed: free threads take the bands that are left, so no thread is left alone with a
-/// long one at the end. The calling thread takes bands too. A thread of a rayon pool with 1 MiB or more to fill
-/// leaves the bands to rayon's splitting instead.
+/// long one at the end. The calling thread takes bands too. A thread of a rayon pool leaves the bands to rayon's
+/// splitting instead with 1 MiB or more to fill, or when it is the only thread of its pool.
 #[inline(always)]
 pub fn for_each_fine_band<T, F>(out: &mut [T], row_len: usize, work: F)
 where
@@ -65,7 +65,7 @@ where
     {
         if row_len > 0 && out.len() >= min {
             let fine = |band: usize, rows: &mut [T]| work(band * FINE_ROWS, rows);
-            if size_of_val(out) < FINE_SPLIT_BYTES {
+            if takes_fine_bands(size_of_val(out)) {
                 take_fine_bands(out, FINE_ROWS * row_len, &fine);
             } else {
                 share_bands(out, FINE_ROWS * row_len, &fine);
@@ -170,6 +170,14 @@ pub fn on_single_thread_pool() -> bool {
 /// RGBA (8 MB) the two ways were within 3 percent.
 #[cfg(feature = "parallel")]
 const FINE_SPLIT_BYTES: usize = 1 << 20;
+
+/// Whether [`for_each_fine_band`] goes through [`take_fine_bands`] for `bytes` of output. All that saves is the wait
+/// for threads that sleep, and a pool of one thread has no other: its bands go through [`share_bands`] at any size.
+#[cfg(feature = "parallel")]
+#[inline(always)]
+fn takes_fine_bands(bytes: usize) -> bool {
+    bytes < FINE_SPLIT_BYTES && rayon::current_num_threads() > 1
+}
 
 /// [`take_bands`] for [`for_each_fine_band`]. A thread of the pool that ends a band once every band has been taken
 /// then ends the helper tasks that no other thread has claimed, which after a small picture is often all of them,
@@ -597,14 +605,23 @@ mod tests {
     }
 
     /// The limit of the fine bands, through the public functions: the last row count below [`FINE_SPLIT_BYTES`], then
-    /// the first at it. The shared bands of a pool thread are rayon's at any size.
+    /// the first at it. Only below it, and only with another thread in the pool, are the fine bands taken. The shared
+    /// bands of a pool thread are rayon's at any size.
     #[cfg(feature = "parallel")]
     #[rstest]
-    #[case(1)]
-    #[case(0)]
-    fn bands_of_a_pool_thread_are_whole_around_the_limit(#[case] fewer: usize) {
+    #[case(1, 1, false)]
+    #[case(1, 0, false)]
+    #[case(2, 1, true)]
+    #[case(2, 0, false)]
+    #[case(4, 1, true)]
+    fn bands_of_a_pool_thread_are_whole_around_the_limit(
+        #[case] threads: usize,
+        #[case] fewer: usize,
+        #[case] taken: bool,
+    ) {
         let rows = FINE_SPLIT_BYTES / size_of::<[usize; 3]>() + 1 - fewer;
-        pool_of(2).install(|| {
+        pool_of(threads).install(|| {
+            assert_eq!(takes_fine_bands(rows * size_of::<[usize; 3]>()), taken);
             fine_bands_visit_every_row_once(0, rows);
             shared_bands_visit_every_row_once(0, rows);
         });
