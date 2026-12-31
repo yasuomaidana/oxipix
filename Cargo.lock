@@ -1096,6 +1096,7 @@ dependencies = [
  "criterion",
  "image",
  "imageproc",
+ "oxipix-core",
  "oxipix-gpu",
  "oxipix-imgproc",
  "oxipix-mosaic",

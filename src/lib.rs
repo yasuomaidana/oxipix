@@ -1,6 +1,9 @@
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 
+#[doc(inline)]
+pub use oxipix_core::density;
+
 #[cfg(feature = "gpu")]
 #[doc(inline)]
 pub use oxipix_gpu as gpu;

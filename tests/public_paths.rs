@@ -1,6 +1,11 @@
 //! Compile-time check that the facade keeps its public paths after the split into sub-crates.
 #![allow(unused_imports)]
 
+mod density {
+    use oxipix::density::{Density, DensityError, DensityUnit, Ratio};
+    use oxipix::density::{encode_with_density, read_density, set_density};
+}
+
 #[cfg(feature = "imgproc")]
 #[rustfmt::skip]
 mod imgproc {

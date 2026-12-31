@@ -30,8 +30,10 @@ python3 -B -m unittest discover -s comparisons/opencv-gate/tests                
 - `main.jsonl` holds the description of the run (run id, commit, kernel list, and per platform the processors, OpenCV,
   rustc, day, load before measuring and the kernel families that did not compile), one line per cell with the unrounded
   times of the first run and of the re-run, and one line per output comparison (`accuracy.jsonl`). Rows of the merge
-  base are left out.
+  base are left out. `kernels` is the kernel list of the request (empty for a whole run); `listed_kernels` is every
+  kernel that `cells.py` listed at the measured commit.
 - `--collect` stops when a platform has no job, when the jobs measured different commits or when a shard is absent.
+  It reads `listed_kernels` from the measured commit with `git show`, so that commit must be in the clone.
   `--kernels` records the kernel list of a run that did not measure everything; the caption then names it.
 - A block is the text between `<!-- opencv-gate:<name>:begin -->` and `<!-- opencv-gate:<name>:end -->`. `summary` has
   the caption, the counts and one row per kernel; `imgproc`, `mosaic` and `vectorize` are the same for the kernels of
@@ -48,8 +50,11 @@ python3 -B -m unittest discover -s comparisons/opencv-gate/tests                
 - `Output` is the comparison of whole outputs (`accuracy.py`) over every build and size of the kernel, the odd width
   included; `—` is a kernel without a rule. The cells that are compared and not timed on purpose (the odd width,
   `page_panorama_apart`) have no row of times, and the block says so.
-- A cell that a whole run measures and the file lacks is "not measured: no result". So a new cell in `cells.py` changes
-  the tables: run `table.py` again in the same change, and store a new run of `main` once the cell is there.
+- A kernel added to `cells.py` after the stored run changes no table and does not fail `--check`: `table.py` only names
+  it ("added after this run, not measured yet"). Store a new run of `main` once the kernel is there.
+- Any other cell that a whole run measures and the file lacks is "not measured: no result". So a new size or mode of a
+  kernel in `listed_kernels` changes the tables: run `table.py` again in the same change, and store a new run later. A
+  file without `listed_kernels` judges every kernel this way.
 - The run must come from a harness that writes `cpu`, `measured` and `shard` to `env.txt` (this one does); for an
   older run give `--date`, and the caption says that the processor was not recorded.
 

@@ -1,7 +1,8 @@
 # oxipix-core
 
-Building blocks shared by the oxipix crates: BT.601 luminance (`luma`) and the row bands behind the `parallel`
-feature. Applications normally depend on [oxipix](https://github.com/yasuomaidana/oxipix#readme) instead.
+Building blocks shared by the oxipix crates: BT.601 luminance (`luma`), the row bands behind the `parallel` feature,
+and the pixel density of image files (`density`). Applications normally depend on
+[oxipix](https://github.com/yasuomaidana/oxipix#readme) instead.
 
 ```toml
 [dependencies]
@@ -16,8 +17,8 @@ image = "0.25"
 
 ## Exports
 
-`luma::rgb_to_luma_u8` and `luma::rgba_to_luma_vec`. The hidden `rows` and `testing` modules carry no stability
-promise.
+`luma::rgb_to_luma_u8` and `luma::rgba_to_luma_vec`; `density::{read_density, encode_with_density, set_density}` with
+their types. The hidden `rows` and `testing` modules carry no stability promise.
 
 ## Example
 

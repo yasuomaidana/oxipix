@@ -58,6 +58,7 @@ include = [
 all-features = true
 
 [dependencies]
+oxipix-core.workspace = true
 oxipix-imgproc = { workspace = true, optional = true }
 oxipix-gpu = { workspace = true, optional = true }
 oxipix-mosaic = { workspace = true, optional = true }

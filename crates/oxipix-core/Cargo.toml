@@ -26,4 +26,5 @@ parallel = ["dep:rayon"]
 test-hooks = []
 
 [dev-dependencies]
+image = { workspace = true, features = ["png", "jpeg"] }
 rstest.workspace = true
