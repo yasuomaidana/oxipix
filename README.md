@@ -38,7 +38,7 @@ All of them live in this repository and are published together on crates.io.
 Paths are under `oxipix::`. "OpenCV" names the closest counterpart; a name there does not promise identical borders,
 rounding, parameters or types. A dash means there is no direct counterpart. Image kernels work on 8-bit `image` buffers.
 
-### Pixel density of a file (`density`, `main` only)
+### Pixel density of a file (`density`)
 
 | oxipix | OpenCV |
 |---|---|
