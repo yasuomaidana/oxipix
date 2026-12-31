@@ -360,26 +360,30 @@ Measured by [`opencv-gate` run 52914324555](https://github.com/yasuomaidana/oxip
 - **Linux x86_64**: AMD EPYC 7763 64-Core Processor, 4 threads (2 of 5 jobs); AMD EPYC 9V74 80-Core Processor, 4 threads (1 of 5 jobs); INTEL(R) XEON(R) PLATINUM 8573C, 4 threads (1 of 5 jobs); Intel(R) Xeon(R) 6975P-C, 4 threads (1 of 5 jobs); OpenCV 5.1.0; rustc 1.101.0 (4fe83d837 2026-12-22); measured 2026-12-31; 5 jobs; load average before measuring 2.4 to 2.8, highest during a cell 3.2.
 - **macOS arm64**: Apple M1 (Virtual), 3 threads (5 of 5 jobs); OpenCV 5.1.0; rustc 1.101.0 (4fe83d837 2026-12-22); measured 2026-12-31; 5 jobs; load average before measuring 3.4 to 4.0, highest during a cell 4.0.
 
-Timed kernels: 124. Pass (at most 1.05 of OpenCV's time) in every cell on every platform: **78**, of which faster than OpenCV in every cell: 68. With at least one miss or error: **40**. Without a miss, and with at least one cell that is unconfirmed or not measured: 6.
+Timed kernels: 126. Pass (at most 1.05 of OpenCV's time) in every cell on every platform: **78**, of which faster than OpenCV in every cell: 68. With at least one miss or error: **40**. Without a miss, and with at least one cell that is unconfirmed or not measured: 8.
 
 | Build | Threads | Timed cells | pass | unconfirmed | miss | error | not measured |
 |---|---|---:|---:|---:|---:|---:|---:|
-| macOS arm64 | 1 thread | 506 | 495 | 2 | 4 | 0 | 5 |
-| macOS arm64 | all threads | 865 | 826 | 14 | 15 | 0 | 10 |
-| macOS arm64, no `apple-pool` | 1 thread | 506 | 495 | 2 | 4 | 0 | 5 |
-| macOS arm64, no `apple-pool` | all threads | 865 | 817 | 19 | 19 | 0 | 10 |
-| Linux arm64 | 1 thread | 506 | 496 | 1 | 4 | 0 | 5 |
-| Linux arm64 | all threads | 865 | 851 | 0 | 4 | 0 | 10 |
-| Linux x86_64 | 1 thread | 506 | 454 | 0 | 47 | 0 | 5 |
-| Linux x86_64 | all threads | 865 | 798 | 0 | 57 | 0 | 10 |
+| macOS arm64 | 1 thread | 516 | 495 | 2 | 4 | 0 | 15 |
+| macOS arm64 | all threads | 879 | 826 | 14 | 15 | 0 | 24 |
+| macOS arm64, no `apple-pool` | 1 thread | 516 | 495 | 2 | 4 | 0 | 15 |
+| macOS arm64, no `apple-pool` | all threads | 879 | 817 | 19 | 19 | 0 | 24 |
+| Linux arm64 | 1 thread | 516 | 496 | 1 | 4 | 0 | 15 |
+| Linux arm64 | all threads | 879 | 851 | 0 | 4 | 0 | 24 |
+| Linux x86_64 | 1 thread | 516 | 454 | 0 | 47 | 0 | 15 |
+| Linux x86_64 | all threads | 879 | 798 | 0 | 57 | 0 | 24 |
 
 Whole outputs compared (kernel, size and build): 524; 524 pass, 0 miss, 0 error, 0 not measured.
 
 Not measured:
 
+- time, Linux arm64, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, Linux arm64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, Linux x86_64, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, Linux x86_64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, macOS arm64, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, macOS arm64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, macOS arm64, no `apple-pool`, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, macOS arm64, no `apple-pool`, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
 - 28 kernel and size pairs are compared and not timed on purpose: the odd width 1241x1754 and `page_panorama_apart`. They have no row of times.
 
@@ -428,7 +432,9 @@ Not measured:
 | `in_range_hsv` | 6 | 0.77 | 0.87 | 0.74 | 0.83 | 0.61 | 0.17 | **1.20** | 0.55 | miss 1 of 56 cells | — |
 | `laplaciansharpen` | 2 | 0.60 | 1.17 ? | 0.60 | 1.13 ? | 0.44 | 0.52 | **1.29** | **1.60** | miss 6, unconfirmed 3 of 24 cells | — |
 | `match_t128` | 5 | 0.52 | 0.58 | 0.54 | 0.56 | 0.56 | 0.49 | **1.68** | **1.21** | miss 6 of 48 cells | — |
+| `match_t128_masked` | 5 | missing | missing | missing | missing | missing | missing | missing | missing | not measured 48 of 48 cells | — |
 | `match_t40` | 5 | 0.65 | 0.62 | 0.63 | 0.55 | 0.70 | 0.55 | **2.19** | **1.56** | miss 9 of 48 cells | — |
+| `match_t40_masked` | 5 | missing | missing | missing | missing | missing | missing | missing | missing | not measured 48 of 48 cells | — |
 | `median3_rgb` | 4 | 0.98 | **1.46** | 1.01 | **1.51** | 0.93 | 0.99 | 0.69 | 0.57 | miss 12, unconfirmed 1 of 80 cells | — |
 | `median5_rgb` | 4 | 0.44 | 0.60 | 0.45 | 0.60 | 0.47 | 0.47 | 0.53 | 0.24 | faster | — |
 | `morph_blackhat_2` | 5 | 0.81 | 0.72 | 0.82 | 0.91 | 0.91 | 0.61 | **1.09** | 0.75 | miss 1 of 48 cells | — |

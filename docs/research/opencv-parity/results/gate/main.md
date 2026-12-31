@@ -15,20 +15,24 @@ Measured by [`opencv-gate` run 52914324555](https://github.com/yasuomaidana/oxip
 
 | | OpenCV side | expected | pass | unconfirmed | miss | error | not measured |
 |---|---|---:|---:|---:|---:|---:|---:|
-| time | same function | 5196 | 4806 | 33 | 141 | 0 | 216 |
+| time | same function | 5292 | 4806 | 33 | 141 | 0 | 312 |
 | time | nearest pipeline ≈ | 624 | 426 | 5 | 13 | 0 | 180 |
 | output | same function | 316 | 316 | 0 | 0 | 0 | 0 |
 | output | nearest pipeline ≈ | 208 | 208 | 0 | 0 | 0 | 0 |
-| time and output | same function | 5196 | 4806 | 33 | 141 | 0 | 216 |
+| time and output | same function | 5292 | 4806 | 33 | 141 | 0 | 312 |
 | time and output | nearest pipeline ≈ | 624 | 426 | 5 | 13 | 0 | 180 |
 
 OpenCV differs between its thread modes, compared with all threads (‡): 11 of the output cells: macos-arm64 pool page_resize_2_1 1240x1754, macos-arm64 pool page_resize_2_1 2480x3508, macos-arm64 pool page_resize_2_1 1241x1754, macos-arm64 nopool page_resize_2_1 1240x1754, macos-arm64 nopool page_resize_2_1 2480x3508, macos-arm64 nopool page_resize_2_1 1241x1754, linux-arm64 parallel page_resize_2_1 1240x1754, linux-arm64 parallel page_resize_2_1 2480x3508, linux-arm64 parallel page_resize_2_1 1241x1754, linux-x86_64 parallel page_unwarp 2480x3508, linux-x86_64 parallel page_unwarp 4000x3000
 
 Not measured:
 
+- time, Linux arm64, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, Linux arm64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, Linux x86_64, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, Linux x86_64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, macOS arm64, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, macOS arm64, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
+- time, macOS arm64, no `apple-pool`, no result: `match_t40_masked` 256x256, `match_t40_masked` 451x300, `match_t40_masked` 640x480, `match_t40_masked` 1920x1080, `match_t40_masked` 3840x2160, `match_t128_masked` 256x256, `match_t128_masked` 451x300, `match_t128_masked` 640x480, `match_t128_masked` 1920x1080, `match_t128_masked` 3840x2160
 - time, macOS arm64, no `apple-pool`, the two sides did different work: `page_panorama` 1240x1754, `page_panorama` 2480x3508, `page_panorama` 4000x3000, `page_panorama_scene` 1240x1754, `page_panorama_scene` 2480x3508
 - 28 kernel and size pairs are compared and not timed on purpose: the odd width 1241x1754 and `page_panorama_apart`. They have no row of times.
 
@@ -586,6 +590,18 @@ Not measured:
 | `match_t128` | 451x300 | one | 1.020 / 1.977 (0.52) | 1.061 / 1.977 (0.54) | 1.903 / 4.131 (0.46) | 1.390 / 1.328 (1.05) |
 | `match_t128` | 640x480 | all | 1.989 / 4.832 (0.41) | 1.820 / 4.832 (0.38) | 2.040 / 8.555 (0.24) | 2.380 / 2.338 (1.02) |
 | `match_t128` | 640x480 | one | 2.155 / 4.486 (0.48) | 2.200 / 4.486 (0.49) | 4.358 / 9.191 (0.47) | **2.962 / 2.279 (1.30)**, re-run 1.29 |
+| `match_t128_masked` | 1920x1080 | all | missing | missing | missing | missing |
+| `match_t128_masked` | 1920x1080 | direct | missing | missing | missing | missing |
+| `match_t128_masked` | 1920x1080 | one | missing | missing | missing | missing |
+| `match_t128_masked` | 256x256 | all | missing | missing | missing | missing |
+| `match_t128_masked` | 256x256 | one | missing | missing | missing | missing |
+| `match_t128_masked` | 3840x2160 | all | missing | missing | missing | missing |
+| `match_t128_masked` | 3840x2160 | one | missing | missing | missing | missing |
+| `match_t128_masked` | 451x300 | all | missing | missing | missing | missing |
+| `match_t128_masked` | 451x300 | direct | missing | missing | missing | missing |
+| `match_t128_masked` | 451x300 | one | missing | missing | missing | missing |
+| `match_t128_masked` | 640x480 | all | missing | missing | missing | missing |
+| `match_t128_masked` | 640x480 | one | missing | missing | missing | missing |
 | `match_t40` | 1920x1080 | all | 13.063 / 21.074 (0.62) | 10.459 / 21.074 (0.50) | 15.189 / 30.942 (0.49) | **21.218 / 17.585 (1.21)**, re-run 1.20 |
 | `match_t40` | 1920x1080 | direct | 12.741 / 21.074 (0.60) | 11.557 / 21.074 (0.55) | 14.237 / 30.942 (0.46) | **19.013 / 17.585 (1.08)**, re-run 1.07 |
 | `match_t40` | 1920x1080 | one | 20.969 / 33.918 (0.62) | 20.708 / 33.918 (0.61) | 38.918 / 56.069 (0.69) | **32.192 / 17.199 (1.87)**, re-run 1.91 |
@@ -598,6 +614,18 @@ Not measured:
 | `match_t40` | 451x300 | one | 0.960 / 2.228 (0.43) | 0.957 / 2.228 (0.43) | 1.951 / 3.923 (0.50) | **1.475 / 1.053 (1.40)**, re-run 1.41 |
 | `match_t40` | 640x480 | all | 1.972 / 4.314 (0.46) | 1.955 / 4.314 (0.45) | 2.005 / 4.372 (0.46) | 2.295 / 2.258 (1.02) |
 | `match_t40` | 640x480 | one | 2.207 / 5.291 (0.42) | 2.188 / 5.291 (0.41) | 4.452 / 8.732 (0.51) | **3.090 / 2.178 (1.42)**, re-run 1.41 |
+| `match_t40_masked` | 1920x1080 | all | missing | missing | missing | missing |
+| `match_t40_masked` | 1920x1080 | direct | missing | missing | missing | missing |
+| `match_t40_masked` | 1920x1080 | one | missing | missing | missing | missing |
+| `match_t40_masked` | 256x256 | all | missing | missing | missing | missing |
+| `match_t40_masked` | 256x256 | one | missing | missing | missing | missing |
+| `match_t40_masked` | 3840x2160 | all | missing | missing | missing | missing |
+| `match_t40_masked` | 3840x2160 | one | missing | missing | missing | missing |
+| `match_t40_masked` | 451x300 | all | missing | missing | missing | missing |
+| `match_t40_masked` | 451x300 | direct | missing | missing | missing | missing |
+| `match_t40_masked` | 451x300 | one | missing | missing | missing | missing |
+| `match_t40_masked` | 640x480 | all | missing | missing | missing | missing |
+| `match_t40_masked` | 640x480 | one | missing | missing | missing | missing |
 | `median3_rgb` | 1920x1080 | all | **0.470 / 0.409 (1.15)**, re-run 1.21 | **0.586 / 0.409 (1.43)**, re-run 1.20 | 0.346 / 0.394 (0.88) | 0.279 / 0.858 (0.32) |
 | `median3_rgb` | 1920x1080 | direct | **0.448 / 0.409 (1.10)**, re-run 1.10 | **0.573 / 0.409 (1.40)**, re-run 1.23 | 0.348 / 0.394 (0.88) | 0.278 / 0.858 (0.32) |
 | `median3_rgb` | 1920x1080 | one | 0.985 / 1.036 (0.95) | 1.048 / 1.036 (1.01) | 1.345 / 1.449 (0.93) | 0.568 / 0.859 (0.66) |
