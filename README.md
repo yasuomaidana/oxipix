@@ -31,12 +31,22 @@ All of them live in this repository and are published together on crates.io.
 | [`oxipix-gpu`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-gpu) | `oxipix::gpu` | no | wgpu convolution, warp and undistortion with CPU fallback |
 | [`oxipix-mosaic`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-mosaic) | `oxipix::mosaic` | yes | registration, unwarping, stitching |
 | [`oxipix-vectorize`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-vectorize) | `oxipix::vectorize` | yes | tracing to SVG |
-| [`oxipix-core`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-core) | - | - | shared luminance and row bands |
+| [`oxipix-core`](https://github.com/yasuomaidana/oxipix/tree/main/crates/oxipix-core) | `oxipix::density` (that module only) | yes | pixel density of image files, shared luminance and row bands |
 
 ## What exists
 
 Paths are under `oxipix::`. "OpenCV" names the closest counterpart; a name there does not promise identical borders,
 rounding, parameters or types. A dash means there is no direct counterpart. Image kernels work on 8-bit `image` buffers.
+
+### Pixel density of a file (`density`, `main` only)
+
+| oxipix | OpenCV |
+|---|---|
+| `read_density` (PNG `pHYs`, JPEG JFIF; header only) | - |
+| `encode_with_density`, `set_density` (PNG, JPEG) | - (`cv::imwrite` has resolution parameters for TIFF only) |
+
+Always available, whatever the features. A PNG stores whole pixels per metre: 300 pixels per inch are stored as 11,811
+and read back as exactly 299.9994, or 300 with `Ratio::round`.
 
 ### Filters (`imgproc`)
 

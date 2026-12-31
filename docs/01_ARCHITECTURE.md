@@ -38,12 +38,12 @@ flowchart LR
 
 | Crate | Holds | Depends on (besides `image`) |
 |---|---|---|
-| `oxipix-core` | `luma` (BT.601), row bands (`rows`, hidden) | `rayon` (`parallel`) |
+| `oxipix-core` | `luma` (BT.601), row bands (`rows`, hidden), `density` (pixel density of PNG and JPEG files) | `rayon` (`parallel`) |
 | `oxipix-imgproc` | kernels | core, `wide`; `zaft`, `num-complex` (its `fft` feature) |
 | `oxipix-vectorize` | tracing | core, imgproc |
 | `oxipix-gpu` | wgpu path and CPU reference | `wgpu`, `pollster`, `bytemuck`, `thiserror`; imgproc (its `imgproc` feature) |
 | `oxipix-mosaic` | registration, unwarp, stitch | core, imgproc, `thiserror`; gpu (its `gpu` feature) |
-| `oxipix` | facade only | the crates its features select |
+| `oxipix` | facade only | core (for `oxipix::density`, always); the crates its features select |
 
 The table is also the publish order, from top to bottom. All crates share one version
 (`[workspace.package]`, `shared-version` in `release.toml`); internal dependencies carry both a path and a version.
@@ -118,7 +118,7 @@ These are properties of the current implementation, recorded so they are not mis
 ```text
 src/lib.rs             facade: re-exports
 crates/
-  oxipix-core/src/     luma, rows, testing
+  oxipix-core/src/     density, luma, rows, testing
   oxipix-imgproc/src/  {color,detect,filter,geometry,generated}/, fft
   oxipix-gpu/src/      context, cpu, ext, shaders
   oxipix-mosaic/src/   registration, perspective, stitch, panorama, luma, error, simd/

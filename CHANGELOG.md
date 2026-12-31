@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `density`: `read_density` reads the physical pixel density a PNG (`pHYs`) or JPEG (JFIF) file records, from its header
+  only; `encode_with_density` and `set_density` write one. Conversions to pixels per inch and per metre are exact
+  fractions, and a malformed field is an error (OXI-199, issue 29).
+
 ## [0.3.0] - 2026-12-31
 
 ### Performance
