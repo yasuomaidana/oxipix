@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `imgproc::coverage::{coverage, coverage_samples}`: the mean of each channel, weighted by alpha, and the number of pixels
+  above a threshold, over a whole 8-bit or 16-bit picture or a mask, in exact integers (issue 29, OXI-197).
 - `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
@@ -29,6 +31,10 @@ All notable changes to this project are documented here. The format follows
   background that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `imgproc::morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
   width, with everything outside the picture counted as not set in both steps (issue 42).
+- `imgproc::morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
+  `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0. `Border` is
+  `#[non_exhaustive]`: more rules may be added (issue 41).
 - `mosaic::map_rgb_planes`: `map_rgb_channels` for a closure that works on `GrayImage`s, without a copy per plane
   (OXI-210).
 - `oxipix_gpu::ConvertScale` (with `imgproc`): `alpha * x + beta` on resident grey and RGBA pictures, equal to

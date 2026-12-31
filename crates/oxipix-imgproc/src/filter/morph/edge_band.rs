@@ -1,7 +1,6 @@
 //! The band along the edge of a mask: its dilation without its erosion.
 
-use super::dilate;
-use super::empty_outside::erode_empty_outside;
+use super::{Border, dilate, erode_with_border};
 use image::GrayImage;
 
 /// Value of the pixels that [`edge_band`] sets.
@@ -15,7 +14,7 @@ const SET: u8 = 255;
 /// and 0 otherwise. On a straight edge away from the frame the band is `outer + inner` pixels across.
 ///
 /// For both steps, pixels outside the picture count as not set. A shape that touches the frame is therefore eroded from
-/// the frame too, unlike with [`erode`](super::erode), and the dilation is cut at the frame.
+/// the frame too ([`Border::Empty`]), unlike with [`erode`](super::erode), and the dilation is cut at the frame.
 ///
 /// - `outer = 0` gives the inner band only, `inner = 0` the outer band only, and nothing is set when both are 0.
 /// - A mask with nothing set gives nothing set.
@@ -44,7 +43,7 @@ const SET: u8 = 255;
 #[must_use]
 pub fn edge_band(mask: &GrayImage, outer: u32, inner: u32) -> GrayImage {
     let mut band = dilate(mask, outer, outer);
-    let eroded = erode_empty_outside(mask, inner);
+    let eroded = erode_with_border(mask, inner, inner, Border::Empty);
     for (value, kept) in band.iter_mut().zip(eroded.iter()) {
         *value = if *value != 0 && *kept == 0 { SET } else { 0 };
     }

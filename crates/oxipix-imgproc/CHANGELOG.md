@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Added
 
+- `coverage::coverage`: for each channel of an 8-bit or 16-bit picture, the sum of its values weighted by alpha and the number
+  of pixels above a threshold, over the whole picture or a mask, as exact integers, with the mean as a fraction of
+  full scale and in parts per million. `coverage::coverage_samples` takes a slice, for four channels without alpha (OXI-197).
 - `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
   `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
   than 256 MiB of votes are refused (OXI-219).
@@ -17,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
   width, with everything outside the picture counted as not set in both steps (issue 42).
+- `morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
+  `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0. `Border` is
+  `#[non_exhaustive]`: more rules may be added (issue 41).
 - `blur::gaussian_blur_into` and `gaussian_blur_radius_into`: the Gaussian blur into a picture the caller keeps, with
   the bytes of `gaussian_blur`. With `warp::warp_affine_into`, a warp followed by a blur then allocates no picture for
   a call. It matters on Linux with glibc, which gives the two pictures of such a call back to the system when they
@@ -34,6 +41,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `morph`: the fold of two rows takes four vectors a turn, as OpenCV's filters do. Windows above radius 15 take less time
+  on x86_64, and where the linker puts that loop hardly matters: with one vector a turn and the loop across two cache
+  lines they took up to two fifths more time on AMD processors. Every output byte is unchanged (OXI-198).
 - `blur::gaussian_blur`, `gaussian_blur_radius`, their `_into` forms and `sharpen::unsharp_mask` with windows of 11 to
   33 taps (`sigma` above 2 and up to 8): one pass over a ring of rows, as for the windows of up to 9 taps and as
   `cv::GaussianBlur` does it, with the two taps that share a weight added before the multiply. The sums are written
@@ -103,6 +113,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- **Breaking:** `LineError` and `OrbError` are `#[non_exhaustive]`, so later kinds of errors break no caller. A `match` outside the
+  crate needs a `_` arm (OXI-231).
 - `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
   instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
   `x * cos + y * sin` once instead of twice (OXI-219).

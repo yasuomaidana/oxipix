@@ -139,7 +139,18 @@ unsafe fn fold_raw<const MAX: bool, const N: usize>(srcs: [&[u8]; N], out: *mut 
         }
         return;
     }
+    // Two sources take four vectors a turn, as the row and column filters of OpenCV do. With one, a turn is so short
+    // that its speed depends on where the linker puts it: on x86_64 processors of AMD the same instructions took a
+    // fifth to two fifths more time when the loop lay across two cache lines, which unrelated code decides.
+    let vectors = if N == 2 { 4 } else { 1 };
     let mut at = 0;
+    while at + vectors * LANES <= len {
+        for k in 0..vectors {
+            // SAFETY: `at + vectors * LANES <= len`, and no source is shorter than `len`.
+            unsafe { block::<MAX, N>(&srcs, out, at + k * LANES) };
+        }
+        at += vectors * LANES;
+    }
     while at + LANES <= len {
         // SAFETY: `at + LANES <= len`, and no source is shorter than `len`.
         unsafe { block::<MAX, N>(&srcs, out, at) };
@@ -411,6 +422,24 @@ mod tests {
             assert_eq!(Some(low[i]), at.into_iter().min());
             assert_eq!(Some(high[i]), at.into_iter().max());
         }
+    }
+
+    /// Two sources take four vectors a turn: lengths around one vector, one turn and two, and what is left after them.
+    #[rstest]
+    fn two_sources_equal_the_byte_by_byte_extreme(
+        #[values(0, 1, 15, 16, 17, 63, 64, 65, 79, 80, 81, 127, 128, 129, 200)] len: usize,
+    ) {
+        let (a, b) = (source(1, len), source(2, len + 3));
+        // One byte more than the fold may write.
+        let (mut low, mut high) = (vec![7; len + 1], vec![7; len + 1]);
+        fold::<false, 2>([&a, &b], &mut low[..len]);
+        fold::<true, 2>([&a, &b], &mut high[..len]);
+        let expected = |pick: fn(u8, u8) -> u8| -> Vec<u8> {
+            let bytes = a.iter().zip(&b).map(|(a, b)| pick(*a, *b));
+            bytes.chain([7]).collect()
+        };
+        assert_eq!(low, expected(u8::min));
+        assert_eq!(high, expected(u8::max));
     }
 
     #[rstest]
