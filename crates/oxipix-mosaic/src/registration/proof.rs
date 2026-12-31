@@ -36,9 +36,11 @@ const EQUAL: f64 = 1e-9;
 const RIVAL_PRINT: f64 = 0.5;
 /// Places nearer than this to each other are the same one.
 const SAME_PLACE: i64 = 4;
-/// Print has to stand on two rows at least, or to cover this part of the overlap and more lines than one row has.
+/// Print has to stand on two rows at least, or to cover this part of the overlap.
 const DENSE: f64 = 1.0 / 3.0;
+/// Then it also needs more lines than one row has, or this likeness.
 const ONE_ROW: u32 = 30;
+const CLOSE: f64 = 0.9;
 
 /// An overlap of two strips that [`find_strip_overlap`] found, and what speaks for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,7 +181,7 @@ impl Measured {
     /// Whether the print is more than a rule or a single row.
     fn is_enough(&self) -> bool {
         let is_dense = f64::from(self.printed) >= DENSE * f64::from(self.place.overlap);
-        self.rows >= 2 || is_dense && self.printed > ONE_ROW
+        self.rows >= 2 || is_dense && (self.printed > ONE_ROW || self.likeness >= CLOSE)
     }
 
     /// Whether there is reason to doubt `best`: as much print here, or print that is more alike.
