@@ -14,7 +14,7 @@ use crate::fft;
 use image::{GrayImage, ImageBuffer};
 
 /// Smallest length of at least `n` whose only prime factors are 2, 3 and 5 (fast transform sizes).
-fn fast_len(n: usize) -> usize {
+pub(super) fn fast_len(n: usize) -> usize {
     (n..)
         .find(|&m| {
             let mut rest = m;
@@ -29,7 +29,10 @@ fn fast_len(n: usize) -> usize {
 }
 
 /// `fill(y, row)` for [`fft::forward`]: row `y` of `image - shift`, zero beyond the picture's width.
-fn shifted_rows(image: &GrayImage, shift: f32) -> impl Fn(usize, &mut [f32]) + Sync + '_ {
+pub(super) fn shifted_rows(
+    image: &GrayImage,
+    shift: f32,
+) -> impl Fn(usize, &mut [f32]) + Sync + '_ {
     let w = image.width() as usize;
     move |y, row| {
         let src = &image.as_raw()[y * w..(y + 1) * w];
@@ -62,9 +65,8 @@ fn correlate(image: &GrayImage, template: &GrayImage, shift: f32) -> (Vec<f32>, 
         (width, height),
         scale,
         |first, band| {
-            for (x, y) in band.iter_mut().zip(&fb[first * height..]) {
-                *x *= y.conj();
-            }
+            let other = &fb[first * height..];
+            band.iter_mut().zip(other).for_each(|(x, y)| *x *= y.conj());
         },
         |_, _| {},
     );
@@ -73,7 +75,7 @@ fn correlate(image: &GrayImage, template: &GrayImage, shift: f32) -> (Vec<f32>, 
 
 /// Output elements from which the score rows run on the pool: each takes a few nanoseconds, so a band of this
 /// size lasts well over the cost of waking a worker.
-const PARALLEL_FROM: usize = 1 << 15;
+pub(super) const PARALLEL_FROM: usize = 1 << 15;
 
 /// Sums of the pixel values and of their squares over the template.
 fn template_sums(template: &GrayImage) -> (f64, f64) {
@@ -84,7 +86,7 @@ fn template_sums(template: &GrayImage) -> (f64, f64) {
     (sum as f64, square as f64)
 }
 
-fn mean(image: &GrayImage) -> f32 {
+pub(super) fn mean(image: &GrayImage) -> f32 {
     let total: u64 = image.as_raw().iter().map(|p| u64::from(*p)).sum();
     (total as f64 / image.as_raw().len() as f64) as f32
 }
@@ -227,7 +229,7 @@ pub fn match_template(image: &GrayImage, template: &GrayImage, method: Method) -
 }
 
 /// `value / norm`, or `value` itself when the norm is zero.
-fn over(value: f64, norm: f64) -> f64 {
+pub(super) fn over(value: f64, norm: f64) -> f64 {
     if norm > 0.0 { value / norm } else { value }
 }
 
