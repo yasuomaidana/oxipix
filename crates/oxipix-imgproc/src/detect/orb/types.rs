@@ -108,6 +108,7 @@ pub struct KeyPoint {
 
 /// Why ORB refused to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OrbError {
     /// Only `wta_k == 2` is implemented.
     UnsupportedWtaK(u8),

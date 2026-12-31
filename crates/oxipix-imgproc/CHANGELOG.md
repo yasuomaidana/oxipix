@@ -103,6 +103,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- **Breaking:** `LineError` and `OrbError` are `#[non_exhaustive]`, so later kinds of errors break no caller. A `match` outside the
+  crate needs a `_` arm (OXI-231).
 - `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
   instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
   `x * cos + y * sin` once instead of twice (OXI-219).
