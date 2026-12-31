@@ -17,6 +17,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   that are, each with its area, bounding box, width and location, the thinnest first (issue 29).
 - `morph::edge_band`: the band along the edge of a mask, its dilation by an outer width minus its erosion by an inner
   width, with everything outside the picture counted as not set in both steps (issue 42).
+- `morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
+  `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0. `Border` is
+  `#[non_exhaustive]`: more rules may be added (issue 41).
 - `blur::gaussian_blur_into` and `gaussian_blur_radius_into`: the Gaussian blur into a picture the caller keeps, with
   the bytes of `gaussian_blur`. With `warp::warp_affine_into`, a warp followed by a blur then allocates no picture for
   a call. It matters on Linux with glibc, which gives the two pictures of such a call back to the system when they
@@ -34,6 +38,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `morph`: the fold of two rows takes four vectors a turn, as OpenCV's filters do. Windows above radius 15 take less time
+  on x86_64, and where the linker puts that loop hardly matters: with one vector a turn and the loop across two cache
+  lines they took up to two fifths more time on AMD processors. Every output byte is unchanged (OXI-198).
 - `blur::gaussian_blur`, `gaussian_blur_radius`, their `_into` forms and `sharpen::unsharp_mask` with windows of 11 to
   33 taps (`sigma` above 2 and up to 8): one pass over a ring of rows, as for the windows of up to 9 taps and as
   `cv::GaussianBlur` does it, with the two taps that share a weight added before the multiply. The sums are written

@@ -66,6 +66,7 @@ autovectorised scalar code, so any speed claim for `pyr_up` holds for AVX2 only.
 | oxipix | OpenCV |
 |---|---|
 | `erode`, `dilate` | `cv::erode`, `cv::dilate` |
+| `erode_with_border` with `Border::Empty` (pixels outside the picture count as 0) | `cv::erode` with `BORDER_CONSTANT` and `borderValue` 0 |
 | `open`, `close`, `top_hat`, `black_hat`, `gradient` | `cv::morphologyEx` |
 | `edge_band` (the band along the edge of a mask, from an outer and an inner width) | - |
 
