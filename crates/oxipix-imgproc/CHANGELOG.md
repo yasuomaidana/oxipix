@@ -19,7 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
   width, with everything outside the picture counted as not set in both steps (issue 42).
 - `morph::erode_with_border` with `morph::Border`: erosion with a chosen rule for the pixels outside the picture.
   `Border::Ignored`, the default, is the rule of `erode`; with `Border::Empty` they count as 0, so a shape that touches
-  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0 (issue 41).
+  the frame is eroded from the frame too, as `cv::erode` does with a constant border of 0. `Border` is
+  `#[non_exhaustive]`: more rules may be added (issue 41).
 - `blur::gaussian_blur_into` and `gaussian_blur_radius_into`: the Gaussian blur into a picture the caller keeps, with
   the bytes of `gaussian_blur`. With `warp::warp_affine_into`, a warp followed by a blur then allocates no picture for
   a call. It matters on Linux with glibc, which gives the two pictures of such a call back to the system when they

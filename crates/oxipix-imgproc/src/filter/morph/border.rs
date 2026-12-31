@@ -4,7 +4,10 @@ use super::erode;
 use image::GrayImage;
 
 /// What the positions outside the picture count as in [`erode_with_border`].
+///
+/// More rules may be added, so a `match` on it outside this crate needs a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Border {
     /// They do not take part, as in [`erode`]: a shape that touches the frame is not eroded from the frame.
     #[default]
