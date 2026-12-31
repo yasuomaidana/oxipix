@@ -38,6 +38,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Performance
 
+- `morph`: the fold of two rows takes four vectors a turn, as OpenCV's filters do. Windows above radius 15 take less time
+  on x86_64, and where the linker puts that loop hardly matters: with one vector a turn and the loop across two cache
+  lines they took up to two fifths more time on AMD processors. Every output byte is unchanged (OXI-198).
 - `blur::gaussian_blur`, `gaussian_blur_radius`, their `_into` forms and `sharpen::unsharp_mask` with windows of 11 to
   33 taps (`sigma` above 2 and up to 8): one pass over a ring of rows, as for the windows of up to 9 taps and as
   `cv::GaussianBlur` does it, with the two taps that share a weight added before the multiply. The sums are written
