@@ -31,6 +31,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A kernel added to `cells.py` after the stored run no longer fails `table.py --check`. `main.jsonl` records the kernels
+  that the measured commit listed (`listed_kernels`), and only those are judged; `table.py` names the later ones.
 - The `fft` feature of the harness also turns on `oxipix-mosaic/fft`. Since the FFT became optional, the cropping,
   registration, stitching and panorama cells did not compile against `main` and read as "the ref lacks the API".
   `selfcheck.py` now checks that a harness feature reaches every oxipix crate that has it, and `env.txt` gives the

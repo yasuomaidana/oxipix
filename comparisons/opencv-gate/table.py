@@ -7,14 +7,16 @@
 
 A block is the text between `<!-- opencv-gate:<name>:begin -->` and `<!-- opencv-gate:<name>:end -->`. The names are
 `summary` (one row per kernel), `imgproc`, `mosaic` and `vectorize` (the kernels of one crate) and `cells` (every
-cell). No number is typed by hand, and no state is decided here: ratios, printed numbers and the states pass,
-unconfirmed, miss, error and not measured come from `tally.py`, which also judges the report of a run.
+cell). A kernel added to `cells.py` after the stored run is in no block; `table.py` names it on its output. No number
+is typed by hand, and no state is decided here: ratios, printed numbers and the states pass, unconfirmed, miss, error
+and not measured come from `tally.py`, which also judges the report of a run.
 """
 import argparse
 import copy
 import difflib
 import json
 import re
+import subprocess
 import sys
 from collections import Counter
 from fnmatch import fnmatchcase
@@ -128,19 +130,60 @@ def one_ref(by_platform, commit=None):
     return refs.pop()
 
 
+def listed_at(ref):
+    """The kernels that `cells.py` lists at the commit `ref`. The checkout can be newer than the measured commit."""
+    path = "comparisons/opencv-gate/cells.py"
+    source = subprocess.run(["git", "-C", str(REPO), "show", "--end-of-options", f"{ref}:{path}"],
+                            capture_output=True, text=True)
+    if source.returncode:
+        raise SystemExit(f"cannot read {path} at the measured commit; if it is not in this clone, run "
+                         f"`git fetch origin {ref}`\n{source.stderr}")
+    names = {}
+    exec(source.stdout, names)
+    return sorted({kernel for kernel, _ in names["pairs"]()})
+
+
 def collect(root, run, date=None, kernels="", commit=None):
     """The lines of RESULTS: the description of the run, then one line per measured cell and per compared output,
-    sorted. `kernels` is the kernel list of the request; empty for a whole run."""
+    sorted. `kernels` is the kernel list of the request; empty for a whole run. `listed_kernels` in the description
+    is every kernel that the gate had at the measured commit."""
     by_platform, found, outputs = gather(root, date)
     ref = one_ref(by_platform, commit)
     for platform, envs in by_platform.items():
         whole(platform, envs)
-    meta = dict(schema=2, run=run, ref=ref, kernels=kernels,
+    meta = dict(schema=2, run=run, ref=ref, kernels=kernels, listed_kernels=listed_at(ref),
                 platforms={p: platform_of(e) for p, e in by_platform.items()})
     names = ("platform", "variant", "kernel", "size", "mode")
     lines = [json.dumps(dict(zip(names, key), **found[key]), sort_keys=True) for key in sorted(found)]
     lines += [json.dumps(dict(zip(names, key), output=outputs[key]), sort_keys=True) for key in sorted(outputs)]
     return [json.dumps(meta, sort_keys=True)] + lines
+
+
+def added_later(meta):
+    """The kernels of the request that `cells.py` lists now and did not at the measured commit; none for a file
+    without the list, which judges every kernel."""
+    listed = meta.get("listed_kernels")
+    return [] if listed is None else sorted({k for k, _ in cells.pairs(meta.get("kernels", ""))} - set(listed))
+
+
+def by_cell(rows):
+    """The stored rows by their keys: the times of every cell and every output comparison."""
+    found = {(x["platform"], x["variant"], x["kernel"], x["size"], x["mode"]): {
+        "head": [x.get("first"), x.get("again")]} for x in rows if "mode" in x}
+    outputs = {(x["platform"], x["variant"], x["kernel"], x["size"]): dict(x["output"], kernel=x["kernel"])
+               for x in rows if "output" in x}
+    return found, outputs
+
+
+def without(states, kernels):
+    """The states of `tally.judge` without the cells of `kernels`."""
+    return {kind: {key: state for key, state in by.items() if key[2] not in kernels} for kind, by in states.items()}
+
+
+def with_unlisted(found, states):
+    """`states` with the state of every stored cell that `cells.py` no longer lists."""
+    extra = {key: tally.time_state(sides["head"]) for key, sides in found.items() if key not in states["time"]}
+    return dict(states, time={**states["time"], **extra})
 
 
 class Run:
@@ -151,12 +194,11 @@ class Run:
         self.meta, *rows = lines_of(path)
         if self.meta.get("schema") not in (1, 2):
             raise SystemExit(f"{path}: stored by another table.py (schema {self.meta.get('schema')})")
-        self.found = {(x["platform"], x["variant"], x["kernel"], x["size"], x["mode"]): {
-            "head": [x.get("first"), x.get("again")]} for x in rows if "mode" in x}
-        self.outputs = {(x["platform"], x["variant"], x["kernel"], x["size"]): dict(x["output"], kernel=x["kernel"])
-                        for x in rows if "output" in x}
+        self.later = added_later(self.meta)
+        self.found, self.outputs = by_cell([x for x in rows if x["kernel"] not in self.later])
         self.columns = [c for c in COLUMNS if c[0] in self.meta["platforms"]]
-        self.states = judged(self.found, self.outputs, self.columns, self.meta.get("kernels", ""))
+        states = tally.judge(self.found, self.outputs, self.columns, self.meta.get("kernels", ""))
+        self.states = with_unlisted(self.found, without(states, self.later))
         # Not the cells that the gate leaves untimed on purpose (an odd width, a refusal).
         self.timed = {key: state for key, state in self.states["time"].items() if cells.is_timed(key[2], key[3])}
 
@@ -170,13 +212,6 @@ class Run:
         part.states = {kind: {key: state for key, state in by.items() if chosen(key[2])}
                        for kind, by in self.states.items()}
         return part
-
-
-def judged(found, outputs, columns, only):
-    """`tally.judge`, and the state of a stored cell that `cells.py` no longer lists."""
-    states = tally.judge(found, outputs, columns, only)
-    extra = {key: tally.time_state(sides["head"]) for key, sides in found.items() if key not in states["time"]}
-    return dict(states, time={**states["time"], **extra})
 
 
 def stored(run):
@@ -409,8 +444,7 @@ def every_cell(run):
             + not_measured(run) + "\n" + head + "".join(body) + report.output_table(run.outputs))
 
 
-def blocks(path):
-    run = Run(path)
+def blocks(run):
     crates = {crate: summary(run.only(lambda kernel, crate=crate: crate_of(kernel) == crate))
               for crate in ("imgproc", *CRATES)}
     return {"summary": summary(run), **crates, "cells": every_cell(run)}
@@ -511,7 +545,10 @@ def main(argv=None):
         lines = compare(Run(a.results), a.compare)
         sys.stderr.write("".join(lines))
         return 1 if lines else 0
-    rendered, failed = blocks(a.results), 0
+    run = Run(a.results)
+    if run.later:
+        sys.stdout.write(f"added after this run, not measured yet: {', '.join(run.later)}\n")
+    rendered, failed = blocks(run), 0
     for path in a.files:
         diff, new = stale(path, rendered)
         if diff and a.check:
