@@ -17,6 +17,7 @@ use super::shaders::{
 /// Failures from the GPU path. Callers using [`super::GpuImageExt`] never see these;
 /// they trigger the CPU fallback.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum GpuError {
     /// No usable adapter or device could be created.
     #[error("no usable GPU adapter: {0}")]

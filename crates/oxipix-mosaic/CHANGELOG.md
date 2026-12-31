@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ### Changed
 
+- **Breaking:** `MosaicError` is `#[non_exhaustive]`, so later kinds of errors break no caller. A `match` outside the
+  crate needs a `_` arm (OXI-231).
 - `stitch_panorama` registers photos of pages of text: ORB keypoints spread over the frame propose the maps, and block
   correlation refines them. Frames turned against each other, unevenly lit or full of repeated letters now stitch. A
   map is taken only when a survey of the shared part finds no print that contradicts it, seen from either frame, and
