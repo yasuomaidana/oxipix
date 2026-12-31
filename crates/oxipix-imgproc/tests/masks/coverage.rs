@@ -136,8 +136,11 @@ fn samples_behind_the_picture_are_left_out() {
 
 #[test]
 fn a_mask_of_another_size_is_refused() {
-    let (image, mask) = (GrayImage::new(4, 3), GrayImage::new(3, 4));
-    let error = coverage(&image, Some(&mask), 0).unwrap_err();
+    let narrow = GrayImage::new(4, 3);
+    let wide = ImageBuffer::<Luma<u16>, _>::new(4, 3);
+    let mask = GrayImage::new(3, 4);
+    let error = coverage(&narrow, Some(&mask), 0).unwrap_err();
+    assert_eq!(coverage(&wide, Some(&mask), 0), Err(error));
     let (image, mask) = ((4, 3), (3, 4));
     assert_eq!(error, CoverageError::MaskSize { image, mask });
     assert_eq!(error.to_string(), "the mask is 3x4, the picture 4x3");
