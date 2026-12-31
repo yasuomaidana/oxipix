@@ -6,6 +6,8 @@
 //! the strength exceeds `t`, and OpenCV's score is the strength minus one. A row of strengths (zero where
 //! there is no corner) is therefore all the detector, the score and the non-max suppression need.
 
+mod scalar;
+
 use super::features::{Corner, RING};
 use super::lanes::{Lanes, Wide};
 use super::simd::{Ring, RowsFn, avx2_rows};
@@ -110,21 +112,36 @@ fn block_strength<V: Lanes>(centre: &[u8], ring: &Ring<'_>, at: usize, threshold
     Some(strength.and(strength.gt(threshold)))
 }
 
+/// Whether [`Wide`] (`wide::u8x16`) lowers to hardware 128-bit SIMD instructions on this target.
+/// Without hardware SIMD (for example `wasm32` without `+simd128`), the branchless 16-lane kernel
+/// emulates every lane in scalar loops and is slower than the early-exit scalar kernel.
+const HAS_SIMD: bool = cfg!(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
+));
+
+/// The centre slice and sixteen ring slices for row `y` (columns `3..width - 3`).
+#[inline(always)]
+fn ring_rows<'a>(scan: &Scan<'a>, y: usize) -> (&'a [u8], [&'a [u8]; 16]) {
+    let (w, len) = (scan.width, scan.width - 6);
+    let centre = &scan.data[y * w + 3..][..len];
+    let ring = std::array::from_fn(|k| {
+        let (dx, dy) = RING[k];
+        let start = (y * w + 3).wrapping_add_signed(dy * w as isize + dx);
+        &scan.data[start..][..len]
+    });
+    (centre, ring)
+}
+
 impl Scan<'_> {
     /// Writes the strengths of row `y` to columns `3..width - 3` of `out`, and for each block of them whether
     /// any is non-zero to `active`; `true` when any block is.
     #[inline(always)]
     fn strength_row<V: Lanes>(&self, y: usize, out: &mut [u8], active: &mut [bool]) -> bool {
-        let (w, len) = (self.width, self.width - 6);
-        let centre = &self.data[y * w + 3..][..len];
-        let ring = Ring::new(
-            std::array::from_fn(|k| {
-                let (dx, dy) = RING[k];
-                let start = (y * w + 3).wrapping_add_signed(dy * w as isize + dx);
-                &self.data[start..][..len]
-            }),
-            len,
-        );
+        let (centre, ring) = ring_rows(self, y);
+        let len = centre.len();
+        let ring = Ring::new(ring, len);
         let threshold = V::splat(self.threshold);
         let out = &mut out[3..][..len];
         let mut seen = false;
@@ -297,10 +314,10 @@ pub(super) fn detect(
         return Vec::new();
     }
     let scan = Scan::new(data, (width, height), threshold);
-    let rows = avx2_rows(width - 6).unwrap_or(if width - 6 >= Wide::N {
+    let rows = avx2_rows(width - 6).unwrap_or(if HAS_SIMD && width - 6 >= Wide::N {
         rows_with::<Wide>
     } else {
-        rows_with::<[u8; 1]>
+        scalar::rows
     });
     run(&scan, suppress, rows)
 }
@@ -374,6 +391,7 @@ mod tests {
             if size.1 >= 7 {
                 let scan = Scan::new(image.as_raw(), size, threshold);
                 assert_eq!(run(&scan, suppress, rows_with::<[u8; 1]>), want);
+                assert_eq!(run(&scan, suppress, scalar::rows), want);
             }
         }
     }
@@ -385,7 +403,11 @@ mod tests {
     ) {
         let image = picture(size.0, size.1, 0);
         let size = (size.0 as usize, size.1 as usize);
-        let run = |min| with_min_elements(min, || detect(image.as_raw(), size, 10, suppress));
-        assert_eq!(run(usize::MAX), run(0));
+        let run_detect =
+            |min| with_min_elements(min, || detect(image.as_raw(), size, 10, suppress));
+        assert_eq!(run_detect(usize::MAX), run_detect(0));
+        let scan = Scan::new(image.as_raw(), size, 10);
+        let run_scalar = |min| with_min_elements(min, || run(&scan, suppress, scalar::rows));
+        assert_eq!(run_scalar(usize::MAX), run_scalar(0));
     }
 }
