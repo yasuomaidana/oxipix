@@ -2,10 +2,12 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -51,6 +53,17 @@ class Stored(unittest.TestCase):
         self.artifacts = self.root / "artifacts"
         self.artifacts.mkdir()
         self.results = self.root / "main.jsonl"
+        # REF is no real commit: it lists what the checkout lists.
+        self.replace(table, "listed_at", lambda ref: sorted({k for k, _ in cells.pairs()}))
+
+    def replace(self, owner, name, value):
+        patch = mock.patch.object(owner, name, value)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def add_later(self, *kernels):
+        """Lists more kernels in `cells.py`, after the run was stored."""
+        self.replace(cells, "TABLE", [*cells.TABLE, ([cells.T, cells.ODD], list(kernels))])
 
     def collect(self, *more):
         args = ["--collect", str(self.artifacts), "--run", "42", "--results", str(self.results), *more]
@@ -125,6 +138,44 @@ class Collect(Stored):
         before = self.results.read_bytes()
         self.collect()
         self.assertEqual(self.results.read_bytes(), before)
+
+
+class ListedKernels(Stored):
+    """`--collect` against a real repository, whose only commit lists other kernels than the checkout."""
+
+    def setUp(self):
+        listed_at = table.listed_at
+        super().setUp()
+        self.replace(table, "listed_at", listed_at)
+        self.replace(table, "REPO", self.root / "repo")
+        gate = table.REPO / "comparisons/opencv-gate"
+        gate.mkdir(parents=True)
+        source = Path(cells.__file__).read_text()
+        (gate / "cells.py").write_text(source + '\nTABLE = [([T], ["old_b", "old_a"]), ([S], ["old_a"])]\n')
+        self.git("init", "-q")
+        self.git("add", "comparisons/opencv-gate/cells.py")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm",
+                 "t")
+        (gate / "cells.py").write_text(source)
+
+    def git(self, *more):
+        return subprocess.run(["git", "-C", str(table.REPO), *more], check=True, capture_output=True, text=True).stdout
+
+    def measure(self, ref):
+        for name in ("linux-x86_64", "linux-arm64", "macos-arm64"):
+            job(self.artifacts, f"gate-{name}-0", env=ENV[:1] + [f"ref {ref}"])
+
+    def test_come_from_the_measured_commit_and_not_from_the_checkout_or_the_rows(self):
+        self.measure(self.git("rev-parse", "HEAD").strip())
+        self.collect()
+        meta = json.loads(self.results.read_text().splitlines()[0])
+        self.assertEqual((meta["listed_kernels"], meta["kernels"]), (["old_a", "old_b"], "canny"))
+
+    def test_an_unavailable_commit_stops_and_stores_nothing(self):
+        self.measure(REF)
+        with self.assertRaisesRegex(SystemExit, f"git fetch origin {REF}"):
+            self.collect()
+        self.assertFalse(self.results.exists())
 
 
 class Blocks(Stored):
@@ -234,7 +285,7 @@ class Pages(Stored):
 
     def test_a_crate_block_has_the_kernels_of_its_crate_only(self):
         self.run_of_pages()
-        rendered = table.blocks(self.results)
+        rendered = table.blocks(table.Run(self.results))
         self.assertIn("| `page_planes` ≈ |", rendered["mosaic"])
         self.assertNotIn("`page_gray`", rendered["mosaic"])
         self.assertIn("| `page_gray` |", rendered["imgproc"])
@@ -248,7 +299,7 @@ class WholeRun(Stored):
 
     def test_every_kernel_of_the_gate_has_a_row_in_the_summary_and_in_one_crate_block(self):
         self.stored([raw("canny", 0.8)])
-        rendered = table.blocks(self.results)
+        rendered = table.blocks(table.Run(self.results))
         for kernel in {k for k, _ in cells.pairs()}:
             row = f"| `{kernel}`{' ≈' if cells.is_nearest(kernel) else ''} |"
             self.assertIn(row, rendered["summary"])
@@ -268,6 +319,33 @@ class WholeRun(Stored):
     def test_a_stored_cell_that_the_gate_no_longer_lists_keeps_its_row(self):
         run = self.stored([raw("gone_kernel", 1.3)])
         self.assertEqual(self.line(run, "gone_kernel")[8], "**1.30**")
+
+    def test_a_kernel_added_after_the_run_changes_no_block(self):
+        before = table.blocks(self.stored([raw("canny", 0.8)]))
+        self.add_later("later_kernel", "page_later")
+        self.replace(accuracy, "RULE_OF", {**accuracy.RULE_OF, "page_later": accuracy.RULE_OF["page_gray"]})
+        run = table.Run(self.results)
+        self.assertEqual(run.later, ["later_kernel", "page_later"])
+        self.assertEqual(table.blocks(run), before)
+
+    def test_a_listed_kernel_without_any_row_and_a_new_size_of_it_are_missing(self):
+        self.stored([raw("canny", 0.8)])
+        self.replace(cells, "TABLE", [*cells.TABLE, (["10x10"], ["otsu"])])
+        run = table.Run(self.results)
+        self.assertEqual(run.later, [])
+        for size in (cells.T, "10x10"):
+            self.assertEqual(run.timed[(*X86, "otsu", size, "one")], (tally.UNMEASURED, "no result"))
+        self.assertIn("missing", self.line(run, "otsu"))
+
+    def test_a_file_without_the_list_judges_every_kernel(self):
+        self.stored([raw("canny", 0.8)])
+        meta, *rows = self.results.read_text().splitlines(True)
+        meta = {k: v for k, v in json.loads(meta).items() if k != "listed_kernels"}
+        self.results.write_text(json.dumps(meta) + "\n" + "".join(rows))
+        self.add_later("later_kernel")
+        run = table.Run(self.results)
+        self.assertEqual(run.later, [])
+        self.assertIn("missing", self.line(run, "later_kernel"))
 
 
 class Compare(Stored):
@@ -303,7 +381,8 @@ class Check(Stored):
         self.page.write_text("before\n<!-- opencv-gate:summary:begin -->\nold\n<!-- opencv-gate:summary:end -->\nafter\n")
 
     def run_table(self, *more):
-        with contextlib.redirect_stderr(io.StringIO()):
+        self.said = io.StringIO()
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(self.said):
             return table.main(["--results", str(self.results), str(self.page), *more])
 
     def test_a_stale_block_fails_the_check_and_is_left_alone(self):
@@ -328,6 +407,25 @@ class Check(Stored):
         self.run_table()
         self.page.write_text(self.page.read_text().replace("| 0.80 ", "| 0.79 ", 1))
         self.assertEqual(self.run_table("--check"), 1)
+
+    def test_a_kernel_added_after_the_run_is_named_and_does_not_fail_the_check(self):
+        self.KERNELS = "canny*"
+        self.collect()
+        self.run_table()
+        self.assertEqual(self.said.getvalue(), "")
+        before = self.page.read_bytes()
+        # The request of the stored run leaves `other_later` out.
+        self.add_later("canny_later", "canny_again", "other_later")
+        for more in (["--check"], []):
+            self.assertEqual(self.run_table(*more), 0)
+            self.assertEqual(self.said.getvalue(), "added after this run, not measured yet: canny_again, canny_later\n")
+            self.assertEqual(self.page.read_bytes(), before)
+
+    def test_a_missing_cell_of_a_listed_kernel_still_fails_the_check(self):
+        self.run_table()
+        self.replace(cells, "TABLE", [*cells.TABLE, (["10x10"], ["canny"])])
+        self.assertEqual(self.run_table("--check"), 1)
+        self.assertEqual(self.said.getvalue(), "")
 
     def test_a_file_without_a_block_stops(self):
         self.page.write_text("no block\n")
