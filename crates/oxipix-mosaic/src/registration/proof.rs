@@ -109,6 +109,12 @@ pub enum OverlapRefusal {
 /// true overlap, and are taken for one: two halves of a page that only touch, with the same goods or the same two
 /// dashed lines on both sides of the cut. A single changed character in a large overlap goes unnoticed.
 ///
+/// # Speed
+///
+/// The proof costs time. On scanned A4 pages this takes 1 to 5 times as long as `cv::matchTemplate` that looks for the top
+/// strip only, and about 40 times as long as [`super::detect_strip_overlap_zmad`], which gives no proof. A faster search
+/// is planned: <https://github.com/yasuomaidana/oxipix/issues/149>.
+///
 /// # Errors
 ///
 /// - [`OverlapRefusal::TooSmall`] when the range holds no overlap;
@@ -198,11 +204,6 @@ impl Measured {
 
 /// The place with the strongest proof, when it is a proof and no other place has one as good.
 fn decide(places: &[Measured]) -> Result<StripOverlap, OverlapRefusal> {
-    if std::env::var("DBG").is_ok() {
-        for p in places {
-            eprintln!("   {p:?}");
-        }
-    }
     // Of the places next to each other only the one that fits best.
     let is_top = |place: &&Measured| {
         let mut near = places.iter().filter(|other| !other.is_apart(place));

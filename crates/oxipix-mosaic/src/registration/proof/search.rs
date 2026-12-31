@@ -8,8 +8,13 @@ use std::ops::RangeInclusive;
 const MAX_DRIFT: f64 = 0.05;
 /// Products that the search on reduced strips takes at most; the strips are halved until it does.
 const BUDGET: f64 = 6e7;
-/// Places followed from the reduced strips.
+/// Places followed from the smallest strips. There, rows of text are a few pixels high. A true overlap that is half a pixel
+/// off scores less than many that are off by whole rows; at the next size it is clearly better.
+const FIRST: usize = 48;
+/// Places followed from each larger size.
 const FOLLOWED: usize = 12;
+/// The part of the best score at one size that a place needs to be followed to the next one.
+const HOPEFUL: f64 = 0.5;
 /// Score from which a place is measured. A place that can win or be a rival has more.
 const PROMISING: f64 = 0.5;
 /// Pixels compared at most when a place is followed. Larger overlaps are read in steps.
@@ -44,6 +49,8 @@ impl Place {
 struct Level {
     a: Relief,
     b: Relief,
+    /// The energies of the lines of each strip.
+    energies: (Vec<i64>, Vec<i64>),
     reach: Reach,
 }
 
@@ -59,7 +66,9 @@ impl Level {
         let (a, b) = strips.reliefs(factor);
         let most = (overlaps.end() / factor).min(a.height() as u32).max(1);
         let least = (overlaps.start() / factor).clamp(1, most);
+        let energies = |relief: &Relief| relief.rows().map(|row| dot(row, row)).collect();
         Self {
+            energies: (energies(&a), energies(&b)),
             a,
             b,
             reach: Reach {
@@ -74,27 +83,27 @@ impl Level {
         let (left_a, left_b) = place.columns();
         let len = self.a.width - left_a.max(left_b);
         let start = self.a.height() - place.overlap as usize;
-        let (mut ab, mut aa, mut bb) = (0, 0, 0);
+        let (mut shared, mut energy) = (0, (0, 0));
         for y in (0..place.overlap as usize).step_by(step) {
-            let a = &self.a.row(start + y)[left_a..][..len];
-            let b = &self.b.row(y)[left_b..][..len];
-            ab += dot(a, b);
-            aa += dot(a, a);
-            bb += dot(b, b);
+            let (a, b) = (self.a.row(start + y), self.b.row(y));
+            shared += dot(&a[left_a..][..len], &b[left_b..][..len]);
+            energy.0 += self.energies.0[start + y];
+            energy.1 += self.energies.1[y];
         }
-        correlation(ab, (aa, bb), len * (place.overlap as usize).div_ceil(step))
+        let lines = (place.overlap as usize).div_ceil(step);
+        correlation(shared, energy, lines * self.a.width)
     }
 
     /// The score of every drift for every overlap, one row for each overlap.
     fn scores(&self) -> Vec<f64> {
-        let sums = |relief: &Relief| -> Vec<i64> {
-            let sum = relief.rows().scan(0, |sum, row| {
-                *sum += dot(row, row);
+        let sums = |energies: &[i64]| -> Vec<i64> {
+            let sum = energies.iter().scan(0, |sum, energy| {
+                *sum += energy;
                 Some(*sum)
             });
             std::iter::once(0).chain(sum).collect()
         };
-        let (sums_a, sums_b) = (sums(&self.a), sums(&self.b));
+        let (sums_a, sums_b) = (sums(&self.energies.0), sums(&self.energies.1));
         let drifts = 2 * self.reach.drift as usize + 1;
         let (least, count) = (
             *self.reach.overlaps.start() as usize,
@@ -137,30 +146,49 @@ impl Level {
             if peaks.iter().all(|peak| !is_next(*peak, place, 1)) {
                 peaks.push(place);
             }
-            if peaks.len() == FOLLOWED {
+            if peaks.len() == FIRST {
                 break;
             }
         }
         peaks
     }
 
-    /// Moves a place uphill, by at most a few pixels.
-    fn climb(&self, place: Place) -> Place {
-        let step = (place.overlap as usize * self.a.width).div_ceil(SAMPLE);
-        self.reach.uphill(place, |place| self.score(place, step))
+    /// Finds the places of the level before, which was half as large, again. The hopeless ones are left out.
+    fn follow(&self, places: &[Place]) -> Vec<Place> {
+        let (least, most) = (*self.reach.overlaps.start(), *self.reach.overlaps.end());
+        let mut found: Vec<(Place, f64)> = places.iter().map(|place| (*place, 0.0)).collect();
+        for_each_shared_band(2, &mut found, 1, |_, band| {
+            for (place, score) in band {
+                let near = Place {
+                    overlap: (2 * place.overlap).clamp(least, most),
+                    drift: 2 * place.drift,
+                };
+                let step = (near.overlap as usize * self.a.width).div_ceil(SAMPLE);
+                (*place, *score) = self.reach.uphill(near, |place| self.score(place, step));
+            }
+        });
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let best = found.first().map_or(0.0, |(_, score)| *score);
+        let mut followed: Vec<Place> = Vec::new();
+        for (place, score) in found {
+            if score >= HOPEFUL * best && !followed.contains(&place) {
+                followed.push(place);
+            }
+        }
+        followed.truncate(FOLLOWED);
+        followed
     }
 }
 
 /// The places that may be tried.
-#[derive(Clone)]
-pub(super) struct Reach {
+struct Reach {
     overlaps: RangeInclusive<u32>,
     drift: i64,
 }
 
 impl Reach {
-    /// The place with the best score near `place`, reached in a few steps of one pixel.
-    pub(super) fn uphill(&self, mut place: Place, score: impl Fn(Place) -> f64) -> Place {
+    /// The place with the best score near `place`, reached in a few steps of one pixel, and the score.
+    fn uphill(&self, mut place: Place, score: impl Fn(Place) -> f64) -> (Place, f64) {
         let mut best = score(place);
         for _ in 0..4 {
             let from = place;
@@ -174,7 +202,7 @@ impl Reach {
                 break;
             }
         }
-        place
+        (place, best)
     }
 
     fn around(&self, place: Place) -> impl Iterator<Item = Place> {
@@ -238,25 +266,12 @@ pub(super) fn best_places(strips: &Strips, overlaps: &RangeInclusive<u32>) -> Op
             reduced = Level::new(strips, overlaps, drift, factor);
             level = &reduced;
         }
-        let mut followed: Vec<Place> = Vec::new();
-        for place in places {
-            let near = Place {
-                overlap: (2 * place.overlap)
-                    .clamp(*level.reach.overlaps.start(), *level.reach.overlaps.end()),
-                drift: 2 * place.drift,
-            };
-            let place = level.climb(near);
-            if !followed.contains(&place) {
-                followed.push(place);
-            }
-        }
-        places = followed;
+        places = level.follow(&places);
     }
     places.retain(|place| full.score(*place, 1) >= PROMISING);
     for place in places.iter_mut().filter(|place| place.overlap <= SMALL) {
-        *place = full
-            .reach
-            .uphill(*place, |place| strips.measure(place).likeness);
+        let likeness = |place| strips.measure(place).likeness;
+        *place = full.reach.uphill(*place, likeness).0;
     }
     Some(places)
 }

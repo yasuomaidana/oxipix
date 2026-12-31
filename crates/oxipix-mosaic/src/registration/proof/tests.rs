@@ -138,6 +138,51 @@ fn large_strips_are_joined_to_the_pixel(
     assert_eq!((found.overlap, found.drift), (overlap, i64::from(drift)));
 }
 
+/// Small strips are compared at full size at once.
+#[test]
+fn small_strips_are_joined_to_the_pixel() {
+    let page = crop_imm(&page(&invoice(10, 1)), 0, 0, 200, 192).to_image();
+    let found = find(&cut(&page, Vertical, 48, 2), Vertical).expect("an overlap");
+    assert_eq!((found.overlap, found.drift), (48, 2));
+}
+
+/// The page of the comparison with OpenCV: 64 lines of 110 characters, each of 5x7 random dots, a rule under every 12th
+/// line, and a margin of a twelfth on every side.
+fn full_page((w, h): (u32, u32)) -> RgbaImage {
+    let inside = |v: u32, n: u32| (n / 12..n - n / 12).contains(&v);
+    let glyph = |column: u32, line: u32| {
+        let mixed = (column.wrapping_mul(374_761))
+            .wrapping_add(line.wrapping_mul(668_265))
+            .wrapping_mul(1_274_126_177);
+        mixed ^ (mixed >> 13)
+    };
+    RgbaImage::from_fn(w, h, |x, y| {
+        let (column, line) = (x * 110 / w, y * 64 / h);
+        let (dot_x, dot_y) = (x * 770 / w % 7, y * 704 / h % 11);
+        let glyph = glyph(column, line);
+        let is_dot = (glyph >> ((dot_x + dot_y * 5) % 27 + 3)) & 1 == 1;
+        let is_ink = if line % 12 == 11 {
+            dot_y == 5
+        } else {
+            dot_x < 5 && dot_y < 7 && !glyph.is_multiple_of(8) && is_dot
+        };
+        gray(if is_ink && inside(x, w) && inside(y, h) {
+            40
+        } else {
+            235
+        })
+    })
+}
+
+/// The first search is at a sixteenth of the size, where a row of text is three pixels high and this overlap ends in the
+/// middle of a pixel. There, dozens of overlaps that are off by whole rows score more than the true one.
+#[test]
+fn a_true_overlap_that_falls_between_two_pixels_of_the_first_search_is_found() {
+    let pair = cut(&full_page((4000, 3000)), Vertical, 600, 3);
+    let found = find(&pair, Vertical).expect("an overlap");
+    assert_eq!((found.overlap, found.drift), (600, 3));
+}
+
 fn two_invoices() -> (RgbaImage, RgbaImage) {
     (page(&invoice(16, 1)), page(&invoice(16, 2)))
 }

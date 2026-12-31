@@ -127,7 +127,7 @@ impl Strips {
     }
 
     pub(super) fn reliefs(&self, factor: u32) -> (Relief, Relief) {
-        let (fine, broad) = (FINE / factor, (BROAD / factor).max(2));
+        let (fine, broad) = (FINE / factor, (BROAD / factor).max(3));
         (
             Relief::new(&self.a, fine, broad),
             Relief::new(&self.b, fine, broad),
