@@ -61,6 +61,28 @@ static Op matching(int side) {
     return image([s, t](cv::Mat& o) { cv::matchTemplate(s, t, o, cv::TM_SQDIFF); });
 }
 
+static cv::Mat elliptical_mask(int side) {
+    cv::Mat m(side, side, CV_8U, cv::Scalar(0));
+    float c = (static_cast<float>(side) - 1.0f) * 0.5f;
+    float r2 = (static_cast<float>(side) * 0.5f) * (static_cast<float>(side) * 0.5f);
+    for (int y = 0; y < side; ++y) {
+        uchar* row = m.ptr<uchar>(y);
+        float dy = static_cast<float>(y) - c;
+        for (int x = 0; x < side; ++x) {
+            float dx = static_cast<float>(x) - c;
+            if (dx * dx + dy * dy <= r2) row[x] = 1;
+        }
+    }
+    return m;
+}
+
+static Op matching_masked(int side) {
+    cv::Mat s = gray();
+    cv::Mat t = s(cv::Rect(s.cols / 3, s.rows / 3, side, side)).clone();
+    cv::Mat m = elliptical_mask(side);
+    return image([s, t, m](cv::Mat& o) { cv::matchTemplate(s, t, o, cv::TM_SQDIFF, m); });
+}
+
 static Op distances(const std::string& name) {
     cv::Mat s = load(name, 1);
     return image([s](cv::Mat& o) { cv::distanceTransform(s, o, cv::DIST_L2, cv::DIST_MASK_PRECISE); });
@@ -86,6 +108,8 @@ void add_analysis(Registry& r) {
     r["hough_circles"] = circles;
     r["match_t40"] = [] { return matching(40); };
     r["match_t128"] = [] { return matching(128); };
+    r["match_t40_masked"] = [] { return matching_masked(40); };
+    r["match_t128_masked"] = [] { return matching_masked(128); };
     r["distance_coins"] = [] { return distances("mask"); };
     r["distance_blobs"] = [] { return distances("blobs"); };
     r["fast"] = corners;

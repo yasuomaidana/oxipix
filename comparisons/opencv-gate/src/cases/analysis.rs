@@ -18,6 +18,8 @@ pub const FAMILIES: &[Family] = &[
     circles,
     #[cfg(feature = "template")]
     matching,
+    #[cfg(feature = "templatemasked")]
+    matching_masked,
     #[cfg(feature = "distance")]
     distances,
     #[cfg(feature = "fast")]
@@ -106,6 +108,35 @@ fn matching(i: &Inputs, kernel: &str) -> Option<Op> {
     let t = image::imageops::crop_imm(&s, i.w / 3, i.h / 3, side, side).to_image();
     Some(op(
         move || template::match_template(&s, &t, template::Method::Sse).expect("fits"),
+        |m| floats(m.width(), m.height(), m.as_raw()),
+    ))
+}
+
+#[cfg(feature = "templatemasked")]
+fn elliptical_mask(side: u32) -> image::GrayImage {
+    let c = (side as f32 - 1.0) * 0.5;
+    let r2 = (side as f32 * 0.5) * (side as f32 * 0.5);
+    image::GrayImage::from_fn(side, side, |x, y| {
+        let (dx, dy) = (x as f32 - c, y as f32 - c);
+        image::Luma([u8::from(dx * dx + dy * dy <= r2)])
+    })
+}
+
+#[cfg(feature = "templatemasked")]
+fn matching_masked(i: &Inputs, kernel: &str) -> Option<Op> {
+    use oxipix_imgproc::template;
+    let side = match kernel {
+        "match_t40_masked" => 40,
+        "match_t128_masked" => 128,
+        _ => return None,
+    };
+    let s = i.gray("gray");
+    let t = image::imageops::crop_imm(&s, i.w / 3, i.h / 3, side, side).to_image();
+    let mask = elliptical_mask(side);
+    Some(op(
+        move || {
+            template::match_template_with_mask(&s, &t, &mask, template::Method::Sse).expect("fits")
+        },
         |m| floats(m.width(), m.height(), m.as_raw()),
     ))
 }

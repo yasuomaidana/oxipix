@@ -245,6 +245,16 @@ fn score_row(method: Method, out: &mut [f32], planes: &Planes, y: usize, terms: 
     }
 }
 
+fn valid_output_size(
+    image: &GrayImage,
+    template: &GrayImage,
+    mask: &GrayImage,
+) -> Option<(usize, usize)> {
+    let ((w, h), (tw, th)) = (image.dimensions(), template.dimensions());
+    let fits = tw > 0 && th > 0 && tw <= w && th <= h;
+    (fits && mask.dimensions() == (tw, th)).then(|| ((w - tw + 1) as usize, (h - th + 1) as usize))
+}
+
 fn zero_scores(positions: usize, rows: usize) -> Option<Scores> {
     ImageBuffer::from_raw(
         positions as u32,
@@ -277,11 +287,8 @@ pub fn match_template_with_mask(
     mask: &GrayImage,
     method: Method,
 ) -> Option<Scores> {
-    let ((w, h), (tw, th)) = (image.dimensions(), template.dimensions());
-    if tw == 0 || th == 0 || tw > w || th > h || mask.dimensions() != (tw, th) {
-        return None;
-    }
-    let (positions, rows) = ((w - tw + 1) as usize, (h - th + 1) as usize);
+    let (positions, rows) = valid_output_size(image, template, mask)?;
+    let (w, h) = (image.width() as usize, image.height() as usize);
     let m_max = mask.as_raw().iter().copied().max().unwrap_or(0);
     if m_max == 0 {
         return zero_scores(positions, rows);
@@ -292,7 +299,7 @@ pub fn match_template_with_mask(
     if terms.c_raw == 0.0 && matches!(method, Method::Ccorr | Method::CcorrNormalized) {
         return zero_scores(positions, rows);
     }
-    let size = (fast_len(w as usize), fast_len(h as usize));
+    let size = (fast_len(w), fast_len(h));
     let inv_max = 1.0 / f32::from(m_max);
     let planes = if method == Method::Ccorr {
         ccorr_planes(image, template, mask, mu1, inv_max, size)
