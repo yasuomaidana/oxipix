@@ -438,6 +438,7 @@ fn a_picture_the_codec_refuses_gives_its_error(density: Density) {
     let refused =
         encode_with_density(&RgbImage::new(0, 0), ImageFormat::Jpeg, density).unwrap_err();
     assert!(matches!(refused, DensityError::Encode(_)));
+    assert_eq!(refused.to_string(), "the picture could not be encoded");
     assert!(refused.source().is_some());
 }
 
