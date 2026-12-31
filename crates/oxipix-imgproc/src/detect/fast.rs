@@ -286,7 +286,30 @@ fn run(scan: &Scan<'_>, suppress: bool, rows: RowsFn) -> Vec<Corner> {
     .concat()
 }
 
-/// [`run`] with the widest vector that fits the picture.
+/// Whether the target enables hardware 16-byte integer SIMD for [`Wide`].
+const HAS_SIMD: bool = cfg!(any(
+    target_feature = "sse2",
+    target_feature = "simd128",
+    all(target_feature = "neon", target_arch = "aarch64")
+));
+
+/// Picks the row kernel for a picture with `inner_width` scannable columns (`width - 6`).
+///
+/// Without hardware SIMD, [`Wide`] falls back to scalar emulation and forces all 16 lanes through
+/// the block check when any single lane passes; `[u8; 1]` preserves per-pixel early-out on the
+/// compass and diagonal pixels instead.
+fn select_rows(inner_width: usize, has_simd: bool) -> RowsFn {
+    if !has_simd {
+        return rows_with::<[u8; 1]>;
+    }
+    avx2_rows(inner_width).unwrap_or(if inner_width >= Wide::N {
+        rows_with::<Wide>
+    } else {
+        rows_with::<[u8; 1]>
+    })
+}
+
+/// [`run`] with the widest vector that fits the picture, or the per-pixel scalar kernel without hardware SIMD.
 pub(super) fn detect(
     data: &[u8],
     (width, height): (usize, usize),
@@ -297,12 +320,7 @@ pub(super) fn detect(
         return Vec::new();
     }
     let scan = Scan::new(data, (width, height), threshold);
-    let rows = avx2_rows(width - 6).unwrap_or(if width - 6 >= Wide::N {
-        rows_with::<Wide>
-    } else {
-        rows_with::<[u8; 1]>
-    });
-    run(&scan, suppress, rows)
+    run(&scan, suppress, select_rows(width - 6, HAS_SIMD))
 }
 
 #[cfg(test)]
@@ -387,5 +405,44 @@ mod tests {
         let size = (size.0 as usize, size.1 as usize);
         let run = |min| with_min_elements(min, || detect(image.as_raw(), size, 10, suppress));
         assert_eq!(run(usize::MAX), run(0));
+    }
+
+    #[rstest]
+    #[case(1, false, rows_with::<[u8; 1]>)]
+    #[case(15, false, rows_with::<[u8; 1]>)]
+    #[case(16, false, rows_with::<[u8; 1]>)]
+    #[case(64, false, rows_with::<[u8; 1]>)]
+    #[case(1, true, rows_with::<[u8; 1]>)]
+    #[case(15, true, rows_with::<[u8; 1]>)]
+    #[case(16, true, rows_with::<Wide>)]
+    #[case(64, true, avx2_rows(64).unwrap_or(rows_with::<Wide>))]
+    fn select_rows_picks_expected_kernel(
+        #[case] inner_width: usize,
+        #[case] has_simd: bool,
+        #[case] expected: RowsFn,
+    ) {
+        assert!(std::ptr::fn_addr_eq(
+            select_rows(inner_width, has_simd),
+            expected,
+        ));
+    }
+
+    #[rstest]
+    fn scalar_and_wide_kernels_match(
+        #[values((22, 7), (31, 13), (64, 25))] dims: (u32, u32),
+        #[values(7, 42, 999)] seed: u32,
+        #[values(0, 15, 254)] threshold: u8,
+        #[values(false, true)] suppress: bool,
+    ) {
+        let image = noise(dims.0, dims.1, seed);
+        let scan = Scan::new(
+            image.as_raw(),
+            (dims.0 as usize, dims.1 as usize),
+            threshold,
+        );
+        assert_eq!(
+            run(&scan, suppress, rows_with::<[u8; 1]>),
+            run(&scan, suppress, rows_with::<Wide>)
+        );
     }
 }
