@@ -15,6 +15,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   kept from call to call on both sides (`gaussian_blur_into`, `gaussian_blur_radius_into` and `warp_affine_into`
   against `cv::GaussianBlur` and `cv::warpAffine` into kept `cv::Mat`s). The oxipix side stops if the kept picture is
   not the one the allocating form returns.
+- `page_overlap_proof`: `find_strip_overlap` against `cv::matchTemplate` over the same overlaps and drifts.
 - Totals of what passed, missed, failed or was not measured, out of what the request should have measured.
 
 ### Changed

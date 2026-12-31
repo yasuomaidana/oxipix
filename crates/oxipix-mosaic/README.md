@@ -38,6 +38,7 @@ assert_eq!(page.dimensions(), (40, 50));
 | `unwarp_quad_rgba` | straighten a quadrilateral into a rectangle |
 | `auto_dewarp_dominant_quad` | crop to the bounding box of the dominant page |
 | `detect_strip_overlap_zmad`, `estimate_orthogonal_drift_ecc`, `OverlapAxis` | strip registration |
+| `find_strip_overlap`, `StripOverlap`, `OverlapRefusal` | strip registration that says how sure it is, or why two strips do not belong together |
 | `stitch_pair_vertical`, `stitch_pair_horizontal`, `stitch_frames_feathered` | stitching at known offsets |
 | `stitch_panorama` | feature-based panorama (roughly the job of `cv::Stitcher`, much simpler) |
 | `rgb_to_luma_u8`, `rgba_to_luma_vec`, `map_rgb_channels`, `map_rgb_planes`, `map_rgba_channels`, `MosaicError` | helpers |

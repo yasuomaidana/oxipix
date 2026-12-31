@@ -36,6 +36,7 @@ same result and not two versions of one algorithm. Both tables mark them with â‰
 | `page_crop` | a copy of the rectangle (oxipix: `unwarp_quad_rgba` of an upright quadrilateral) |
 | `page_planes` | `split`, a copy of each plane, `merge` (oxipix: `map_rgb_channels`) |
 | `page_overlap` | `matchTemplate` of the top strip, best row (oxipix: zero-mean differences on a sparse grid) |
+| `page_overlap_proof` | `matchTemplate` of the top strip, best row and column (oxipix: every line of every overlap on reduced strips, the best ones at full size, and a proof) |
 | `page_drift` | `phaseCorrelate` of the shared strip |
 | `page_stitch_*` | copies, and `addWeighted` or `blendLinear` row by row over the shared part |
 | `page_panorama`, `page_panorama_scene` | ORB, `BFMatcher`, `findHomography`, `warpPerspective`, `blendLinear` |

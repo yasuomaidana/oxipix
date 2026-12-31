@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `mosaic::find_strip_overlap`: strip registration that says how sure it is, or why two strips do not belong together;
+  and `mosaic::try_stitch_panorama`, whose error names the two frames and the reason (OXI-230, issue 146).
 - `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of

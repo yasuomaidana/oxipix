@@ -27,6 +27,8 @@ mod mosaic {
     use oxipix::mosaic::{rgba_to_luma_vec, stitch_frames_feathered, stitch_pair_horizontal};
     use oxipix::mosaic::{stitch_pair_vertical, stitch_panorama, unwarp_quad_rgba};
     use oxipix::mosaic::map_rgb_planes;
+    use oxipix::mosaic::{OverlapRefusal, StripOverlap, find_strip_overlap};
+    use oxipix::mosaic::{PanoramaError, try_stitch_panorama};
     use oxipix::mosaic::{error, luma, panorama, perspective, registration, stitch};
 }
 
