@@ -1,7 +1,7 @@
 //! The byte-lane operations the FAST kernel is written in.
 //!
 //! The kernel is generic over [`Lanes`]. [`wide::u8x16`] is the vector path (NEON, SSE2 or SIMD128 behind a safe
-//! API) and `[u8; 1]` the scalar one, used for narrow pictures and as the reference of the vector path.
+//! API). In tests, `[u8; N]` provides the scalar lane reference.
 
 use wide::u8x16;
 
@@ -36,11 +36,13 @@ pub(crate) trait Lanes: Copy {
     fn any(self) -> bool;
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn zip<const N: usize>(a: [u8; N], b: [u8; N], f: impl Fn(u8, u8) -> u8) -> [u8; N] {
     std::array::from_fn(|i| f(a[i], b[i]))
 }
 
+#[cfg(test)]
 impl<const N: usize> Lanes for [u8; N] {
     const N: usize = N;
 
