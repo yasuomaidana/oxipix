@@ -1,12 +1,16 @@
 //! Template matching: the scores and methods of `imageproc::template_matching`.
 //!
-//! `match_template` needs the feature `fft` (on by default); [`Method`] and [`Scores`] are always there, because
-//! the GPU twin in `oxipix-gpu` uses them without a transform.
+//! `match_template` and `match_template_with_mask` need the feature `fft` (on by default); [`Method`] and
+//! [`Scores`] are always there, because the GPU twin in `oxipix-gpu` uses them without a transform.
 
+#[cfg(feature = "fft")]
+mod masked;
 #[cfg(feature = "fft")]
 mod matching;
 
 use image::{ImageBuffer, Luma};
+#[cfg(feature = "fft")]
+pub use masked::match_template_with_mask;
 #[cfg(feature = "fft")]
 pub use matching::match_template;
 
