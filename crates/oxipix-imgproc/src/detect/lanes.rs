@@ -107,7 +107,7 @@ impl Lanes for u8x16 {
     fn load(src: &[u8]) -> Self {
         let mut lanes = [0; 16];
         lanes.copy_from_slice(&src[..16]);
-        u8x16::new(lanes)
+        u8x16::from_array(lanes)
     }
 
     #[inline(always)]

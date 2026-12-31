@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Performance
 
 - `blur::gaussian_blur` and `gaussian_blur_radius` are compiled once, inside oxipix-imgproc, behind a small generic
@@ -24,6 +26,8 @@ All notable changes to this project are documented here. The format follows
 - `density`: `read_density` reads the physical pixel density a PNG (`pHYs`) or JPEG (JFIF) file records, from its header
   only; `encode_with_density` and `set_density` write one. Conversions to pixels per inch and per metre are exact
   fractions, and a malformed field is an error (OXI-199, issue 29).
+- `imgproc::coverage::{coverage, coverage_samples}`: the mean of each channel, weighted by alpha, and the number of pixels
+  above a threshold, over a whole 8-bit or 16-bit picture or a mask, in exact integers (issue 29, OXI-197).
 - `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of
@@ -63,6 +67,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The performance tables of the READMEs are generated from the stored results of an `opencv-gate` run on macOS arm64,
+  Linux arm64 and Linux x86_64 (`comparisons/opencv-gate/table.py`), and CI fails when they differ. The table timed by
+  hand on one Apple M3 is removed.
+- Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
 - `imgproc::clahe::clahe` shares its tables and pixels among threads from 256x256 (before: 512x512) and blends each
   pixel from one 32-bit read of interleaved tables instead of four byte reads, in blocks that vectorise. The output is byte for byte the same (OXI-193).
 - `imgproc::gradient::sobel_x` computes the derivative in one pass into memory it does not zero first and, with

@@ -4,8 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
 
+- `coverage::coverage`: for each channel of an 8-bit or 16-bit picture, the sum of its values weighted by alpha and the number
+  of pixels above a threshold, over the whole picture or a mask, as exact integers, with the mean as a fraction of
+  full scale and in parts per million. `coverage::coverage_samples` takes a slice, for four channels without alpha (OXI-197).
 - `hough::hough_lines_with` with `LineParams`, `Line` and `LineError`: `cv::HoughLines` with `rho`, `theta`, `min_theta`,
   `max_theta` and `threshold`, equal to OpenCV 5.1.0 in lines, votes and order on arm64 and x86_64. Steps that need more
   than 256 MiB of votes are refused (OXI-219).
@@ -112,6 +117,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 - **Breaking:** `LineError` and `OrbError` are `#[non_exhaustive]`, so later kinds of errors break no caller. A `match` outside the
   crate needs a `_` arm (OXI-231).
+- Minimum supported Rust version (`rust-version`) is now 1.90 (before: 1.89), for `wide` 1.8.
 - `hough::hough_lines` now has the votes of OpenCV 5.1.0. Three things differed: OpenCV adds up its angles in `f32`
   instead of multiplying, rounds halves to the even distance instead of away from zero, and its arm64 builds round
   `x * cos + y * sin` once instead of twice (OXI-219).

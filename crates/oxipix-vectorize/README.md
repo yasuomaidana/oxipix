@@ -3,12 +3,9 @@
 Raster-to-vector tracing on `image` buffers: Otsu thresholding, the outlines of shapes and their holes, polygon
 simplification and SVG output. Part of [oxipix](https://github.com/yasuomaidana/oxipix#readme), where it is `oxipix::vectorize`.
 
-Not on crates.io yet. Until the next release use `main` (pin a `rev`), or the facade
-[`oxipix`](https://github.com/yasuomaidana/oxipix#install):
-
 ```toml
 [dependencies]
-oxipix-vectorize = { git = "https://github.com/yasuomaidana/oxipix", rev = "95f1727" }
+oxipix-vectorize = "0.3"
 image = "0.25"
 ```
 

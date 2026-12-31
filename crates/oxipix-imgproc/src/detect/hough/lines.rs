@@ -57,7 +57,8 @@ fn cells(x: &[f32; BATCH], y: &[f32; BATCH], (sin, cos): (f32, f32), origin: i32
     let mut cells = [0; BATCH];
     let points = x.as_chunks().0.iter().zip(y.as_chunks().0);
     for (cells, (&x, &y)) in cells.as_chunks_mut().0.iter_mut().zip(points) {
-        let steps = f32x4::new(x) * f32x4::splat(cos) + f32x4::new(y) * f32x4::splat(sin);
+        let steps =
+            f32x4::from_array(x) * f32x4::splat(cos) + f32x4::from_array(y) * f32x4::splat(sin);
         *cells = (steps.fast_round_int() + i32x4::splat(origin)).to_array();
     }
     cells

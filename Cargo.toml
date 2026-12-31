@@ -5,24 +5,24 @@ default-members = [".", "crates/*"]
 
 # Lockstep: every crate carries this version.
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yasuomaidana/oxipix"
 
 [workspace.dependencies]
-oxipix-core = { path = "crates/oxipix-core", version = "0.2.1" }
-oxipix-imgproc = { path = "crates/oxipix-imgproc", version = "0.2.1", default-features = false }
-oxipix-gpu = { path = "crates/oxipix-gpu", version = "0.2.1" }
-oxipix-mosaic = { path = "crates/oxipix-mosaic", version = "0.2.1", default-features = false }
-oxipix-vectorize = { path = "crates/oxipix-vectorize", version = "0.2.1" }
+oxipix-core = { path = "crates/oxipix-core", version = "0.3.0" }
+oxipix-imgproc = { path = "crates/oxipix-imgproc", version = "0.3.0", default-features = false }
+oxipix-gpu = { path = "crates/oxipix-gpu", version = "0.3.0" }
+oxipix-mosaic = { path = "crates/oxipix-mosaic", version = "0.3.0", default-features = false }
+oxipix-vectorize = { path = "crates/oxipix-vectorize", version = "0.3.0" }
 image = { version = "0.25", default-features = false }
-thiserror = "2.0.21"
-rayon = "1.10"
-rstest = "0.29.0"
+thiserror = "2"
+rayon = "1"
+rstest = "0.29"
 imageproc = { version = "0.27.0", default-features = false }
-wide = "1.7"
+wide = "1.8"
 
 # Pixel loops without any optimisation take most of the time of the tests.
 [profile.dev.package.oxipix-imgproc]

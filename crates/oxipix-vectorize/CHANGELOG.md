@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Changed
 
 - **The outlines are different, and now those of OpenCV** (OXI-212, issue #4). `trace_moore_neighbor_contours` and
@@ -15,8 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). All
 - `vectorize_rgba_to_svg` simplifies closed contours like `approxPolyDP`, which also moves the first point of a path and
   drops the start point where it lies on a straight line.
 - `otsu_threshold` counts the grey levels in about half the time; its results are unchanged.
-- The crate depends on `oxipix-imgproc`, whose border following and histogram it uses. That adds `zaft`, `wide` and their
-  dependencies to the build, but no threads.
+- The crate depends on `oxipix-imgproc` (without default features), whose border following and histogram it uses. That
+  adds `wide` and its dependencies to the build, but no FFT crates or threads.
 
 ### Added
 
