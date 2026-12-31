@@ -93,6 +93,18 @@ Acceptance criteria:
 - A file without the field returns none, not a default.
 - A malformed field is an error, not a panic.
 
+Fixed with the first implementation, `oxipix::density`:
+
+- **Result.** `read_density` returns `Result<Option<Density>, DensityError>`, since a malformed field is an error.
+- **Same value.** PNG has no inch and no centimetre, and JPEG no metre, so a density in such a unit is converted and
+  rounded once. What reads back is `Density::stored_in(format)`, which is the density itself where the format has the unit.
+- **Encoder option.** `encode_with_density` encodes a picture with the defaults of `image`; `set_density` records a
+  density in a file that is already encoded, with the quality and compression the caller chose.
+- **Header.** Reading ends where the pixel data begins (`IDAT`, start of scan). A `pHYs` after it is not looked for,
+  though PNG does not allow one there; `set_density` removes it.
+- **JPEG.** Only the JFIF header counts, not the resolution in Exif data. Most encoders always write the header, so a
+  JPEG without a chosen density usually reads as 1 to 1 without a unit. `set_density` refuses a file without the header.
+
 ## 4. Out of scope
 
 Colour management, conversion between colour spaces, and any judgement about whether a width or a coverage is

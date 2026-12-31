@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `density`: `read_density` reads the physical pixel density a PNG (`pHYs`) or JPEG (JFIF) file records, from its header
+  only; `encode_with_density` and `set_density` write one. Conversions to pixels per inch and per metre are exact
+  fractions, and a malformed field is an error (OXI-199, issue 29).
 - `imgproc::hough::hough_lines_with`: `cv::HoughLines` with chosen steps of distance and angle, a range of angles and the
   votes of each line; lines, votes and order equal OpenCV 5.1.0 (OXI-219).
 - `imgproc::hough::hough_sharpness`: the sum of the squared votes of every angle, which peaks at the tilt of a page of

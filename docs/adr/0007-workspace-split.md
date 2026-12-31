@@ -34,3 +34,10 @@ ADR-0005 and [04 §3](../research/opencv-parity/04_ARCHITECTURE.md) stage the sp
 ## Consequences
 
 - Six crates to publish, each with a README and a CHANGELOG.
+
+## Amendment (OXI-199)
+
+`oxipix-core` also holds `density`, which is not shared by the other crates: it reads and writes the pixel density of
+PNG and JPEG files. It is no kernel, so it does not belong in `oxipix-imgproc`, and it is too small for a package of its
+own. The facade re-exports it as `oxipix::density` without a feature and so depends on `oxipix-core` directly. The
+codecs stay the caller's choice on their own `image` dependency.

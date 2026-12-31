@@ -1,4 +1,5 @@
-//! Building blocks shared by the `oxipix` crates: BT.601 luminance and the row bands behind `parallel`.
+//! Building blocks shared by the `oxipix` crates: BT.601 luminance and the row bands behind `parallel`, and the pixel
+//! density recorded in image files.
 //!
 //! Applications should depend on `oxipix` (or on one of the module crates) instead of on this crate.
 
@@ -9,6 +10,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+pub mod density;
 pub mod luma;
 /// RGBA pixels as byte planes. Internal to the `oxipix` crates: no stability promise.
 #[doc(hidden)]
