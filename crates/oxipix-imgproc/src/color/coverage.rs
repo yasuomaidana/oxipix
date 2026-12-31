@@ -539,4 +539,15 @@ mod tests {
         let above = 0;
         assert_eq!(ChannelCoverage { sum, full, above }.mean_ppm(), ppm);
     }
+
+    /// These fractions are exact in binary, so the comparison is exact too.
+    #[rstest]
+    #[case::nothing_measured(0, 0, 0.0)]
+    #[case::nothing_used(0, 8, 0.0)]
+    #[case::three_quarters(6, 8, 0.75)]
+    #[case::full(8, 8, 1.0)]
+    fn the_mean_is_a_fraction_of_full(#[case] sum: u128, #[case] full: u128, #[case] mean: f64) {
+        let above = 0;
+        assert_eq!(ChannelCoverage { sum, full, above }.mean(), mean);
+    }
 }
